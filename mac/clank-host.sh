@@ -144,10 +144,10 @@ new_name() {
   printf '%s' "$name"
 }
 
-# macOS's folder picker; prints the chosen path (nothing when cancelled). CLANK_TEST_PICKER stands in
-# for it in mac/test-host.sh.
+# macOS's folder picker; prints the chosen path (nothing when cancelled). CLANK_TEST_PICKER, when set
+# (even empty: a cancelled pick), stands in for it in mac/test-host.sh.
 pick() {
-  if [ -n "${CLANK_TEST_PICKER:-}" ]; then printf '%s' "$CLANK_TEST_PICKER"; return; fi
+  if [ -n "${CLANK_TEST_PICKER+set}" ]; then printf '%s' "$CLANK_TEST_PICKER"; return; fi
   local prompt="Share a folder with clank (read-only)"
   [ "$1" = rw ] && prompt="Share a folder with clank (it may change files in it)"
   /usr/bin/osascript -e 'on run argv' -e 'tell me to activate' \

@@ -10,6 +10,8 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 # The Mac rules, on whatever system runs the tests (linux/test-host.sh has the Linux ones).
 export HOME=/Users/tester CLANK_DATA="$T/data" CLANK_TEST_NO_APPLY=1 CLANK_HOST_OS=Darwin
+# Never the real folder picker (it would wait for a click): every request gets a stand-in.
+export CLANK_TEST_PICKER=
 TOKEN=test-token-123
 mkdir -p "$CLANK_DATA"
 printf 'CLANK_HOST_TOKEN=%s\nCLANK_HOST_PORT=8518\n' "$TOKEN" > "$CLANK_DATA/.env"
