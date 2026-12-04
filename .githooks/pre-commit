@@ -1,0 +1,11 @@
+#!/bin/sh
+# Refuses commits that contain a GitHub token. Enable once per clone with:
+#   git config core.hooksPath .githooks
+# The real token shapes (see .github/workflows/no-secrets.yml): a looser
+# pattern also matches test fixtures such as ghp_abcdefghijklmnopqrstuvwxyz0123.
+pattern='gh[pous]_[A-Za-z0-9]{36,}|ghr_[A-Za-z0-9]{76,}|github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59,}'
+if git diff --cached --no-color -U0 | grep -E '^\+' | grep -Eq "${pattern}"; then
+    echo "pre-commit: refusing to commit something that looks like a GitHub token." >&2
+    echo "The PAT belongs only in the URL you paste into Umbrel, never in this repo." >&2
+    exit 1
+fi

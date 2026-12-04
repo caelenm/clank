@@ -1,0 +1,13 @@
+# Python bytecode from running the tests
+__pycache__/
+*.pyc
+
+# Anything that might hold a token
+.env
+*.env
+*.pat
+
+# clank: build output and the web package's install (made when building in the upstream workspace)
+apps/clank/web/node_modules/
+apps/clank/web/dist/
+apps/clank/tests/.appdata/

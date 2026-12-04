@@ -1,0 +1,6 @@
+web/node_modules
+web/dist
+tests
+dev
+umbrel
+README.md

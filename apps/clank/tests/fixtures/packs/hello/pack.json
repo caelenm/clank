@@ -1,0 +1,17 @@
+{
+  "id": "hello",
+  "version": "1.0.0",
+  "title": "Hello (test pack)",
+  "description": "A test pack: one download, one build step, one command.",
+  "size": "1 KB",
+  "egress": ["www.example.org"],
+  "registries": ["www.example.org"],
+  "install": [
+    { "fetch": "http://www.example.org/packs/hello-1.0.tar.gz", "sha256": "5d24ac98a2bf2da1cb3e7adabd3a0e5dbc6d72324d3de4aaf0c9e11c70b6c186", "unpack": ".", "strip": 1 },
+    { "run": "echo built > $PACK_DIR/built.txt" }
+  ],
+  "env": { "HELLO_GREETING": "installed in $PACK_DIR" },
+  "bin": ["bin/hello"],
+  "doctor": ["hello", "test -f $PACK_DIR/built.txt"],
+  "hostActions": [{ "id": "kvm", "optional": true, "why": "Only to show how host actions look" }]
+}

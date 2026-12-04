@@ -1,0 +1,629 @@
+# clank
+
+A personal, educational build of [opencode](https://github.com/anomalyco/opencode) packaged as an
+Umbrel app. opencode's agent, tools and permission engine are unchanged; clank adds a browser UI
+laid out like a web agent's Code tab, a sandbox around everything the agent runs, git over HTTPS,
+and a quiet line above the prompt with what the last response cost.
+
+Built from **opencode v2.4.1** (`UPSTREAM`), plus two small patches.
+
+| New session | Session | Phone |
+|---|---|---|
+| ![New session](docs/new-session.png) | ![Session with tool rows and a diff](docs/session.png) | ![Phone layout](docs/phone.png) |
+
+(Screenshots from the test stack, with the scripted mock model.)
+
+## Install
+
+Add the store as described in the [store README](../../README.md), then install **clank** from
+**Caelen's Apps**. Umbrel builds the three images on the box: the first install takes several
+minutes and about 6 GB of disk (a little under 7 GB with the full LaTeX set). Open clank and:
+
+1. **Settings → Model endpoints.** Base URL of any OpenAI-compatible server, e.g.
+   `http://umbrel.local:11434/v1` (Ollama) or a hosted `https://…/v1`, and an API key if it needs
+   one. **Add endpoint** for more (Ollama and OpenRouter side by side); each keeps its own models,
+   key and headers. **Fetch from /models**, pick a default across all of them (and optionally a
+   small model for titles), **Test tool calling** (opencode needs it), **Save**. Fetching also reads, from the endpoint's
+   metadata and never a model call, whether each model takes images and what it costs, when the
+   endpoint publishes prices; a cost the endpoint reports per request always wins. Each model can be
+   limited to Build, Plan or Auto, for small models that should answer questions only.
+2. **Settings → Git.** Add GitHub and/or the Umbrel's Gitea with a personal access token
+   (fine-grained, limited to the repos you need) and the name and email to commit as.
+   **Test connection** shows the account.
+3. **New**, then **Choose environment** to clone a repo (or paste a URL, or start an empty one),
+   and describe the task.
+
+Access is `http://umbrel.local:8517` on the LAN, behind Umbrel's login. Use Tailscale for remote
+access.
+
+**As an app.** clank is a PWA: **Android** and **desktop** offer *Install* in the browser's menu
+(or the icon in the address bar), and **iOS** has Share → *Add to Home Screen*. It then opens in
+its own window with the clank icon, and a shortcut for New chat and Files. Android takes the
+maskable icon, iOS the 180px one, both drawn by `dev/make-icons.py` and committed in
+`web/public`. Browsers only install from a secure address, so use Umbrel's
+`https://umbrel.local:8517` or a tailnet name with a real certificate — over plain
+`http://umbrel.local:8517` the app still works but there is no *Install* and no offline page.
+Either way Umbrel's login is in front, and the installed window shows it when the session expires.
+
+## What's where
+
+```
+browser ─▶ Umbrel app proxy (login) ─▶ gateway:8080 ─▶ server:4096 (opencode)
+                                          │                  │ agent's shell, git, builds
+                                          │ Settings          ▼
+                                          └─ writes rules ─▶ egress:3128 (Squid) ─▶ endpoint, git hosts,
+                                                                                   the web when allowed
+```
+
+| Container | Image target | Networks | Job |
+|---|---|---|---|
+| `server` | `server` | `sandbox` only | `opencode serve`; runs every command the agent runs |
+| `egress` | `egress` | `sandbox` + Umbrel's | Squid, the server's only way out |
+| `gateway` | `gateway` | `sandbox` + `voice` + Umbrel's | serves the UI, adds the server password to `/api`, runs Settings and Auto mode, downloads speech models |
+| `speech` | `speech` | `voice` only | local speech-to-text and text-to-speech (sherpa-onnx, CPU); only the gateway can reach it, and it can reach nothing |
+
+| Folder (`${APP_DATA_DIR}/data/…`) | Mounted in | Holds |
+|---|---|---|
+| `workspace` | server (rw), gateway (ro) | repos, at `/workspace/<owner>/<repo>` |
+| `config` | server, gateway | `opencode/opencode.json`, sessions (`data/`), `gitconfig`, `git-credentials`, `secrets/` |
+| `home` | server | `/home/oc`: shell history, caches |
+| `packages` | server | `/opt/packages`: `pip install`, `uv tool install`, `npm i -g`, `cargo install`, `go install`, `micromamba install -c conda-forge …` survive updates |
+| `gateway` | gateway | clank's own settings, memories, trusted repos (no secrets except the speech keys) |
+| `egress` | gateway (rw), egress (ro) | Squid's rules. The server never sees this folder |
+| `speech` | gateway (rw), speech (ro) | downloaded speech models (not backed up) |
+| `memory` | gateway (rw), server (ro, `/etc/clank-memory`) | memories as the model sees them |
+| `policy` | gateway (rw), server (ro, `/etc/clank-policy`) | rules the agent follows but can't change: the trusted repos |
+| `egress-log` | egress (rw), gateway (ro) | the last few hundred refused requests, for Doctor |
+
+### Source layout
+
+| Path | What |
+|---|---|
+| `Dockerfile` | One file, four targets. Clones `UPSTREAM`, checks the commit, applies `patches/`, adds `web/` as `packages/clank-web`, installs only the CLI and web workspaces with Bun |
+| `patches/` | The changes to opencode: `0001` cost source (see Cost), `0002` repo config only when trusted (see Tools) |
+| `web/` | The UI: Solid + Vite on upstream's generated client and Solid data layer (`@opencode/client`, `@opencode/client/solid`) |
+| `gateway/` | Node, no dependencies: proxy, static files, Settings routes, git through the server's shell API, Auto mode, sandbox detection |
+| `egress/` | Squid config and the entrypoint that reloads it when the rules change |
+| `packs/` | Pack manifests (Settings → Packs) and the format |
+| `speech/` | The speech service (`server.py`, stdlib HTTP around sherpa-onnx) and its hash-pinned requirements |
+| `server/` | Entrypoint, the `opencode` wrapper, start-up self-check, default `opencode.json`, `clank-pack`, clank's MCP server (`clank-mcp.mjs`) and `etc-opencode/` (system config and instructions, read-only to the agent) |
+| `umbrel/` | `umbrel-app.yml`, `docker-compose.yml`, icon, `hooks/pre-start` (umbreld runs it on the host before each start: creates the data folders and gives them to uid 1000, since an update doesn't create new ones and Docker would make them root's) |
+| `dev/` | `sync-store.sh`, `build-local.sh`, `test-stack.sh`, `update-upstream.sh`, `make-icons.py` |
+| `tests/` | Mock LLM, gateway unit tests, sandbox / git / contract / browser tests, the local Umbrel stand-in |
+
+## The sandbox
+
+- Every clank container runs as uid 1000 from its first process (gateway and egress too), with
+  `cap_drop: [ALL]`, `no-new-privileges`, a read-only root, and nothing added back. No `su`,
+  `sudo` or `gosu`; the server image has no setuid or setgid file (the build fails if one is
+  left). No Docker socket, no host folder outside the app's data.
+- `server`: `pids_limit: 512`, `mem_limit: 4g`, `cpus: 2`, `/tmp` on tmpfs.
+- `sandbox` is `internal: true` with an isolated bridge, so the server has no route anywhere. A
+  command that ignores `HTTP(S)_PROXY` gets nowhere.
+- **Internet off** (default): no public web. The proxy allows the model endpoints, each git
+  remote, SearXNG and Kiwix on their ports, the local services you list, and other Umbrel apps'
+  containers by name (`<app>_<service>_<n>`, any port; never clank's own). **Registries only**:
+  also the package registries. **On**: also any public host on 80/443. The rest of the LAN and
+  the Umbrel host stay closed, and CONNECT to the internet is for 443 only, so SSH and databases
+  never go out. Flip it from the globe on the Container chip or in Settings; Squid reloads
+  within a second, no restart.
+- **Network kill switch** (true offline mode): only *self-hosted* model endpoints (Ollama) stay
+  reachable, whatever Internet says. Git hosts (Gitea, GitHub), Kiwix, SearXNG, other apps, local
+  services, remote models and the web are cut, for the agent (the egress rules) and for the
+  gateway's own calls (`gateway/killswitch.mjs`: CI, plugin and speech downloads, external speech).
+- Each model endpoint is marked **self-hosted** (green) or **remote** (yellow) in Settings → Model
+  endpoints; clank guesses from the address (a private address or Docker name is self-hosted) and
+  you can change it. The colour follows the model everywhere a model is picked.
+- The gateway serves only Umbrel's app proxy, which puts Umbrel's login in front: on umbrelOS
+  that is umbreld on the host, so the host's address on Umbrel's network (the gateway
+  container's default route), and on releases with an `app_proxy` container (and the test
+  stack), `caelen-clank_app_proxy_1`. Every other address is refused: the sandbox and the egress proxy, so the agent
+  can't reach Settings or the authenticated API through it, and other apps on Umbrel's network,
+  which could otherwise talk to the gateway directly. It finds the proxy, clank's server and
+  egress by container name (`caelen-clank_server_1`, `caelen-clank_egress_1`): other apps on
+  Umbrel's network have services called `server` and `egress` too.
+- Browser requests must come from the address you opened clank by (any name or IP, including
+  your MagicDNS name) or a Tailscale address (`100.64.0.0/10`); other sites can't use your Umbrel
+  login against it. Not any `*.ts.net` name: anyone can serve a page from their own (Tailscale
+  Funnel). The gateway checks this itself and doesn't pass the `Origin` header on, because
+  opencode on its own trusts only `localhost`.
+- Every write (anything but GET and HEAD) carries an `x-clank: 1` header, which the UI adds. A
+  page on another site can't send a custom header without the browser asking first (a CORS
+  preflight), and the gateway never says yes, so a form or `text/plain` POST from elsewhere is
+  refused even if your browser sends the Umbrel cookie along.
+- Each start logs a self-check (`CLANK-SELFCHECK:` lines: uid, socket, setuid count,
+  capabilities, route, direct internet). Umbrel shows them under Settings → Troubleshoot → clank.
+
+**Known limits.** opencode runs tools inside its own server process, so a command the agent runs
+could read what that process can: the git token (as the spec expects; use fine-grained tokens)
+and the server password in its environment, with which it could call opencode's API on
+localhost, for example to answer its own permission prompts. The sandbox still holds: it can't
+change the egress rules, reach the gateway, the host, the LAN or the internet beyond what the
+proxy allows. Anything that doesn't speak HTTP(S) through a proxy can't use the network at all.
+
+## What's installed
+
+Everything is in the image, so it works with internet off, and nothing runs as root:
+
+| | |
+|---|---|
+| Base | `ca-certificates`, `curl`, `git` (+ LFS), `ripgrep`, `fd`, `build-essential`, `pkg-config`, `libssl-dev`, `xz-utils`, `unzip`, `zip`, `procps`, `jq`, `tini` |
+| Python | `python3` 3.12, `python3-venv`, `python3-dev`, `pip`, `uv`, `ruff` |
+| Rust | stable through `rustup` (minimal profile) with `rustfmt` and `clippy` |
+| Go | the official release; `GOTOOLCHAIN=local` so it never tries to download a newer one |
+| JS / TS | Node LTS (`node`, `npm`, `npx`), `typescript` and `prettier` global, plus Bun |
+| HTML / CSS | nothing extra: `prettier` formats, `python3 -m http.server` or the project's dev server serves |
+| Pictures | Pillow and matplotlib (`python3-pil`, `python3-matplotlib`), Graphviz (`dot`), `rsvg-convert` (`librsvg2-bin`: SVG to PNG or PDF without a browser), DejaVu fonts |
+| LaTeX | `texlive-latex-base`, `texlive-latex-recommended`, `texlive-fonts-recommended`, `latexmk` |
+| LaTeX, full | `texlive-latex-extra`, `texlive-science`, `biber` with biblatex (`texlive-bibtex-extra`): set `TEX_EXTRA: "true"` under the server's `build.args` in `docker-compose.yml` (about 0.7 GB more) |
+| Anything else | `micromamba install -c conda-forge <pkg>` for system tools and libraries |
+
+Versions are pinned in the `Dockerfile`'s `ARG`s. What the agent installs later (`pip install`,
+`uv tool install`, `npm i -g`, `cargo install`, `go install`, micromamba) goes to
+`/opt/packages` and survives updates; the preinstalled toolchains themselves are read-only.
+
+**Why no root.** clank's container shares the Umbrel's kernel, so root inside it is one kernel or
+Docker bug away from root on the Umbrel and every other app on it. opencode on a laptop runs as
+your user and asks before `sudo`; hosted agents that do run as root use a throwaway VM per
+session, which a home server can't offer. So: a full toolchain at build time, rootless installs
+at run time, no `apt` at run time.
+
+## Using it
+
+- **Edit and rewind**: hover one of your messages (always shown on touch screens). The pencil puts
+  it back in the message box with everything from it on undone; the rewind button keeps it and its
+  reply and undoes everything after. In Code, the agent's file changes since then are undone too
+  (opencode's revert). Until you send, a bar says how much is hidden and Restore brings it back
+  (as `/redo` does).
+- **Incognito** (the ghost at the top right): the next chat or session leaves nothing behind. It
+  works in a scratch folder in the server's RAM (`/tmp/incognito/<id>`, not your repos), isn't
+  listed in the sidebar or found by search, can't save memories, and gets a fixed title instead of
+  one written from your messages. When you leave it, start another or close the tab, the session
+  is deleted from opencode with its subagents and the folder goes too; one left open is deleted
+  after 30 minutes idle, and at start. Usage keeps only what it cost, per day, as "Untitled".
+  Your settings choices made while incognito aren't saved in the browser either.
+
+- **Chat or Code**, the two buttons next to the wordmark. **Chat** is a plain conversation with
+  the model: the greeting and a composer, Model and Effort chips, and a sidebar of chats only.
+  Its `chat` agent (defined in `server/etc-opencode/opencode.json`) has every tool turned off
+  except reading what you attach, writing files under `/workspace/.chats/files` and sharing
+  them, so it can still hand you a document. Chats live in `/workspace/.chats`. **Code** is the
+  agent below. Opening a session switches to its side, and clank remembers which you used last.
+- **Sidebar**: New, Search (titles and messages, opencode's session search), More (Settings,
+  Permissions, Usage), Recents grouped by repo with an orange dot on sessions that are running
+  or waiting for you. Right-click a session to rename, share as Markdown, or delete.
+- **Session**: tool calls are one row each (`Bash npm test`, `Edit server.ts +12 −3`), collapsed,
+  with a spinner, tick or cross; open one for input, output (30 lines, then "Show more") and the
+  diff. opencode V2 runs most tools from its Code Mode `execute` tool; each call the script made
+  becomes its own row. Subagents nest, reasoning folds into "Thinking", errors get a Retry.
+  **View diff** shows the session's cumulative diff; **Push** runs `git push -u origin <branch>`.
+- **Files the agent makes.** The agent has a `share_file` tool (and is told to use it): it copies
+  the file to `/workspace/shared` and the chat shows a card with Preview, Open and Download. The
+  **Files** page in the sidebar lists everything shared, newest first, and, on its second tab,
+  every file the agent created or changed (from opencode's record of each step, build clutter
+  like `.aux` and `.log` left out), each with a preview. Shared files are also in Umbrel's Files
+  app under Apps › caelen-clank › data › workspace › shared. Files are served as untrusted
+  content: HTML, SVG and text get a sandbox policy so they can't act as clank, and nothing
+  outside `/workspace` (or reached through a symlink) is served.
+- **Permission card** above the composer: **Allow once** (1), **Always allow** (2, shows the
+  patterns it will save), **Deny** (3, with an optional reason for the agent). These are
+  opencode's `once`, `always` and `reject`.
+- **Composer**: Enter sends, Shift+Enter is a newline, Esc stops the turn. `+` attaches files
+  (images go to the model; other files are uploaded into the repo under `.clank/uploads/` and
+  the agent is told where), `/` lists commands (opencode's plus `/compact`, `/undo`, `/redo`,
+  `/share`), `@` finds files. The mic appears when speech-to-text is on (see Voice).
+- **Chips**: Container (internet on/off), Repo, Branch (local and remote, ahead/behind, new
+  branch, stash-or-cancel when the tree is dirty), Model, Effort (only for models with reasoning
+  variants), Mode: **Build** (opencode's build agent), **Plan** (its read-only plan agent),
+  **Auto** (approves anything not explicitly denied, like `opencode --auto`; the gateway answers
+  for it, so it works with no browser open).
+- **Settings → Permissions** edits `opencode.json` directly, e.g.
+  `"permission": { "bash": { "git push *": "ask" } }` (the default clank ships), and lists and
+  forgets rules saved with Always allow.
+- Several tabs, or your phone, show the same session live. On a narrow screen the sidebar
+  becomes a drawer and the chips scroll sideways.
+- **Side panel** (Code; off under Settings → Agents): watch the agent work. **Browser** is a live
+  view of its headless Chromium (`clank-browser`, which the Playwright tool attaches to; the
+  gateway streams the page's DevTools screencast), **Files** what it read and changed with the
+  diff, **Terminal** its commands and output. It follows the newest activity until you pick a tab.
+- **Tasks**: the agent keeps a task list (opencode's `todowrite`, opt-in upstream, turned on with
+  `OPENCODE_FLAGS=todo`) above the composer. Tick, add or remove tasks yourself; your edits go to
+  the agent with your next message, or with Send now.
+- **Files** page: tick several files (shift-click for a range) and download them as one zip.
+
+## Agents, search, CI and the GPU
+
+- **Subagents** (Settings → Agents, off by default): opencode's General and Explore subagents,
+  with their own model if you pick one, at most N at once per session (default 4, up to 8).
+  `patches/0003` enforces the limit, read from `OPENCODE_SUBAGENT_LIMIT_FILE` on every call.
+- **Compaction** (Settings → Model endpoints → Compaction, on by default): before a turn, once the
+  conversation is 90% of the model's context (50–99% is yours to pick), opencode summarizes it and
+  keeps the latest messages word for word. What is left (summary and tail) stays under 25% of the
+  model's context, or 16k tokens when the endpoint doesn't report one (`patches/0004`,
+  `OPENCODE_COMPACTION_TARGET=25%`): long-context benchmarks (RULER, NoLiMa, Chroma's context-rot
+  study) find most models degrade long before their window is full, so each stretch of work starts
+  small. A model with no known window compacts at 32k instead of never. The system prompt and tool
+  definitions come on top and aren't compacted. The chat
+  keeps its full history, with a "Context compacted" line where it happened, and `/compact` does it
+  now. The summary model is automatic (the cheapest by input rate, skipping any window under 60k)
+  unless you pick one.
+- **Search** (Settings → Search): opencode's own web search (needs internet on), or your SearXNG
+  through clank's `web_search` tool. Umbrel's SearXNG app (`http://searxng-web:8080`, or
+  `searxng_web_1:8080`) is found and used on its own until you pick a search provider yourself; a
+  URL you type is saved when you leave the field. A SearXNG host is always reachable, so search works with
+  internet off; JSON must be enabled in its `settings.yml` (`search.formats: [html, json]`). Chat
+  has a Search button under the message box, on by default (off = the `chat_offline` agent: no
+  web search or pages, but the offline library's `/kiwix` and `/wiki` still work).
+- **CI and pull requests** (Settings → Git, per remote: Gitea 1.21+, or GitHub): after a push (the
+  Push button, or the agent's `watch_ci` tool) clank polls the branch's head commit — Gitea's commit
+  statuses, GitHub's Actions runs for that sha, several workflows included — and its pull request,
+  and posts into the session when CI settles and when the PR gets comments, reviews, or is merged.
+  Gitea's and GitHub's text is labelled untrusted. If a push isn't watched, the toast says why. A
+  badge in the session's top bar shows the state, and a failure to poll it (a token that can't read
+  Actions, a host that's down) rather than staying quiet.
+- **Secrets stay out of what you read.** The agent works with whatever credential it was given, so
+  the model's context keeps it, but every copy a person can see is scrubbed as it is rendered: the
+  transcript (your prompts, replies, tool rows and their output), the Terminal panel, the side
+  panel's diffs, a Markdown export, the text of a file preview, session titles, and the gateway's
+  own warnings. The rules are a fixed list of shapes — GitHub/GitLab/Slack/OpenAI-style tokens, AWS
+  keys, JWTs, private keys, `Authorization:` headers, `user:password@` in a URL, `--password=` and
+  `PASSWORD=` in commands and env dumps — and each match becomes `[redacted]`
+  (`gateway/redact.mjs`, `web/src/lib/redact.ts`, kept identical by a test). A memory that looks
+  like a secret is refused instead, since the model reads memories verbatim. The stored transcript
+  is what the model needs, so it is not rewritten; the screenshots in the Browser panel are pixels
+  and are not either.
+- **GPU**: clank declares `permissions: [GPU]`, like Umbrel's Ollama app, so umbreld adds the
+  host's GPU to its containers at every start: `/dev/dri` (Intel/AMD) and, when the host has the
+  NVIDIA container runtime and `nvidia-smi` works, an NVIDIA device reservation. Nothing to run on
+  the host, and on machines without a GPU nothing is added. (umbreld adds it to every service;
+  only the server and speech use it.) Doctor and `env_status` show what the agent got.
+- **Voice on the GPU**: on x86-64 the speech image carries sherpa-onnx's CUDA 12 build and
+  NVIDIA's CUDA libraries (about 2.5 GB more), and uses the GPU when there is an NVIDIA one,
+  falling back to the CPU otherwise. Settings → Voice then recommends Whisper large-v3-turbo
+  (speech-to-text, 99 languages, 3.2 GB) and full-precision Kokoro (text-to-speech); the service
+  uses the best downloaded model for the hardware (the larger ones on a GPU, int8 on a CPU).
+- **A model proves itself before it answers**: the first time a model is loaded it transcribes one
+  fixed clip (`speech/selftest.wav`) and has to come back with the right words — and when the GPU's
+  answer is wrong the CPU is asked for a second opinion. A model that loads but hears nonsense is
+  left out (Settings → Voice says what it heard, the log says why) and the next one is used, so a
+  bad download costs a few seconds instead of every dictation.
+
+## Plugins and skills
+
+**Plugins** in the sidebar lists the skills of installed plugins; clicking one puts `/name` in the
+message box, and typing `/` lists them too. `/name text` asks the agent to load that skill with
+opencode's `skill` tool and follow it. **Settings → Plugins** adds and removes plugins.
+
+**`/diagram-design`** is built in: Cathryn Lavery's
+[diagram-design](https://github.com/cathrynlavery/diagram-design) skill (MIT, vendored at a pinned
+commit, see `server/etc-opencode/skills/diagram-design/CLANK.md`), 54 diagram types as HTML with
+inline SVG. In clank it uses system fonts (no network) and makes PNGs with `rsvg-convert` rather than
+a browser; its worked examples and its GitHub issue reporter are left out. For anything else the
+image has Graphviz, matplotlib and Pillow.
+
+**Compact** is built in and always on (shipped in the server image, `server/etc-opencode/skills/`): it
+tells the agent when to suggest `/compact` and how to write a summary the next turn can resume from
+(goals, decisions, files, open tasks), under a quarter of the model's context. `/compact` in the message box stays
+clank's own action.
+
+**`/kiwix` and `/wiki`** are built in too: they look things up in offline Wikipedia with clank's
+`clank_kiwix_search` tool — the English Wikipedia book in Kiwix (whole, with pictures, newest
+snapshot when there are several), never the other books; the best article, read whole or trimmed
+to the sections that fit the model's context, and the top 3 when the first match is weak. Set the
+Kiwix address under Settings → Internet & sandbox → Offline library: the container name and its
+own port (`http://kiwix_web_1:8080`), not the port your browser uses; that one goes in the second
+field, for links in answers. Other sources (another ZIM, such as documentation) can be added later
+as entries in `SOURCES` in `server/kiwix.mjs`.
+
+`gateway/skills-catalog.json` (made by `dev/pin-skills.py`) pins each plugin's GitHub repository
+at a commit, with every file's size and sha256. Nothing third-party is in this repository: adding
+a plugin downloads it from raw.githubusercontent.com at that commit, through the gateway, checks
+every file, and installs it to `/config/skills/<plugin>/` only if all match. Skills that need a
+connector (MCP tools, an API key, OAuth) are left out and listed on the plugin's card; plugins
+with nothing left aren't offered (e.g. FDA/Trials/PubMed, which is a connector).
+
+**Code audit (Trail of Bits)** is read-only software auditing from Trail of Bits' public skills
+(`trailofbits/skills`, CC BY-SA 4.0): audit-context-building, sharp-edges, differential-review and
+fp-check, combined into one plugin (`MULTI` in `dev/pin-skills.py`). Their agents, and the
+`code-audit:auditor` agent and `/code-audit:audit` command clank adds, run with opencode
+permissions that allow reading, searching, skills and web lookups and deny everything else (no
+edits, writes, shell or subagents; `READ_ONLY_PERMISSIONS` in `gateway/skills.mjs`). The two
+pieces that write files (function-analyzer, poc-builder) are left out.
+
+## Cowork
+
+**Cowork** in the sidebar makes documents, presentations and spreadsheets in open formats only:
+`.odt`, `.odp` and `.ods` (plus PDF), never `.docx`/`.pptx`/`.xlsx` unless you ask by name. A card
+puts the `/document`, `/slides` or `/sheet` skill in the composer. The model writes the file from
+text (Markdown or Typst through Pandoc, or odfpy scripts with real formulas), then calls
+`clank_render_preview`, which renders it with headless LibreOffice and returns each page as an
+image. The model looks at the pages, fixes overflow, overlaps and error cells, renders again, and
+only then shares the file. It needs the **Office** pack (LibreOffice from The Document Foundation,
+Poppler, Pandoc, Typst, Python with odfpy).
+
+Looking at the pages needs a model that takes images. Whether it does comes from the endpoint's
+metadata, never a model call, so checking is free: OpenRouter's `input_modalities`, LiteLLM's
+`supports_vision`, Ollama's `/api/show` capabilities, LM Studio's model type, llama.cpp's `/props`,
+and failing all of those a guess from the model's name. A vision model is written to opencode's
+config with image input, and one that can't read images is written as text-only, so opencode
+swaps each page preview for a note and the model checks the page text `render_preview` also
+returns; Cowork shows a quiet line under the composer when that is the case. When an endpoint
+refuses a request because of an image (the guess was wrong), clank marks that model text-only for
+good ("No (learned)" in Settings → Model endpoints) and carries the session on once, without
+images, instead of stopping at an error. A request never carries more than 8 images (`OPENCODE_MAX_IMAGES`,
+`patches/0005`): render-and-look loops add pages every round, and OpenRouter routes refuse
+requests with too many ("No endpoints found that accept 34 input images"); past the cap the
+oldest are replaced by a note, cut back to the newest 4 so the prompt cache isn't rebuilt on
+every page.
+
+## Memories
+
+**Settings → Personalization** holds your name (the greeting uses it) and memories: short,
+durable facts about you ("Prefers uv over pip", "Writes Canadian English") that every new
+session starts with, in Chat and in Code. You add, edit and delete them there, optionally tag
+one with a repo (only sessions there get it), clear them all or export them as Markdown.
+
+If you let it, the agent can save one with its `remember` tool when you tell it something worth
+keeping; a "Memory saved" row appears where it happened, with **Undo**. It's told not to save
+task progress, secrets, health, finances or other people's details, and the gateway refuses
+anything that looks like a token or key, anything over 200 characters or one line, and more
+than 200 memories; a near-duplicate updates the old one. The agent can't edit or delete
+memories: the store is in the gateway's own folder, and what the model sees is rendered into
+`data/memory/memories.md`, mounted read-only in the agent's container and listed in opencode's
+instructions. At most 4 KB is given to the model (oldest agent-made ones are left out first,
+never deleted, and Settings shows which). Turning **Use memories** off gives the model none
+and removes the `remember` tool.
+
+## Packs and Doctor
+
+**Settings → Packs** installs toolchains into `/opt/packages` without rebuilding the image: each
+pack is a manifest in [`packs/`](packs/README.md) that `clank-pack` (in the agent's container,
+uid 1000) follows. Downloads go through the egress proxy and are checked against pinned
+sha256s before anything is unpacked. Each command gets a shim in `/opt/packages/bin`, first on
+`PATH`, so it works in the agent's next command with no restart. With internet off, the gateway
+opens a pack's download hosts in Squid for the length of its install (the *install window*) and
+closes them after. A pack that needs hosts at build time (Gradle, Maven) offers to keep them
+open. Things a container can't do for itself (`/dev/kvm`, more memory) are shown as *host
+actions* with the compose lines to add; clank never changes them itself. The agent can run
+`clank-pack list|install|uninstall|doctor` too, but its installs still need the hosts allowed.
+
+The packs clank ships (all downloads pinned; conda-forge packages at exact versions, checked by
+micromamba against conda-forge's own hashes):
+
+| Pack | What | Size | Notes |
+|---|---|---|---|
+| `java-21` | OpenJDK 21.0.9 from conda-forge | ~560 MB | keeps Maven Central and Gradle reachable if you tick the box |
+| `chromium` | Chrome for Testing's headless shell 153 (what Playwright 1.63 drives) and the libraries it needs from conda-forge | ~380 MB | `chromium` on `PATH`; the Playwright tool uses it |
+| `android` | command-line tools, platform-tools, build-tools 36.1.0, Android 16 (API 36) platform | ~500 MB | x86_64 only (Google ships no Linux arm64 SDK tools); needs `java-21` |
+| `android-emulator` | the emulator, an API 36 Google APIs x86_64 image, `clank-emu start/stop` | ~4 GB | host actions: `/dev/kvm` and `mem_limit: 8g` |
+
+Two sets stay **image build options** in `umbrel/docker-compose.yml` instead, because they need
+system packages that can't be installed without root and aren't on conda-forge:
+`TEX_EXTRA` (texlive-latex-extra, texlive-science, biblatex and biber: Ubuntu's TeX Live has no
+working `tlmgr`, and conda-forge's is incomplete) and `GUI_TEST` (Xvfb, Openbox, xdotool,
+AT-SPI, x11vnc, noVNC, scrot). With `GUI_TEST: "true"` the agent can run `clank-display start`
+for a virtual screen (`DISPLAY=:1`), and a **Display** button in the session shows it live.
+That page comes from the agent's container, so the gateway serves it sandboxed: it runs in an
+opaque origin and can't act as clank.
+
+**Internet** has a third setting between Off and On: **Registries only** opens PyPI, npm,
+crates.io, the Go module proxy, conda-forge and Maven Central (plus installed packs'
+registries) on ports 80/443, so dependencies install and nothing else does.
+
+**Fully offline mode**, on the same page, goes the other way: the public web, package registries
+and the rest of the LAN stay closed, and the agent reaches only the model endpoint, your git hosts
+and the **local services** you list by container name and port (`kiwix_web_1:8080`,
+`gitea_server_1:8085`). Anything you didn't list stays closed, other apps' containers and the
+Umbrel host included, and CONNECT goes only to 443 (and to the ports of what you listed). It wins
+over Internet being on, so it is the one switch to flip on a box that should never go out.
+
+In every mode, hosts that you didn't type into Settings (ones the agent asked for and you
+allowed, or a pack keeps) reach public addresses only: a name that resolves to a LAN or Docker
+address is refused, so allowing `docs.example.dev` can't open your router.
+
+**Storage**, at the bottom of Settings → Internet & sandbox, is what is on clank's disk and can
+go, biggest first: the git repos cloned into `/workspace` (flagged when they hold work that isn't
+committed or pushed), the files in `shared/`, chat uploads and chat files (the folders stay,
+emptied), the tools' caches in `~/.cache` and the home folder (`~/.npm`, `~/.m2`, `~/.gradle`…),
+the packages the agent installed into `/opt/packages`, the packs and the downloaded speech
+models. Tick several and delete them, or clear everything with the red bin; the confirmation
+says how many repos and how much unpushed work go with it. `/config` (settings, sessions,
+memories, credentials) is never an object, nor anything else in the workspace or home folder,
+and an id is looked up in a fresh listing and checked against its folder before anything is
+removed (`tests/storage.test.mjs`: crafted ids, symlinks out of the cache, delete-all leaving
+config, `~/.ssh` and non-repo folders alone). The gateway mounts the workspace, the home folder
+and the package volume for this. Packs are removed through `clank-pack uninstall`, so their shims
+and lock entry go with them.
+
+**Settings → Doctor** checks the model endpoint, the internet setting and what the proxy
+refused recently (from Squid's log, newest first), free disk, each installed pack's checks and
+host actions, and the speech service. Red and yellow rows have a fix button.
+
+### When the agent needs something
+
+clank's own MCP server (`server/clank-mcp.mjs`) gives the agent, besides `share_file`:
+`env_status` (internet setting, reachable hosts, installed packs, free disk), `pack_list`,
+`pack_request` and `egress_request`, and `doctor`. clank's instructions tell it to call
+`env_status` when a command fails for a missing tool or a 403, and then to ask rather than
+improvise. A request can't reach the gateway directly (the sandbox can't), so it's a small file
+in `/config/state/requests/`; the gateway checks it (a known pack, a public host name, nothing
+else) and shows a card in the session that asked: **Install** / **Allow** or **Deny**. The tool
+waits up to 90 seconds for the answer. A host you allow stays reachable (ports 80 and 443) until
+you remove it under Settings → Internet & sandbox.
+
+When a Code session opens in a repo, a card lists what the repo seems to need: packs whose
+`detect` globs match (a `build.gradle` suggests the Android SDK), and language versions it pins
+in `.tool-versions`, `.nvmrc`, `.python-version`, `rust-toolchain.toml` or `go.mod`.
+**Install** runs the packs; **Install with mise** runs `mise install` (mise is in the image,
+installing into `/opt/packages/mise`) with the release hosts it needs opened for that run;
+**Prepare for offline** runs the repo's dependency fetch (`uv sync`, `npm ci`, `cargo fetch`,
+`go mod download`, `./gradlew dependencies`…) with the registries opened, so later builds work
+with internet off.
+
+## Tools (MCP) and repo config
+
+**Settings → Tools** adds MCP servers for the agent: from a small catalog (Playwright with the
+`chromium` pack, Fetch, Android through `mobile-mcp` with the `android` pack; each pinned to a
+version) or by hand (a local command, or a remote URL). clank writes them into
+`opencode.json` as ordinary `mcp` entries and remembers which ones it manages, so your own
+entries are never touched. For each entry you pick which agents get its tools (Build, Plan,
+Chat); clank turns that into permission rules. Secrets go to `/config/secrets/mcp-<id>-<NAME>`
+(0600) and the entry refers to them as `{file:…}`, so they're not in `opencode.json`, but the
+agent's shell can read them, like the git token: use scoped tokens. A remote server's host is
+reachable from the sandbox while its entry exists. The page shows each server's status from
+opencode; so does Doctor.
+
+**A repo's own config needs your trust.** A cloned repo's `opencode.json` or `.opencode/` can
+start MCP servers and plugins (its code, with the agent's access) as soon as a session opens,
+and can loosen permission rules. clank's opencode reads that config only from folders you
+trusted (`patches/0002-project-config-trust.patch`, about 20 lines: it skips project config
+outside the folders listed in `/etc/clank-policy/trusted-projects.json`, which only the gateway
+writes; the agent's container mounts it read-only). Before a Code session starts in
+a repo with such config, a card lists exactly what it would run; **Trust and start** records a
+hash of the config, so any later change (a pull, an edit) asks again, and **Start without it**
+uses clank's config only. Trusting reloads opencode's locations, which cancels permission
+prompts that are waiting in other sessions.
+
+## Voice
+
+**Settings → Voice** turns on speech-to-text (the mic in the composer) with one of:
+
+- **Built-in**: NVIDIA Parakeet TDT 0.6B v3 (int8, CC-BY-4.0, 25 European languages), run on the
+  Umbrel's CPU by sherpa-onnx in clank's `speech` container. **Download** fetches it (670 MB) from
+  Hugging Face at a pinned commit; every file is checked against the sha256 in
+  `gateway/speech-models.json`, and a mismatch deletes it. The download goes through the gateway,
+  not the agent's egress, and once it's there speech works with internet off. Nothing is loaded
+  until you speak, and the model is unloaded after 10 minutes idle (`CLANK_SPEECH_IDLE_MIN`).
+  **Remove** frees the disk.
+- **External**: any OpenAI-compatible `/audio/transcriptions` endpoint, e.g. Whisper
+  large-v3-turbo on a GPU machine, for other languages.
+
+It also turns on text-to-speech: a speaker icon on each reply (shown on hover, always on touch
+screens) reads it aloud; click again to stop. Code blocks are skipped, links read as their text.
+
+- **Built-in**: Kokoro-82M v1.0 (int8, Apache-2.0, 165 MB), in the same `speech` container, with
+  its American and British English voices and a speed setting. The reply is synthesized a
+  sentence or two at a time, so the first words play while the rest is made, and a reply you've
+  heard once replays instantly. Phone lock screens show the playback controls.
+- **External**: any OpenAI-compatible `/audio/speech` endpoint (Kokoro-FastAPI, Chatterbox,
+  OpenAI) with its own model, voice and key. When set, it replaces the built-in voice.
+
+Browsers only give a page the microphone over HTTPS or on localhost, and
+`http://umbrel.local:8517` is neither: the mic explains this instead of recording. Open clank
+over HTTPS to use it, for example with [Tailscale Serve](https://tailscale.com/kb/1312/serve)
+(`https://<umbrel>.<tailnet>.ts.net`), which the gateway accepts as the address you opened it by.
+
+## Cost
+
+The line above the prompt shows the whole last turn: every model call between your message and
+the final answer, tool-loop steps and subagents included. `$0.37` from a cent up, two significant
+figures below (`$0.0042`), `$0.00` for a reported zero; while a turn runs the previous figure
+stays, dimmed. Hover or tap for tokens, cache, the number of calls, the source and the session
+total. **Settings → Usage** lists cost per session and per day.
+
+Where the number comes from, per call:
+
+1. **Reported by the endpoint**: `usage.cost` in the response (OpenRouter, LiteLLM, OpenCode Zen).
+   opencode V2 already reads this and prefers it over rates.
+2. **Published prices**: what the endpoint's own model list says a model costs (OpenRouter's
+   `pricing`, LiteLLM's `/model/info`), read on **Fetch from /models** and written as opencode's
+   `cost` fields. Nothing is typed in by hand, so a price change is picked up by fetching again.
+3. **Neither** (a local model): the line shows tokens, `12.4k in · 1.1k out · last response`.
+
+The patch adds `costSource` (`reported` / `rates` / `none`) to each step's
+`session.step.ended` / `session.step.failed` event and to the stored assistant message, through
+opencode's schema, projector and client store, with a unit test. That's the whole diff against
+upstream.
+
+## Differences from the spec, and why
+
+| Spec | clank | Why |
+|---|---|---|
+| `@opencode-ai/sdk`, OpenAPI at `/doc` | `@opencode/client` (V2's generated client) and `/openapi.json` | That's what V2 ships |
+| Server patch reads `usage.cost` and cost headers | Patch only adds `costSource` | V2 already reads `usage.cost`. A cost header (LiteLLM's `x-litellm-response-cost`) is sent before a streamed response, so it can't hold that response's cost; opencode always streams. With LiteLLM, turn on its option to include cost in streaming usage instead |
+| `"git push *": "ask"` | `"bash": { "git push *": "ask" }` | In opencode's config the pattern sits under the tool; at the top level it is read as a tool name and never matches |
+| Egress allowlist in `/config/egress` | `data/egress`, mounted in gateway and egress only | `/config` is writable by the agent, which could have turned the internet on itself |
+| Gateway: nginx-unprivileged, uid 101 | Node, uid 1000, no dependencies | It needs logic (Settings, git, Auto mode, sandbox checks) and writes files the server reads as uid 1000 |
+| Debian slim | Ubuntu 24.04 LTS for server and egress (Node, Bun, micromamba from their own pinned images) | Equivalent userland; it is what the build could be tested with here |
+| Compose references `clank:local` tags | `build:` with `target:`, like the store's other apps; `dev/build-local.sh` makes the `:local` tags | Umbrel builds on install and on update |
+| Memory and CPUs set from Settings | Shown in Settings, set in `docker-compose.yml` (4g, 2 CPUs) | Changing them needs the Docker socket, which clank never gets |
+| `$0.0142 · last response` (example) | `$0.01 · last response` | The display-rules table says two decimals from a cent up |
+| Development under `clank/` | `apps/clank/` and `caelen-clank/` | This repo's layout |
+| Light theme | Not built | The spec has no sampled light palette yet |
+
+## Testing
+
+The mock endpoint (`tests/mock-llm.mjs`) scripts the model from the prompt: `#tool <name> <json>`
+lines become tool calls, one per step; `mock-priced` reports `usage.cost`, `mock-free` doesn't.
+
+```bash
+apps/clank/dev/build-local.sh
+```
+
+```bash
+apps/clank/dev/test-stack.sh up
+```
+
+```bash
+apps/clank/tests/test-sandbox.sh && apps/clank/tests/test-git.sh && apps/clank/tests/test-toolchain.sh
+```
+
+```bash
+apps/clank/tests/test-packs.sh && apps/clank/tests/test-mcp.sh && apps/clank/tests/test-assist.sh && apps/clank/tests/test-speech.sh
+```
+
+```bash
+node apps/clank/tests/e2e-ui.cjs /tmp/shots
+```
+
+`test-stack.sh` runs the real `caelen-clank/docker-compose.yml` with a stand-in Umbrel (app
+proxy on 127.0.0.1:8517, a fake internet on a documentation subnet, the mock LLM, and a Gitea).
+CI (`.github/workflows/clank.yml`) does all of this on every change.
+
+| Milestone | Covered by | Not covered here |
+|---|---|---|
+| 1 Container and sandbox | `test-sandbox.sh` (46 checks, including Tailscale and cross-site origins and another app's `server` on Umbrel's network) | Real internet, which the test machine doesn't have; a fake public host stands in |
+| 2 Umbrel install | `test-stack.sh` on the real compose file | Install, restart and update on an actual Umbrel |
+| 3 Web UI | `e2e-ui.cjs`, opened by a non-localhost name: edit → test → fix loop, permission answers, second tab, phone layout | |
+| Installable (PWA) | `pwa.test.mjs`: what the service worker caches and what it never touches, the offline page, the cap on cached files; `e2e-ui.cjs`: the manifest and its 192, 512 and maskable icons, the iOS PNG, the worker registering over a secure address, the offline page when the Umbrel can't be reached | Install on a real Android and iPhone over HTTPS (it needs a secure address and a certificate browsers accept, which the test stack doesn't have) |
+| 4 Git | `test-git.sh` with Gitea, internet off: Test connection, repo list, clone, branch, agent commit and push behind a prompt, Push button, no token in transcripts | GitHub (needs a real token) |
+| CI watch | gateway tests with a stubbed API: Gitea's version gate and commit statuses, GitHub's Actions runs for the head sha (several workflows), PR comments, reviews, merge, and what is never news | A real Gitea or GitHub round trip; the watch against the Actions API on GitHub was checked by hand |
+| Secrets | `redact.test.mjs` and `web/src/lib/redact.test.ts`: the same fixtures through both copies, ordinary text left alone, the two rule blocks compared; `e2e-ui.cjs`: a password typed into the composer, its command and its output all read `[redacted]` on screen | The stored transcript, which the model needs as it is; pixel-only surfaces (the Browser panel, downloads) |
+| 5 Cost | `e2e-ui.cjs` (four reported calls sum to the line) and the patch's unit test | A real provider's dashboard |
+| Chat/Code | `e2e-ui.cjs`: chat session in `.chats` with the chat agent, only Model and Effort chips, a shell call refused, separate sidebar lists | |
+| Voice | `test-speech.sh`: the speech container's isolation, read-only models, a transcription of `tests/fixtures/hello.wav`, a WAV from TTS that round-trips through STT; `speech_fallback_test.py`: a model the GPU fails (cuBLAS, at load, in the self-check or mid-request) answers on the CPU and stays there; `e2e-ui.cjs`: the speaker icon and Settings → Voice; gateway tests for downloads and checksum mismatches | The real download inside CI's stack (it runs in CI; here the models were checked from the host) and a phone's lock-screen controls |
+| Packs | `test-packs.sh` with fixture packs (install window, shims, lock file, bad checksum, Registries only, doctor, uninstall); `test-official-packs.sh` installs Java, Chromium and the Android SDK for real (CI) | The emulator pack end to end (4 GB and KVM); its emulator binary and libraries were checked |
+| Tools and trust | `test-mcp.sh`: a custom MCP server with a secret, per-agent scoping, a repo's MCP server blocked until trusted and again when its config changes | The Playwright and mobile catalog entries in a session (Playwright's MCP server was checked against the Chromium pack by hand) |
+| Agent requests | `test-assist.sh`: env_status, pack and egress requests answered from cards, bad request files dropped, detection, mise, Prepare for offline | mise installing a real language version (needs GitHub and nodejs.org) |
+| Memories | gateway tests (validation, secrets, cap, request files); `test-sandbox.sh` (read-only for the agent); `e2e-ui.cjs` (Memory saved row, Undo, the system prompt with and without memories) | |
+| Storage | gateway tests (`tests/storage.test.mjs`: what is listed and what never is, crafted ids, a symlink out of the cache, packs through `clank-pack`, delete all leaving user data alone); `e2e-ui.cjs`: the section, its objects and the red bin | Deleting inside CI's stack, where the packs the next steps use would go too |
+| Display | `test-display.sh` with an image built with `GUI_TEST=true` (skips otherwise) | |
+
+## Moving to a new opencode release
+
+```bash
+apps/clank/dev/update-upstream.sh v2.5.0
+```
+
+It clones the tag, applies `patches/` (or stops with the conflict to resolve) and rewrites
+`UPSTREAM`. Then sync the store package, rebuild, and run the tests; `tests/contract.mjs` checks
+every endpoint the UI, upstream's data layer and the gateway call against the new server's
+`/openapi.json`.
+
+## Logo
+
+`dev/make-icons.py` draws the glyph: a lowercase "c" as a thick open ring (stroke 22% of the
+size, round caps, opening right) with a small square in the opening holding 10 over 01 (cut out, in a 3x5 pixel
+font), in clank blue (`#4a8dff` on
+dark, `#2f6fe0` on light). The Umbrel tile is the white glyph on a blue square with 22% corners.
+The empty-state mascot is a small pixel robot. Neither uses anything of Anthropic's.
+
+The same script writes the PNGs the web app manifest and the iOS home screen need
+(`icon-192`, `icon-512`, `icon-maskable-512` on a full-bleed square, and `apple-touch-icon.png`
+at 180px), by rendering the SVG with chromium, which the image already has. The PNGs are
+committed: the build container has no rasterizer.
+
+## License
+
+opencode is MIT-licensed; its license is kept in `LICENSE.opencode` and in every image. clank's
+own code is under the same terms.

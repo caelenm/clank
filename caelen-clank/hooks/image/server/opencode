@@ -1,0 +1,6 @@
+#!/bin/sh
+# opencode from the pinned, patched source tree, run by Bun. Bun reads bunfig.toml from the working
+# directory, which is a repo here, so the CLI's Solid JSX preload is passed explicitly, and Bun's
+# auto-install is off: everything opencode needs is already in the image.
+CLI=/opt/clank/opencode/packages/cli
+exec /usr/local/bin/bun --no-install --preload "$CLI/node_modules/@opentui/solid/scripts/preload.js" "$CLI/src/index.ts" "$@"

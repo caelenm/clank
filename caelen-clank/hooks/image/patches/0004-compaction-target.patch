@@ -1,0 +1,224 @@
+diff --git a/packages/core/src/session/compaction.ts b/packages/core/src/session/compaction.ts
+index 973f34b..1064e4b 100644
+--- a/packages/core/src/session/compaction.ts
++++ b/packages/core/src/session/compaction.ts
+@@ -167,6 +167,46 @@ const PRECOMPUTED_TAIL_SHARE = 0.4
+ /** Failed background summaries after which no new one starts until the next compaction. */
+ const PRECOMPUTE_MAX_FAILURES = 2
+ 
++/**
++ * clank (patches/0004): with `OPENCODE_COMPACTION_TARGET` set (e.g. "25%"), what is left after compaction, the summary
++ * plus the verbatim tail, stays under that share of the session model's window, so the next stretch of work starts
++ * well inside the length models handle reliably (RULER, NoLiMa: most models degrade long before their claimed window).
++ * A model with no known window aims at `COMPACTION_TARGET_UNKNOWN` tokens and compacts at twice that. Unset, nothing
++ * changes.
++ */
++const targetShare = () => {
++  const match = process.env.OPENCODE_COMPACTION_TARGET?.trim().match(/^(\d+(?:\.\d+)?)%?$/)
++  if (!match) return undefined
++  const share = Number(match[1]) / 100
++  return share > 0 && share < 1 ? share : undefined
++}
++const COMPACTION_TARGET_UNKNOWN = 16_000
++/** Of the target: the verbatim tail at most this share, the summary asked to stay under `TARGET_SUMMARY_SHARE`. */
++const TARGET_TAIL_SHARE = 0.55
++const TARGET_SUMMARY_SHARE = 0.35
++
++export const CompactionTarget = {
++  /** Tokens the compacted conversation (summary and tail) should stay under, or undefined when no target is set. */
++  tokens(limit: SessionContext.Loaded["model"]["limit"]) {
++    const share = targetShare()
++    if (share === undefined) return undefined
++    const window = inputWindow(limit)
++    return window > 0 ? Math.floor(window * share) : COMPACTION_TARGET_UNKNOWN
++  },
++  /** The verbatim tail: the configured `keep`, never more than its share of the target. */
++  keep(limit: SessionContext.Loaded["model"]["limit"], keep: number) {
++    const target = CompactionTarget.tokens(limit)
++    return target === undefined ? keep : Math.min(keep, Math.floor(target * TARGET_TAIL_SHARE))
++  },
++  /** The length the summary is asked to stay under, if any. */
++  summary(limit: SessionContext.Loaded["model"]["limit"]) {
++    const target = CompactionTarget.tokens(limit)
++    return target === undefined ? undefined : Math.max(500, Math.floor(target * TARGET_SUMMARY_SHARE))
++  },
++}
++const keepFor = CompactionTarget.keep
++const summaryTarget = CompactionTarget.summary
++
+ const SUMMARY_TEMPLATE = `You MUST use this format for your response (you may omit sections that aren't applicable). Do not include the <template> tags in your response.
+ <template>
+ ## Objective
+@@ -288,7 +328,8 @@ export const layer = Layer.effect(
+             .pipe(Effect.orElseSucceed(() => undefined)))) ??
+         context.model
+       const ceiling = calculateCeiling(model.limit, buffer)
+-      // An unknown window never triggers auto compaction, but the compaction request still needs a size to aim for.
++      // An unknown window never triggers auto compaction (unless a target is set, patches/0004), but the compaction
++      // request still needs a size to aim for.
+       const cap = Number.isFinite(ceiling)
+         ? ceiling
+         : calculateCeiling({ ...model.limit, context: UNKNOWN_WINDOW }, buffer)
+@@ -321,12 +362,15 @@ export const layer = Layer.effect(
+       // opens here, before any wait, so a background summary still being written shows as a running compaction.
+       if (trigger.reason !== "manual")
+         yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto" })
+-      const swapped = held ? yield* usePrecomputed(selected, held, budget, native) : undefined
++      const swapped = held
++        ? yield* usePrecomputed(selected, held, budget, native, heldTailLimit(budget, context.model.limit, keepFor(context.model.limit, settings.keep)))
++        : undefined
++      const keep = keepFor(context.model.limit, settings.keep)
+       const compaction = swapped
+         ? Effect.succeed(swapped)
+         : native
+-          ? compactNatively(selected, budget, settings.keep)
+-          : summarize(selected, budget, settings.keep)
++          ? compactNatively(selected, budget, keep)
++          : summarize(selected, budget, keep, undefined, summaryTarget(context.model.limit))
+       return yield* compaction.pipe(
+         Effect.matchEffect({
+           onSuccess: (result) => publish(selected, result),
+@@ -353,7 +397,7 @@ export const layer = Layer.effect(
+       if (!settings.background || !settings.auto) return
+       const context = yield* load
+       if (context.model.compaction?.type === "native") return
+-      // An unknown window has an infinite ceiling, which this never reaches. Past the ceiling it still starts: at the
++      // An unknown window has an infinite ceiling (a fixed one with a target, patches/0004). Past it it still starts: at the
+       // end of a turn, the next prompt then swaps it in instead of waiting for a summary.
+       const ceiling = calculateCeiling(context.model.limit, settings.buffer)
+       const estimate = given ?? estimatePrompt(context)
+@@ -387,14 +431,21 @@ export const layer = Layer.effect(
+ 
+       const model = yield* selectModel(context, settings.buffer, false)
+       const usage: SessionUsage.Recorded[] = []
+-      const fiber = yield* summarize({ reason: "auto", context: model.context }, model.cap, settings.keep, {
+-        messages: context.messages.slice(0, anchorIndex),
+-        usage: (recorded) => usage.push(recorded),
+-      }).pipe(Effect.forkIn(scope))
++      const keep = keepFor(context.model.limit, settings.keep)
++      const fiber = yield* summarize(
++        { reason: "auto", context: model.context },
++        model.cap,
++        keep,
++        {
++          messages: context.messages.slice(0, anchorIndex),
++          usage: (recorded) => usage.push(recorded),
++        },
++        summaryTarget(context.model.limit),
++      ).pipe(Effect.forkIn(scope))
+       precomputed.set(sessionID, {
+         firstID: context.messages[0]?.id,
+         keepID: anchor.id,
+-        tailLimit: tailLimit(model.cap),
++        tailLimit: heldTailLimit(model.cap, context.model.limit, keep),
+         failures,
+         usage,
+         fiber,
+@@ -412,10 +463,11 @@ export const layer = Layer.effect(
+       held: Precomputed,
+       budget: number,
+       native: boolean,
++      limit: number,
+     ): Effect.fn.Return<Result | undefined> {
+       const context = trigger.context
+       const index = heldIndex(held, context)
+-      if (native || index < 0 || tailTokens(context, index) > tailLimit(budget)) {
++      if (native || index < 0 || tailTokens(context, index) > limit) {
+         yield* Fiber.interrupt(held.fiber)
+         return undefined
+       }
+@@ -463,6 +515,7 @@ export const layer = Layer.effect(
+       budget: number,
+       keep: number,
+       background?: Background,
++      summaryTokens?: number,
+     ): Effect.fn.Return<Result, Failure> {
+       const context = trigger.context
+       const messages = background?.messages ?? context.messages
+@@ -472,7 +525,11 @@ export const layer = Layer.effect(
+       const keepID = background ? undefined : split.keepID
+ 
+       const previous = previousCompaction(messages)
+-      const prompt = buildPrompt(previous !== undefined, previous?.summary.includes(LEGACY_HEADING) ?? false)
++      const prompt =
++        buildPrompt(previous !== undefined, previous?.summary.includes(LEGACY_HEADING) ?? false) +
++        (summaryTokens
++          ? `\n\nLength: keep the whole summary under about ${summaryTokens} tokens (about ${Math.round(summaryTokens * 0.75)} words). Prefer the facts, decisions, file paths and open tasks the work needs next; drop narration and anything already done and settled.`
++          : "")
+       const headings = SUMMARY_TEMPLATE.split("\n").filter((line) => line.startsWith("##"))
+       const filled = (text: string) => text.split("\n").some((line) => headings.includes(line.trim()))
+       const prepared = yield* prepare(context, messages, budget)
+@@ -970,6 +1027,10 @@ const tailTokens = (context: SessionContext.Loaded, index: number) =>
+ 
+ const tailLimit = (budget: number) => Math.floor(budget * PRECOMPUTED_TAIL_SHARE)
+ 
++/** The tail a held summary may keep: `tailLimit`, and with a compaction target (patches/0004) no more than `keep`. */
++const heldTailLimit = (budget: number, limit: SessionContext.Loaded["model"]["limit"], keep: number) =>
++  CompactionTarget.tokens(limit) === undefined ? tailLimit(budget) : Math.min(tailLimit(budget), keep)
++
+ const promptTokens = (tokens: { input: number; cache: { read: number; write: number } }) =>
+   tokens.input + tokens.cache.read + tokens.cache.write
+ 
+@@ -1148,7 +1209,9 @@ export const estimatePrompt = (context: SessionContext.Loaded): Estimate => {
+ const calculateCeiling = (limit: SessionContext.Loaded["model"]["limit"], buffer: Settings["buffer"]) => {
+   // With no window at all, only a provider rejection can limit the request.
+   const window = inputWindow(limit)
+-  if (window <= 0) return Number.POSITIVE_INFINITY
++  // clank (patches/0004): an unknown window (an Ollama model that doesn't report one) still compacts, at twice the
++  // target, instead of growing until the server silently cuts the conversation.
++  if (window <= 0) return targetShare() === undefined ? Number.POSITIVE_INFINITY : 2 * COMPACTION_TARGET_UNKNOWN
+   const tokens = typeof buffer === "string" ? Math.round((window * Number.parseFloat(buffer)) / 100) : buffer
+   // A buffer that leaves no room, such as one set for a larger model, is ignored.
+   if (tokens !== undefined && tokens < window) return window - tokens
+diff --git a/packages/core/test/session-compaction-target.test.ts b/packages/core/test/session-compaction-target.test.ts
+new file mode 100644
+index 0000000..e7a34a9
+--- /dev/null
++++ b/packages/core/test/session-compaction-target.test.ts
+@@ -0,0 +1,46 @@
++// clank (patches/0004): with OPENCODE_COMPACTION_TARGET set, the compacted conversation stays under that share of the
++// window, or 16k tokens when the window is unknown.
++import { afterEach, describe, expect, test } from "bun:test"
++import { SessionCompaction } from "../src/session/compaction"
++
++const { CompactionTarget } = SessionCompaction
++const saved = process.env.OPENCODE_COMPACTION_TARGET
++afterEach(() => {
++  if (saved === undefined) delete process.env.OPENCODE_COMPACTION_TARGET
++  else process.env.OPENCODE_COMPACTION_TARGET = saved
++})
++
++describe("compaction target", () => {
++  test("unset: upstream behaviour, the configured keep and no summary length", () => {
++    delete process.env.OPENCODE_COMPACTION_TARGET
++    expect(CompactionTarget.tokens({ context: 32_000, output: 4_000 })).toBeUndefined()
++    expect(CompactionTarget.keep({ context: 32_000, output: 4_000 }, 20_000)).toBe(20_000)
++    expect(CompactionTarget.summary({ context: 32_000, output: 4_000 })).toBeUndefined()
++  })
++
++  test("25% of a known window: tail and summary together stay under it", () => {
++    process.env.OPENCODE_COMPACTION_TARGET = "25%"
++    for (const context of [8_192, 32_768, 131_072, 1_000_000]) {
++      const limit = { context, output: 4_096 }
++      const target = CompactionTarget.tokens(limit)!
++      expect(target).toBe(Math.floor(context * 0.25))
++      const keep = CompactionTarget.keep(limit, 20_000)
++      expect(keep).toBeLessThanOrEqual(20_000)
++      expect(keep + CompactionTarget.summary(limit)!).toBeLessThan(target + 500)
++    }
++    // A 32k Ollama window: under 8k left after compaction, not 20k of tail alone.
++    expect(CompactionTarget.keep({ context: 32_768, output: 4_096 }, 20_000)).toBe(4_505)
++  })
++
++  test("the input limit counts as the window, and an unknown window aims at 16k", () => {
++    process.env.OPENCODE_COMPACTION_TARGET = "25"
++    expect(CompactionTarget.tokens({ context: 400_000, input: 272_000, output: 128_000 })).toBe(68_000)
++    expect(CompactionTarget.tokens({ context: 0, output: 0 })).toBe(16_000)
++    expect(CompactionTarget.keep({ context: 0, output: 0 }, 20_000)).toBe(8_800)
++  })
++
++  test("a bad value is ignored", () => {
++    process.env.OPENCODE_COMPACTION_TARGET = "150%"
++    expect(CompactionTarget.tokens({ context: 32_000, output: 4_000 })).toBeUndefined()
++  })
++})

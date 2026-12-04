@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Runs on the Umbrel host (umbreld) before clank starts. Umbrel creates an app's data folders on
+# install but not on update, and Docker then creates any missing bind-mount folder as root,
+# which clank's containers (uid 1000, never root) can't write. So: make sure every data folder
+# exists and belongs to uid 1000. Only the folders themselves; their contents are clank's own.
+set -euo pipefail
+APP_DATA_DIR="${APP_DATA_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+for d in workspace config home packages gateway egress egress-log speech memory policy; do
+  mkdir -p "$APP_DATA_DIR/data/$d"
+  chown 1000:1000 "$APP_DATA_DIR/data/$d"
+done

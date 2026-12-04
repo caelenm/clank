@@ -1,0 +1,17 @@
+{
+  "id": "hello-bad",
+  "version": "1.0.0",
+  "title": "Hello with a wrong checksum (test pack)",
+  "description": "A test pack: one download, one build step, one command.",
+  "size": "1 KB",
+  "egress": ["www.example.org"],
+  "registries": ["www.example.org"],
+  "install": [
+    { "fetch": "http://www.example.org/packs/hello-1.0.tar.gz", "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881", "unpack": ".", "strip": 1 },
+    { "run": "echo built > $PACK_DIR/built.txt" }
+  ],
+  "env": { "HELLO_GREETING": "installed in $PACK_DIR" },
+  "bin": ["bin/hello"],
+  "doctor": ["hello", "test -f $PACK_DIR/built.txt"],
+  "hostActions": [{ "id": "kvm", "optional": true, "why": "Only to show how host actions look" }]
+}

@@ -1,0 +1,93 @@
+diff --git a/packages/core/src/tool/plugin/subagent.ts b/packages/core/src/tool/plugin/subagent.ts
+index 07a4cfb..ad4ba6a 100644
+--- a/packages/core/src/tool/plugin/subagent.ts
++++ b/packages/core/src/tool/plugin/subagent.ts
+@@ -3,7 +3,8 @@ export * as SubagentTool from "./subagent.js"
+ import { ToolFailure } from "@opencode/ai/effect"
+ import type { Context } from "@opencode/plugin/effect/plugin"
+ import type { SessionHooks } from "@opencode/plugin/effect/session"
+-import { Effect, Predicate, Schema } from "effect"
++import fs from "fs"
++import { Effect, Predicate, Schema, Semaphore } from "effect"
+ import { Agent } from "../../agent.js"
+ import { Config } from "../../config.js"
+ import { Job } from "../../job.js"
+@@ -16,6 +17,24 @@ import { SubagentJob } from "../../session/subagent-job.js"
+ 
+ export const name = "subagent"
+ 
++/**
++ * clank: when OPENCODE_SUBAGENT_LIMIT_FILE names a JSON file with {"max": n}, a session may run at
++ * most n subagents at once; starting another fails with a message telling the model to wait.
++ * The file is read on every call, so a new limit applies without a restart. Unset, no limit.
++ */
++export function subagentLimit(env: NodeJS.ProcessEnv = process.env) {
++  const file = env.OPENCODE_SUBAGENT_LIMIT_FILE
++  if (!file) return undefined
++  try {
++    const max = Number(JSON.parse(fs.readFileSync(file, "utf8")).max)
++    return Number.isInteger(max) && max > 0 ? max : undefined
++  } catch {
++    return undefined
++  }
++}
++// Parallel calls in one step are counted one at a time, so they can't all slip under the limit.
++const spawnLock = Semaphore.makeUnsafe(1)
++
+ const backgroundResult = (sessionID: SessionSchema.ID) => ({
+   sessionID,
+   status: "running" as const,
+@@ -152,6 +171,20 @@ export const Plugin = {
+                 return yield* new ToolFailure({
+                   message: `Session ${existing.id} is not a child of the current session`,
+                 })
++              const max = existing === undefined ? subagentLimit() : undefined
++              if (max !== undefined) {
++                const active = yield* sessions.active
++                const children = (yield* sessions
++                  .list({ parentID: context.sessionID, limit: 200 })
++                  .pipe(Effect.orElseSucceed(() => ({ data: [] as { id: SessionSchema.ID }[] })))).data
++                let running = 0
++                for (const child of children)
++                  if (active.has(child.id) || (yield* jobs.get(child.id))?.status === "running") running++
++                if (running >= max)
++                  return yield* new ToolFailure({
++                    message: `${running} subagents are already running, the most this session may run at once (${max}, set in clank's Settings → Agents). Wait for a <background-result kind="subagent"> before starting another, or send this task to a running subagent with its sessionID.`,
++                  })
++              }
+               const override = input.model === undefined ? undefined : yield* resolveModel(input.model)
+               // Continuing with a different agent switches the child, mirroring create semantics
+               // where an explicit model wins over the agent's configured model, which wins over the inherited one.
+@@ -216,6 +249,8 @@ export const Plugin = {
+               yield* subagents.start(recovery)
+               return backgroundResult(child.id)
+             }).pipe(
++              (effect) => (input.sessionID === undefined && subagentLimit() !== undefined ? spawnLock.withPermit(effect) : effect),
++            ).pipe(
+               Effect.map((output) => ({
+                 output,
+                 content: output.output,
+diff --git a/packages/core/test/clank-subagent-limit.test.ts b/packages/core/test/clank-subagent-limit.test.ts
+new file mode 100644
+index 0000000..646d671
+--- /dev/null
++++ b/packages/core/test/clank-subagent-limit.test.ts
+@@ -0,0 +1,18 @@
++import { expect, test } from "bun:test"
++import fs from "fs"
++import os from "os"
++import path from "path"
++import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
++
++test("clank: subagentLimit reads {max} from OPENCODE_SUBAGENT_LIMIT_FILE", () => {
++  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-limit-"))
++  const file = path.join(dir, "subagents.json")
++  expect(SubagentTool.subagentLimit({})).toBeUndefined()
++  expect(SubagentTool.subagentLimit({ OPENCODE_SUBAGENT_LIMIT_FILE: file })).toBeUndefined()
++  fs.writeFileSync(file, JSON.stringify({ max: 4 }))
++  expect(SubagentTool.subagentLimit({ OPENCODE_SUBAGENT_LIMIT_FILE: file })).toBe(4)
++  fs.writeFileSync(file, JSON.stringify({ max: 0 }))
++  expect(SubagentTool.subagentLimit({ OPENCODE_SUBAGENT_LIMIT_FILE: file })).toBeUndefined()
++  fs.writeFileSync(file, "not json")
++  expect(SubagentTool.subagentLimit({ OPENCODE_SUBAGENT_LIMIT_FILE: file })).toBeUndefined()
++})

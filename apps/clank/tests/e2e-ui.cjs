@@ -1,0 +1,410 @@
+// Milestones 3 and 5 in a browser, against the running test stack (dev/test-stack.sh up):
+//   - an edit -> run tests -> fix loop, from the browser
+//   - Allow once / Always allow / Deny map to opencode's once / always / reject
+//   - a second tab shows the same session live
+//   - the cost line: reported cost for a multi-step turn, tokens for a model with no cost data
+// Usage: node apps/clank/tests/e2e-ui.cjs [screenshot dir]
+const { chromium } = require("playwright")
+const { execFileSync } = require("node:child_process")
+const PORT = process.env.TEST_PORT ?? 8517
+const URL = process.env.URL ?? `http://127.0.0.1:${PORT}`
+// The browser opens clank by a name that isn't localhost, as from a LAN or tailnet address:
+// opencode itself trusts only localhost origins, so this is the case that matters.
+const PAGE = `http://clank.test:${PORT}`
+const SHOTS = process.argv[2]
+const SERVER = "caelen-clank_server_1"
+let failures = 0
+const pass = (m) => console.log(`  PASS  ${m}`)
+const fail = (m) => (failures++, console.log(`  FAIL  ${m}`))
+const check = (ok, m) => (ok ? pass(m) : fail(m))
+const api = async (method, path, body) => {
+  // x-clank: the gateway refuses writes without it (as from another site); the UI always sends it.
+  const r = await fetch(URL + path, { method, headers: { "x-clank": "1", "content-type": "application/json" }, body: body && JSON.stringify(body) })
+  const text = await r.text()
+  return text ? JSON.parse(text) : {}
+}
+const sh = (cmd) => execFileSync("docker", ["exec", SERVER, "bash", "-c", cmd], { encoding: "utf8" })
+const tool = (code) => `#tool execute ${JSON.stringify({ code })}`
+const shell = (command) => tool(`return await tools.shell({command: ${JSON.stringify(command)}})`)
+
+;(async () => {
+  console.log("Setup: a repo with a failing test, the mock endpoint")
+  await api("PUT", "/clank/api/endpoint", {
+    name: "Mock",
+    baseURL: "http://llm:11500/v1",
+    models: [{ id: "mock-priced", name: "Mock priced" }, { id: "mock-free", name: "Mock free" }],
+    defaultModel: "mock-priced",
+    smallModel: "mock-free",
+  })
+  sh("rm -rf /workspace/local/fixme")
+  // Forget rules an earlier run saved with "Always allow" for this folder.
+  for (const project of await api("GET", "/api/project")) {
+    if (project.canonical !== "/workspace/local/fixme") continue
+    const rules = await api("GET", `/api/permission/saved?projectID=${project.id}`)
+    for (const rule of rules.data ?? rules) await api("DELETE", `/api/permission/saved/${rule.id}`)
+  }
+  await api("POST", "/clank/api/workspace/init", { name: "fixme" })
+  sh(`cd /workspace/local/fixme && printf 'exports.add = (a, b) => a - b\\n' > add.js && printf 'const assert = require("assert")\\nassert.strictEqual(require("./add").add(2, 3), 5)\\nconsole.log("tests pass")\\n' > test.js && git add . && git -c user.name=t -c user.email=t@t commit -qm init`)
+
+  const browser = await chromium.launch({ args: ["--host-resolver-rules=MAP clank.test 127.0.0.1"] })
+  const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 } })
+  const page = await ctx.newPage()
+  const errors = []
+  page.on("pageerror", (e) => errors.push(e.message))
+  await page.goto(PAGE)
+  await page.locator(".env-row", { hasText: "fixme" }).click({ timeout: 15000 })
+
+  console.log("1. Edit -> run tests -> fix, from the browser")
+  const loop = [
+    "Make the tests pass",
+    shell("node test.js"),
+    tool(`return await tools.edit({path: "add.js", oldString: "a - b", newString: "a + b"})`),
+    shell("node test.js"),
+  ].join("\n")
+  await page.locator("textarea").fill(loop)
+  await page.keyboard.press("Enter")
+  await page.waitForURL(/\/s\//)
+  const sessionURL = page.url()
+  const sid = decodeURIComponent(sessionURL.split("/s/")[1])
+  const tab2 = await ctx.newPage()
+  await tab2.goto(sessionURL)
+  await page.waitForSelector(".cost-line", { timeout: 30000 })
+  const rows = await page.locator(".tool-row").allTextContents()
+  check(rows.length === 3 && /Bash.*node test\.js/.test(rows[0]) && /Edit.*add\.js.*\+1.*−1/.test(rows[1]), `tool rows: ${rows.join(" | ")}`)
+  check(sh("cd /workspace/local/fixme && node test.js").includes("tests pass"), "the fix is on disk and the tests pass")
+  check((await page.locator(".md").last().textContent()).includes("tests pass"), "final answer reports the passing run")
+  await page.locator(".tool-row").nth(1).click()
+  check(await page.locator(".diff .dl.add").count() > 0, "inline diff with added lines")
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-1-loop.png` })
+
+  console.log("2. Cost line")
+  const msgs = (await api("GET", `/api/session/${sid}/message?type=assistant&limit=100`)).data
+  const sum = msgs.reduce((t, m) => t + (m.cost ?? 0), 0)
+  const line = await page.locator(".cost-line").textContent()
+  check(msgs.length === 4 && msgs.every((m) => m.costSource === "reported"), `4 model calls, all costSource=reported (${msgs.map((m) => m.costSource).join(",")})`)
+  check(Math.abs(sum - 4 * 0.00123) < 0.0001, `stored cost ${sum.toFixed(5)} = 4 x $0.00123 reported by the endpoint`)
+  check(line === "$0.0049 · last response", `line reads "${line}"`)
+  await page.locator(".cost-line").hover()
+  const pop = await page.locator(".cost-pop").textContent()
+  check(/Model calls4/.test(pop) && /reported by endpoint/.test(pop), `popover: ${pop}`)
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-2-cost.png` })
+
+  console.log("3. Permission answers")
+  const ask = async (label) => {
+    await page.locator("textarea").fill(`push it\n${shell("git push --dry-run origin HEAD 2>&1; echo pushed")}`)
+    await page.keyboard.press("Enter")
+    await page.waitForSelector(".perm", { timeout: 20000 })
+    check(await tab2.locator(".perm").isVisible().catch(() => false), `${label}: the second tab shows the card too`)
+  }
+  const replied = () => api("GET", `/api/session/${sid}/message?type=assistant&limit=200&order=asc`).then((r) => r.data.slice(-2))
+  const settle = () => page.waitForFunction(() => !document.querySelector(".send.stop"), null, { timeout: 30000 })
+  // Polls the session until its newest assistant message mentions `text`.
+  const answered = async (text) => {
+    for (let i = 0; i < 40; i++) {
+      const got = JSON.stringify(await replied())
+      if (typeof text === "string" ? got.includes(text) : text.test(got)) return true
+      await new Promise((r) => setTimeout(r, 500))
+    }
+    return false
+  }
+
+  await ask("Deny")
+  await page.keyboard.press("3")
+  await page.locator(".perm-deny input").fill("not yet, review first")
+  await page.locator(".perm-deny button[type=submit]").click()
+  check(await answered("not yet, review first"), "Deny sends 'reject' with the reason to the agent")
+  await settle()
+
+  await ask("Allow once")
+  await page.keyboard.press("1")
+  check(await answered(/pushed(?!-again)/), "Allow once lets that one command run")
+  await settle()
+  // Re-creating the repo leaves several projects for one folder; opencode may file the rule under any of them.
+  const savedRules = async () => {
+    const all = []
+    for (const p of await api("GET", "/api/project"))
+      if (p.canonical === "/workspace/local/fixme") all.push(...(await api("GET", `/api/permission/saved?projectID=${p.id}`)).data)
+    return JSON.stringify(all.map((r) => `${r.action} ${r.resource}`).sort())
+  }
+  const saved0 = await savedRules()
+
+  await ask("Always allow")
+  const pattern = await page.locator(".perm button", { hasText: "Always allow" }).textContent()
+  await page.locator(".perm button", { hasText: "Always allow" }).click()
+  await answered(/pushed(?!-again)/)
+  await settle()
+  const saved = await savedRules()
+  check(saved !== saved0 && saved.includes("git push"), `Always allow saved a rule (${pattern.replace(/\s+/g, " ").trim()})`)
+  await page.locator("textarea").fill(`again\n${shell("git push --dry-run origin HEAD 2>&1; echo pushed-again")}`)
+  await page.keyboard.press("Enter")
+  const again = await answered("pushed-again")
+  check(again && !(await page.locator(".perm").isVisible().catch(() => false)), "the saved rule answers the next request without a card")
+  await settle()
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-3-session.png` })
+
+  console.log("4. A model with no cost data shows tokens")
+  await page.locator(".chip", { hasText: "Mock priced" }).click()
+  await page.locator(".menu-item", { hasText: "Mock free" }).click()
+  await page.waitForTimeout(500)
+  await page.locator("textarea").fill("hello")
+  await page.keyboard.press("Enter")
+  await page.waitForFunction(() => /in · .* out · last response/.test(document.querySelector(".cost-line")?.textContent ?? ""), null, { timeout: 20000 }).catch(() => {})
+  const tokensLine = await page.locator(".cost-line").textContent()
+  check(/^[\d.]+k? in · [\d.]+k? out · last response$/.test(tokensLine), `line reads "${tokensLine}"`)
+
+  console.log("5. Sharing a file")
+  sh(`cd /workspace/local/fixme && printf '%s\\n' '\\documentclass{article}' '\\begin{document}' 'Report.' '\\end{document}' > report.tex`)
+  await page.locator("textarea").fill(
+    `make a report and give it to me\n${shell("latexmk -pdf -quiet report.tex >/dev/null 2>&1; ls report.pdf")}\n#tool clank_share_file ${JSON.stringify({ path: "/workspace/local/fixme/report.pdf", title: "Weekly report" })}`,
+  )
+  await page.keyboard.press("Enter")
+  const card = page.locator(".file-card", { hasText: "Weekly report" }).last()
+  check(await card.waitFor({ timeout: 30000 }).then(() => true, () => false), "the shared file shows as a card in the chat")
+  const sharedName = (await card.textContent()).match(/report(-\d+)?\.pdf/)?.[0]
+  await card.getByRole("button", { name: "Preview" }).click()
+  check(await card.locator("iframe.file-frame").isVisible(), "the card previews the PDF inline")
+  const href = await card.locator("a", { hasText: "Download" }).getAttribute("href")
+  const pdf = await fetch(URL + href)
+  check(pdf.ok && Buffer.from(await pdf.arrayBuffer()).subarray(0, 5).toString() === "%PDF-", "Download serves the PDF")
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-5-shared.png` })
+  await page.locator(".sb-item", { hasText: "Files" }).click()
+  // Newest first: the copy just shared is the top row.
+  const row = page.locator(".file-row").first()
+  check(await row.waitFor({ timeout: 10000 }).then(() => true, () => false) && (await row.textContent()).includes(sharedName), `Files lists it first under Shared with you (${sharedName})`)
+  await row.click()
+  check(await page.locator(".files-preview iframe.file-frame").isVisible(), "Files previews it")
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-6-files.png` })
+  await page.getByRole("tab", { name: /Made or changed/ }).click()
+  check(await page.locator(".file-row").first().filter({ hasText: "report.pdf" }).waitFor({ timeout: 15000 }).then(() => true, () => false), "Files lists what the agent made, newest first")
+  check(!(await page.locator(".file-row", { hasText: "report.aux" }).count()), "build noise (.aux, .log) left out")
+
+  console.log("6. Sidebar, Settings, phone")
+  await page.goto(PAGE)
+  check(await page.locator(".sb-group-title", { hasText: "fixme" }).waitFor({ timeout: 10000 }).then(() => true, () => false), "Recents grouped under the repo")
+  // Build/Plan/Auto is the last chip. With the side panel open the composer gets about half the
+  // width, and the mode must still be on screen, not scrolled out of the row. (The new-session view
+  // has no panel, so this goes to the session, and opens the panel if it is closed.)
+  await page.goto(sessionURL)
+  const panelBtn = page.locator(".topbar button[aria-pressed]:not(.incognito-btn)")
+  if ((await panelBtn.getAttribute("aria-pressed")) !== "true") await panelBtn.click()
+  check(await page.locator(".activity-panel").waitFor({ timeout: 10000 }).then(() => true, () => false), "panel open")
+  const modeChip = page.locator(".chips .chip", { hasText: /^(Build|Plan|Auto)$/ })
+  await modeChip.waitFor({ timeout: 10000 })
+  const wide = await modeChip.boundingBox()
+  const column = await page.locator(".session-col").boundingBox()
+  check(wide && column && wide.x >= 0 && wide.x + wide.width <= column.x + column.width + 1, `panel open: Build/Plan/Auto stays in the composer's column (${wide ? Math.round(wide.x + wide.width) : "?"} of ${column ? Math.round(column.x + column.width) : "?"}px)`)
+  await page.locator(".sb-footer .icon-btn[title=Settings]").click()
+  check(await page.locator(".modal-body h3", { hasText: "Model endpoint" }).waitFor({ timeout: 10000 }).then(() => true, () => false), "Settings opens")
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-4-settings.png` })
+  const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true })
+  const p3 = await phone.newPage()
+  await p3.goto(sessionURL)
+  await p3.waitForSelector(".cost-line", { timeout: 15000 })
+  const box = await p3.locator(".composer").boundingBox()
+  check(box && box.y + box.height <= 844 && box.width <= 390, "phone: composer pinned at the bottom, within the screen")
+  check(!(await p3.locator(".sidebar").isVisible()) || (await p3.locator(".sidebar").boundingBox()).x < 0, "phone: sidebar is a closed drawer")
+  const phoneMode = await p3.locator(".chips .chip", { hasText: /^(Build|Plan|Auto)$/ }).boundingBox()
+  check(phoneMode && phoneMode.x >= 0 && phoneMode.x + phoneMode.width <= 390, `phone: Build/Plan/Auto stays on screen (${phoneMode ? Math.round(phoneMode.x) : "?"}px)`)
+  if (SHOTS) await p3.screenshot({ path: `${SHOTS}/e2e-7-phone.png` })
+
+  console.log("7. Chat")
+  await page.goto(PAGE)
+  await page.locator(".surface-switch button[title=Chat]").click()
+  check(await page.locator(".sb-group-title").count() === 0, "Chat's sidebar has no repo groups")
+  await page.locator(".chat-start textarea").fill("hello chat")
+  await page.keyboard.press("Enter")
+  await page.waitForURL(/\/s\//)
+  const chatID = decodeURIComponent(page.url().split("/s/")[1])
+  await page.waitForSelector(".md", { timeout: 20000 })
+  await page.waitForTimeout(1000)
+  const replies = await page.locator(".stream .md").count()
+  check(replies === 1, `one reply shown (${replies})`)
+  const chatInfo = await api("GET", `/api/session/${chatID}`)
+  const ci = chatInfo.data ?? chatInfo
+  check(ci.agent === "chat" && ci.location.directory === "/workspace/.chats" && ci.metadata?.clankSurface === "chat", `chat session: agent ${ci.agent}, ${ci.location.directory}`)
+  const chipText = (await page.locator(".chips").textContent()) ?? ""
+  check(!/Container|No repo|Build|Plan|Auto/.test(chipText), `chips show only model and effort (${chipText.trim()})`)
+  check(!(await page.locator(".topbar button", { hasText: "View diff" }).count()), "no View diff or Push in a chat")
+  check(await page.locator(".sb-session", { hasText: "hello chat" }).count() > 0 || await page.locator(".sb-session").count() > 0, "the chat is listed in the sidebar")
+  await page.locator("textarea").fill(`#tool shell ${JSON.stringify({ command: "id > /workspace/chat-ran" })}`)
+  await page.keyboard.press("Enter")
+  await page.waitForFunction(() => /done:/.test(document.querySelector(".stream")?.textContent ?? ""), null, { timeout: 20000 }).catch(() => {})
+  const ran = sh("test -e /workspace/chat-ran && echo yes || echo no").trim()
+  const chatMsgs = JSON.stringify((await api("GET", `/api/session/${chatID}/message?type=assistant&limit=50`)).data)
+  check(ran === "no" && /No tool named|denied/.test(chatMsgs), "a shell call from Chat is refused")
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-8-chat.png` })
+  await page.locator(".surface-switch button[title=Code]").click()
+  check(await page.locator(".sb-group-title", { hasText: "fixme" }).waitFor({ timeout: 5000 }).then(() => true, () => false), "Code lists the repo sessions again")
+  check(!(await page.locator(".sb-session", { hasText: "hello chat" }).count()), "and not the chat")
+
+  console.log("8. The agent asks for a host")
+  await page.goto(sessionURL)
+  await page.locator("textarea").fill(`#tool clank_egress_request ${JSON.stringify({ host: "docs.example.net", reason: "read the API docs" })}`)
+  await page.keyboard.press("Enter")
+  const askCard = page.locator(".perm", { hasText: "Allow docs.example.net?" })
+  check(await askCard.waitFor({ timeout: 20000 }).then(() => true, () => false) && (await askCard.textContent()).includes("read the API docs"), "a card with the host and the agent's reason")
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-11-request.png` })
+  await askCard.getByRole("button", { name: "Deny" }).click()
+  check(await page.waitForFunction(() => /done: denied/.test(document.querySelector(".stream")?.textContent ?? ""), null, { timeout: 20000 }).then(() => true, () => false), "Deny reaches the agent")
+  await settle()
+
+  console.log("9. Memories")
+  await api("PUT", "/clank/api/personalization", { useMemories: true, agentMemories: true, name: "Sam" })
+  for (const m of (await api("GET", "/clank/api/memories")).memories) await api("DELETE", `/clank/api/memories/${m.id}`)
+  await page.goto(sessionURL)
+  await page.locator("textarea").fill(`#tool clank_remember ${JSON.stringify({ text: "Prefers uv over pip" })}`)
+  await page.keyboard.press("Enter")
+  const memRow = page.locator(".memory-row", { hasText: "Prefers uv over pip" })
+  check(await memRow.waitFor({ timeout: 20000 }).then(() => true, () => false), "the agent saves a memory: a Memory saved row with the text")
+  const stored = (await api("GET", "/clank/api/memories")).memories
+  check(stored.length === 1 && stored[0].source === "clank" && stored[0].sessionID === sid, "stored as clank's, with the session it came from")
+  await memRow.getByRole("button", { name: "Undo" }).click()
+  await page.waitForTimeout(500)
+  check((await api("GET", "/clank/api/memories")).memories.length === 0 && (await memRow.textContent()).includes("Memory removed"), "Undo deletes it")
+  await settle()
+  await api("POST", "/clank/api/memories", { text: "Writes Canadian English" })
+  const fresh = async () => {
+    const s = await api("POST", "/api/session", { location: { directory: "/workspace/local/fixme" }, agent: "build", model: { id: "mock-free", providerID: "clank" } })
+    const id = (s.data ?? s).id
+    await api("POST", `/api/session/${id}/prompt`, { text: "#has Canadian" })
+    for (let i = 0; i < 40; i++) {
+      const t = JSON.stringify((await api("GET", `/api/session/${id}/message?type=assistant&limit=10`)).data)
+      const m = /has Canadian: (yes|no)/.exec(t)
+      if (m) return m[1]
+      await new Promise((r) => setTimeout(r, 500))
+    }
+  }
+  await page.waitForTimeout(1500)
+  check((await fresh()) === "yes", "a memory added in Settings is in the next session's system prompt")
+  await api("PUT", "/clank/api/personalization", { useMemories: false })
+  await page.waitForTimeout(2500)
+  check((await fresh()) === "no", "Use memories off: it isn't")
+  await api("PUT", "/clank/api/personalization", { useMemories: true })
+  await page.locator(".sb-footer .icon-btn[title=Settings]").click()
+  await page.locator(".modal-nav button", { hasText: "Personalization" }).click()
+  check(await page.locator(".memory-list .mem", { hasText: "Writes Canadian English" }).waitFor({ timeout: 10000 }).then(() => true, () => false), "Settings → Personalization lists it")
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-12-memories.png` })
+  await page.keyboard.press("Escape")
+  await page.goto(PAGE)
+  await page.locator(".surface-switch button[title=Chat]").click()
+  check((await page.locator(".greeting").textContent()).includes("Sam"), "the greeting uses the name")
+  await page.locator(".surface-switch button[title=Code]").click()
+  for (const m of (await api("GET", "/clank/api/memories")).memories) await api("DELETE", `/clank/api/memories/${m.id}`)
+  await api("PUT", "/clank/api/personalization", { name: "" })
+
+  console.log("10. Voice: read a reply aloud")
+  await api("PUT", "/clank/api/tts", { provider: "off" })
+  await page.goto(sessionURL)
+  await page.waitForSelector(".md", { timeout: 15000 })
+  await page.locator(".assistant").last().hover()
+  check(!(await page.locator(".speak").count()), "no speaker icon while text-to-speech is off")
+  await api("PUT", "/clank/api/tts", { provider: "builtin", voice: "af_heart", speed: 1 })
+  const ttsCalls = []
+  page.on("request", (r) => r.url().endsWith("/clank/api/tts") && r.method() === "POST" && ttsCalls.push(JSON.parse(r.postData()).text))
+  await page.reload()
+  await page.waitForSelector(".md", { timeout: 15000 })
+  const reply = page.locator(".assistant", { has: page.locator(".md") }).last()
+  await reply.hover()
+  check(await reply.locator(".speak").isVisible(), "a speaker icon on the reply when it's on")
+  await reply.locator(".speak").click()
+  await page.waitForFunction(() => document.querySelector(".speak.on"), null, { timeout: 5000 }).catch(() => {})
+  await page.waitForTimeout(1500)
+  check(ttsCalls.length >= 1 && ttsCalls[0].length > 0 && !/```/.test(ttsCalls[0]), `clicking asks for speech, in chunks (${ttsCalls.length}: "${(ttsCalls[0] ?? "").slice(0, 40)}…")`)
+  const ttsReply = await fetch(URL + "/clank/api/tts", { method: "POST", headers: { "x-clank": "1", "content-type": "application/json" }, body: JSON.stringify({ text: "Hello." }) })
+  check(ttsReply.ok && (ttsReply.headers.get("content-type") ?? "").startsWith("audio/"), `the gateway returns audio (${ttsReply.status} ${ttsReply.headers.get("content-type")})`)
+  if (await page.locator(".speak.on").count()) await page.locator(".speak.on").click()
+  await page.waitForTimeout(300)
+  check(!(await page.locator(".speak.on").count()), "a second click stops it")
+  await page.locator(".sb-footer .icon-btn[title=Settings]").click()
+  await page.locator(".modal-nav button", { hasText: "Voice" }).click()
+  // Several models per kind now (int8 and full precision): wait for the first, then count them.
+  const voiceCard =
+    (await page.locator(".model-card", { hasText: "Kokoro" }).first().waitFor({ timeout: 10000 }).then(() => true, () => false)) &&
+    (await page.locator(".model-card", { hasText: "Kokoro" }).count()) >= 2 &&
+    (await page.locator(".model-card", { hasText: "full precision" }).count()) === 1
+  await page.waitForFunction(() => document.querySelector(".modal-body select")?.options.length > 1, null, { timeout: 10000 }).catch(() => {})
+  const voiceName = await page.locator(".modal-body select").evaluate((s) => s.options[s.selectedIndex]?.textContent)
+  check(voiceCard && (await page.locator(".modal-body b", { hasText: "Speech to text" }).isVisible()) && voiceName === "Heart (American, female)", `Settings → Voice: both cards, the built-in model, the saved voice (${voiceName})`)
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-9-voice.png` })
+  await page.locator(".modal-nav button", { hasText: "Packs" }).click()
+  check(await page.locator(".pack-card", { hasText: "Hello (test pack)" }).waitFor({ timeout: 15000 }).then(() => true, () => false), "Settings → Packs lists the packs")
+  await page.locator(".modal-nav button", { hasText: "Tools" }).click()
+  check(await page.locator(".card", { hasText: "Playwright browser" }).waitFor({ timeout: 10000 }).then(() => true, () => false), "Settings → Tools shows the MCP catalog")
+  await page.locator(".modal-nav button", { hasText: "Doctor" }).click()
+  check(await page.locator(".doctor-row b", { hasText: /^Model endpoint$/ }).waitFor({ timeout: 20000 }).then(() => true, () => false), "Settings → Doctor shows its checks")
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-10-doctor.png` })
+  await page.locator(".modal-nav button", { hasText: "Internet & sandbox" }).click()
+  const storage = page.locator(".card", { hasText: "Caches and downloads come back when needed" })
+  const storageShown = await storage.first().waitFor({ timeout: 20000 }).then(() => true, () => false)
+  // The card says "Measuring…" the moment it opens and fills in when /clank/api/storage answers
+  // (it walks the caches and asks the speech service), so wait for a row instead of counting at once.
+  if (storageShown) await storage.locator("table.tbl tbody tr").first().waitFor({ timeout: 30000 }).catch(() => {})
+  const storageRows = storageShown ? await storage.locator("table.tbl tbody tr").count() : 0
+  check(storageShown && storageRows > 0, `Settings → Internet & sandbox → Storage lists ${storageRows} object(s)`)
+  check(storageShown && (await storage.locator("button.danger", { hasText: "Delete all" }).count()) === 1, "Storage has the red Delete all button")
+  const firstStorageRow = storageRows ? (await storage.locator("table.tbl tbody tr").first().innerText()).replace(/\s+/g, " ") : ""
+  check(/cache|library|pack|speech model|git repo|files/.test(firstStorageRow), `the biggest object says what it is (${firstStorageRow.slice(0, 90)})`)
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-11-storage.png` })
+  await page.keyboard.press("Escape")
+  await api("PUT", "/clank/api/tts", { provider: "off" })
+
+  console.log("11. Installable as an app (PWA)")
+  const manifestReply = await fetch(URL + "/manifest.webmanifest")
+  const manifest = await manifestReply.json().catch(() => ({}))
+  check(manifestReply.ok && (manifestReply.headers.get("content-type") ?? "").includes("manifest+json"), "the manifest is served as application/manifest+json")
+  check(manifest.display === "standalone" && manifest.start_url === "/" && manifest.id === "/", "the manifest asks for its own window, at /")
+  const icons = manifest.icons ?? []
+  const sizes = icons.map((i) => i.sizes)
+  check(sizes.includes("192x192") && sizes.includes("512x512"), `it has the 192 and 512 icons Android wants (${sizes.join(", ")})`)
+  check(icons.some((i) => (i.purpose ?? "").includes("maskable")), "one is maskable, so Android doesn't crop the glyph")
+  for (const icon of icons.filter((i) => i.type === "image/png")) {
+    const r = await fetch(URL + icon.src)
+    check(r.ok && (r.headers.get("content-type") ?? "") === "image/png", `${icon.src} is there as a PNG (${icon.sizes})`)
+  }
+  const apple = await fetch(URL + "/apple-touch-icon.png")
+  const html = await (await fetch(URL + "/")).text()
+  check(apple.ok && html.includes('rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"'), "iOS gets a 180px PNG icon, not the SVG it ignores")
+  const sw = await fetch(URL + "/sw.js")
+  check(sw.ok && (sw.headers.get("content-type") ?? "").startsWith("text/javascript") && (sw.headers.get("cache-control") ?? "").includes("no-cache"), "the service worker is served as script, never cached")
+  // A service worker needs a secure context: http://localhost is one, http://clank.test (PAGE) is
+  // not, which is what an installed app would see on a plain http:// LAN address.
+  const app = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true })
+  const p5 = await app.newPage()
+  await p5.goto(URL)
+  check(await p5.evaluate(() => navigator.serviceWorker.ready.then(() => true, () => false)), "the service worker registers over a secure address")
+  await app.setOffline(true)
+  const offlinePage = await (async () => {
+    try {
+      await p5.reload({ waitUntil: "domcontentloaded" })
+      return await p5.getByText("can't reach your Umbrel").waitFor({ timeout: 15000 }).then(() => true, () => false)
+    } catch {
+      return false
+    }
+  })()
+  check(offlinePage, "opened with the Umbrel unreachable, it says so instead of a browser error")
+  if (SHOTS && offlinePage) await p5.screenshot({ path: `${SHOTS}/e2e-12-offline.png` })
+  await app.setOffline(false)
+  await app.close()
+
+  console.log("11. A credential never reaches the screen")
+  const secret = "hunter2secret"
+  await page.goto(sessionURL)
+  await page.locator("textarea").fill("#tool bash " + JSON.stringify({ command: `echo PASSWORD=${secret} && echo done` }))
+  await page.keyboard.press("Enter")
+  const secretRow = page.locator(".tool-row", { hasText: "PASSWORD=" }).last()
+  const rowShown = await secretRow.waitFor({ timeout: 20000 }).then(() => true, () => false)
+  if (rowShown) await secretRow.click()
+  await page.waitForTimeout(500)
+  const screen = await page.locator(".stream").innerText().catch(() => "")
+  check(rowShown && screen.includes("[redacted]"), "the command and its output say [redacted]")
+  check(!screen.includes(secret), "the password typed into the composer is nowhere on the screen")
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-12-secret.png` })
+
+  check(errors.length === 0, `no page errors${errors.length ? ": " + errors.join("; ") : ""}`)
+  await browser.close()
+  console.log(failures ? `\n${failures} check(s) failed.` : "\nAll UI checks passed.")
+  process.exit(failures ? 1 : 0)
+})().catch((e) => {
+  console.error(e)
+  process.exit(1)
+})

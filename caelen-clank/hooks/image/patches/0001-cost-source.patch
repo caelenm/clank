@@ -1,0 +1,197 @@
+diff --git a/packages/client/src/effect/api/api.ts b/packages/client/src/effect/api/api.ts
+index cf8105b..dd21ec9 100644
+--- a/packages/client/src/effect/api/api.ts
++++ b/packages/client/src/effect/api/api.ts
+@@ -1025,6 +1025,7 @@ export type ExperimentalSessionLogOutput =
+             readonly rawFinish?: string | undefined
+             readonly native?: SessionMessage.Native | undefined
+             readonly cost: Money.USD
++            readonly costSource?: "reported" | "rates" | "none" | undefined
+             readonly tokens: {
+               readonly input: number
+               readonly output: number
+@@ -1058,6 +1059,7 @@ export type ExperimentalSessionLogOutput =
+             readonly rawFinish?: string | undefined
+             readonly native?: SessionMessage.Native | undefined
+             readonly cost?: Money.USD | undefined
++            readonly costSource?: "reported" | "rates" | "none" | undefined
+             readonly tokens?:
+               | {
+                   readonly input: number
+diff --git a/packages/client/src/promise/generated/types.ts b/packages/client/src/promise/generated/types.ts
+index c3b0724..713bf93 100644
+--- a/packages/client/src/promise/generated/types.ts
++++ b/packages/client/src/promise/generated/types.ts
+@@ -1521,6 +1521,7 @@ export type SessionStepEnded = {
+     rawFinish?: string
+     native?: SessionMessageNative1
+     cost: MoneyUSD
++    costSource?: "reported" | "rates" | "none"
+     tokens: TokenUsageInfo
+     snapshot?: SnapshotID
+     files?: Array<RelativePath>
+@@ -1542,6 +1543,7 @@ export type SessionStepFailed = {
+     rawFinish?: string
+     native?: SessionMessageNative1
+     cost?: MoneyUSD
++    costSource?: "reported" | "rates" | "none"
+     tokens?: TokenUsageInfo
+     snapshot?: SnapshotID
+     files?: Array<RelativePath>
+@@ -2836,6 +2838,7 @@ export type SessionMessageAssistant = {
+   rawFinish?: string
+   native?: SessionMessageNative
+   cost?: MoneyUSD
++  costSource?: "reported" | "rates" | "none"
+   tokens?: TokenUsageInfo
+   error?: SessionStructuredError
+   retry?: SessionMessageAssistantRetry
+diff --git a/packages/client/src/solid/data.ts b/packages/client/src/solid/data.ts
+index 320e76c..05ad88a 100644
+--- a/packages/client/src/solid/data.ts
++++ b/packages/client/src/solid/data.ts
+@@ -1127,6 +1127,7 @@ export function createData(config: CreateDataInput) {
+           assistant.rawFinish = event.data.rawFinish
+           assistant.native = event.data.native
+           assistant.cost = event.data.cost
++          assistant.costSource = event.data.costSource
+           assistant.tokens = event.data.tokens
+           if (event.data.snapshot) assistant.snapshot = { ...assistant.snapshot, end: event.data.snapshot }
+         })
+@@ -1148,6 +1149,7 @@ export function createData(config: CreateDataInput) {
+           assistant.retry = undefined
+           if (event.data.cost !== undefined && event.data.tokens !== undefined) {
+             assistant.cost = event.data.cost
++            assistant.costSource = event.data.costSource
+             assistant.tokens = event.data.tokens
+           }
+         })
+diff --git a/packages/core/src/session/message-updater.ts b/packages/core/src/session/message-updater.ts
+index 1e89db3..2a27c5c 100644
+--- a/packages/core/src/session/message-updater.ts
++++ b/packages/core/src/session/message-updater.ts
+@@ -278,6 +278,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
+           draft.rawFinish = event.data.rawFinish
+           draft.native = castDraft(event.data.native)
+           draft.cost = event.data.cost
++          draft.costSource = event.data.costSource
+           draft.tokens = event.data.tokens
+           projectTerminalSnapshot(draft, event)
+         })
+@@ -292,6 +293,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
+           draft.retry = undefined
+           if (event.data.cost !== undefined && event.data.tokens !== undefined) {
+             draft.cost = event.data.cost
++            draft.costSource = event.data.costSource
+             draft.tokens = castDraft(event.data.tokens)
+           }
+           projectTerminalSnapshot(draft, event)
+diff --git a/packages/core/src/session/runner/publish-llm-event.ts b/packages/core/src/session/runner/publish-llm-event.ts
+index 7268911..78be75f 100644
+--- a/packages/core/src/session/runner/publish-llm-event.ts
++++ b/packages/core/src/session/runner/publish-llm-event.ts
+@@ -410,6 +410,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
+ 
+   const publishStepFailure = Effect.fnUntraced(function* (details?: {
+     readonly cost?: Money.USD
++    readonly costSource?: SessionMessage.CostSource
+     readonly tokens?: TokenUsage.Info
+     readonly snapshot?: Snapshot.ID
+     readonly files?: readonly RelativePath[]
+diff --git a/packages/core/src/session/usage.ts b/packages/core/src/session/usage.ts
+index 417ba78..802a25f 100644
+--- a/packages/core/src/session/usage.ts
++++ b/packages/core/src/session/usage.ts
+@@ -4,6 +4,7 @@ import type { Usage } from "@opencode/ai/effect"
+ import { Money } from "@opencode/schema/money"
+ import type { TokenUsage } from "@opencode/schema/token-usage"
+ import type { Model } from "@opencode/schema/model"
++import type { SessionMessage } from "@opencode/schema/session-message"
+ 
+ const finite = (value: number) => (Number.isFinite(value) ? value : 0)
+ const safe = (value: number | undefined) => Math.max(0, finite(value ?? 0))
+@@ -38,8 +39,13 @@ export function calculateCost(costs: Model.Info["cost"], usage: TokenUsage.Info)
+ export type Recorded = {
+   readonly tokens: TokenUsage.Info
+   readonly cost: Money.USD
++  /** clank: `reported` when the endpoint billed the request, `rates` when configured rates priced it, else `none`. */
++  readonly costSource?: SessionMessage.CostSource
+ }
+ 
++const priced = (costs: Model.Info["cost"]) =>
++  costs.some((cost) => [cost.input, cost.output, cost.cache.read, cost.cache.write].some((rate) => finite(rate) > 0))
++
+ export const record = (usage: Usage | undefined, costs: Model.Info["cost"]): Recorded => {
+   const normalized = tokens(usage)
+   return {
+@@ -47,6 +53,7 @@ export const record = (usage: Usage | undefined, costs: Model.Info["cost"]): Rec
+     // What an endpoint says it charged beats the catalog, which can't see its peak pricing, subscriptions or routing.
+     // A reported zero is authoritative.
+     cost: usage?.cost === undefined ? calculateCost(costs, normalized) : Money.USD.make(usage.cost),
++    costSource: usage?.cost !== undefined ? "reported" : priced(costs) ? "rates" : "none",
+   }
+ }
+ 
+diff --git a/packages/core/test/session-usage.test.ts b/packages/core/test/session-usage.test.ts
+index a43771a..622d12f 100644
+--- a/packages/core/test/session-usage.test.ts
++++ b/packages/core/test/session-usage.test.ts
+@@ -26,5 +26,15 @@ test("keeps a reported zero cost, as for a request a subscription covered", () =
+   expect(SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000_000, cost: 0 }), costs)).toEqual({
+     tokens: { input: 1_000_000, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+     cost: Money.USD.zero,
++    costSource: "reported",
+   })
+ })
++
++test("clank: says where the cost came from", () => {
++  const usage = new Usage({ nonCachedInputTokens: 1_000 })
++  expect(SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000, cost: 0.5 }), costs).costSource).toBe("reported")
++  expect(SessionUsage.record(usage, costs).costSource).toBe("rates")
++  expect(SessionUsage.record(usage, []).costSource).toBe("none")
++  const free = [{ ...costs[0], input: Money.USDPerMillionTokens.zero, output: Money.USDPerMillionTokens.zero }]
++  expect(SessionUsage.record(usage, free).costSource).toBe("none")
++})
+diff --git a/packages/schema/src/session-event.ts b/packages/schema/src/session-event.ts
+index ee3a239..3749522 100644
+--- a/packages/schema/src/session-event.ts
++++ b/packages/schema/src/session-event.ts
+@@ -378,6 +378,7 @@ export namespace Step {
+       rawFinish: Schema.String.pipe(optional),
+       native: SessionMessage.Native.pipe(optional),
+       cost: Money.USD,
++      costSource: SessionMessage.CostSource.pipe(optional),
+       tokens: TokenUsage.Info,
+       snapshot: Snapshot.ID.pipe(optional),
+       files: Schema.Array(RelativePath).pipe(optional),
+@@ -396,6 +397,7 @@ export namespace Step {
+       rawFinish: Schema.String.pipe(optional),
+       native: SessionMessage.Native.pipe(optional),
+       cost: Money.USD.pipe(optional),
++      costSource: SessionMessage.CostSource.pipe(optional),
+       tokens: TokenUsage.Info.pipe(optional),
+       snapshot: Snapshot.ID.pipe(optional),
+       files: Schema.Array(RelativePath).pipe(optional),
+diff --git a/packages/schema/src/session-message.ts b/packages/schema/src/session-message.ts
+index ce19d11..1c3c72f 100644
+--- a/packages/schema/src/session-message.ts
++++ b/packages/schema/src/session-message.ts
+@@ -219,6 +219,10 @@ export const AssistantRetry = Schema.Struct({
+   error: SessionError.Error,
+ }).annotate({ identifier: "Session.Message.Assistant.Retry" })
+ 
++/** clank: where an assistant step's `cost` came from: the endpoint's bill, the model's configured rates, or neither. */
++export const CostSource = Schema.Literals(["reported", "rates", "none"])
++export type CostSource = typeof CostSource.Type
++
+ export interface Assistant extends Schema.Schema.Type<typeof Assistant> {}
+ export const Assistant = Schema.Struct({
+   ...Base,
+@@ -237,6 +241,7 @@ export const Assistant = Schema.Struct({
+   /** Step-level native data, such as a provider's reason for blocking a response. */
+   native: Native.pipe(optional),
+   cost: Money.USD.pipe(optional),
++  costSource: CostSource.pipe(optional),
+   tokens: TokenUsage.Info.pipe(optional),
+   error: SessionError.Error.pipe(optional),
+   retry: AssistantRetry.pipe(optional),

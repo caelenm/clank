@@ -1,0 +1,98 @@
+# Local stand-in for Umbrel. Layer it over the real app definition (dev/test-stack.sh does this):
+#
+#   APP_DATA_DIR=$PWD/apps/clank/tests/.appdata APP_PASSWORD=test docker compose -p caelen-clank \
+#     -f caelen-clank/docker-compose.yml -f apps/clank/tests/docker-compose.test.yml up -d
+#
+# `default` plays umbrel_main_network, on a documentation subnet (203.0.113.0/24) so the stand-ins
+# count as public hosts to the egress proxy, which refuses private addresses. On it:
+#   app_proxy   Umbrel's proxy, published on 127.0.0.1:${TEST_PORT:-8517}
+#   web         "the internet": example.com and www.example.org
+#   llm         the scripted OpenAI-compatible endpoint (tests/mock-llm.mjs)
+#   gitea       a Gitea like the Umbrel app, for tests/test-git.sh
+#   decoy       another app's "server" and "egress", as on a real Umbrel
+# Everything about gateway, server, egress and sandbox comes from the real file.
+
+services:
+  app_proxy:
+    image: nginxinc/nginx-unprivileged:1.29-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6
+    container_name: caelen-clank_app_proxy_1
+    ports:
+      - "127.0.0.1:${TEST_PORT:-8517}:8080"
+    volumes:
+      - ../apps/clank/tests/app-proxy.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - default
+
+  # Test packs (tests/fixtures/packs) next to the built-in ones, in both the gateway and the server.
+  gateway:
+    image: clank-gateway:local
+    container_name: caelen-clank_gateway_1
+    environment:
+      CLANK_PACKS_EXTRA: /test-packs
+    volumes:
+      - ../apps/clank/tests/fixtures/packs:/test-packs:ro
+  server:
+    image: clank:local
+    container_name: caelen-clank_server_1
+    environment:
+      CLANK_PACKS_EXTRA: /test-packs
+    volumes:
+      - ../apps/clank/tests/fixtures/packs:/test-packs:ro
+      - ../apps/clank/tests/fixtures/mcp:/test-mcp:ro
+  egress:
+    image: clank-egress:local
+    container_name: caelen-clank_egress_1
+  speech:
+    image: clank-speech:local
+    container_name: caelen-clank_speech_1
+
+  web:
+    image: node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
+    command: ["node", "/t/fake-web.mjs"]
+    volumes:
+      - ../apps/clank/tests:/t:ro
+    networks:
+      default:
+        aliases: [example.com, www.example.org]
+
+  llm:
+    image: node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
+    command: ["node", "/t/mock-llm.mjs", "11500"]
+    user: "1000:1000"
+    environment:
+      MOCK_LLM_LOG: /tmp/requests.jsonl
+    volumes:
+      - ../apps/clank/tests:/t:ro
+    networks:
+      - default
+
+  # Other Umbrel apps have services called "server" and "egress" on Umbrel's network. This decoy
+  # answers to both names there, so a gateway that looked them up by service name would break.
+  decoy:
+    image: node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
+    command: ["node", "-e", "for (const p of [4096, 3128]) require('http').createServer((q, r) => r.end('decoy')).listen(p)"]
+    user: "1000:1000"
+    networks:
+      default:
+        aliases: [server, egress]
+
+  # Stands in for the Gitea app on the same Umbrel (http, port 3000), for the git tests.
+  gitea:
+    image: gitea/gitea:1.25.5@sha256:f846d26a4fc389c5806a580a765e00bfdd1fd181e6f2060da98ea2669d914472
+    environment:
+      GITEA__security__INSTALL_LOCK: "true"
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__server__ROOT_URL: http://gitea:3000/
+      GITEA__server__DOMAIN: gitea
+      GITEA__service__DISABLE_REGISTRATION: "true"
+    tmpfs:
+      - /data
+    networks:
+      - default
+
+networks:
+  default:
+    name: caelen-clank-test-main
+    ipam:
+      config:
+        - subnet: 203.0.113.0/24

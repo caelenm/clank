@@ -1,0 +1,69 @@
+[
+  {
+    "id": "playwright",
+    "title": "Playwright browser",
+    "description": "Drive a headless Chromium: open pages, click, fill forms, take screenshots. For testing web apps the agent builds. You can watch it in the side panel's Browser tab.",
+    "type": "local",
+    "command": [
+      "clank-browser",
+      "mcp"
+    ],
+    "environment": {},
+    "secrets": [],
+    "packs": [
+      "chromium"
+    ],
+    "egress": [
+      "registry.npmjs.org"
+    ],
+    "agents": [
+      "build",
+      "plan"
+    ]
+  },
+  {
+    "id": "fetch",
+    "title": "Fetch web pages",
+    "description": "Read a web page as Markdown. Installed with clank; reading pages needs internet on.",
+    "type": "local",
+    "command": [
+      "/opt/clank/mcp-bin/mcp-server-fetch"
+    ],
+    "environment": {},
+    "secrets": [],
+    "packs": [],
+    "egress": [],
+    "needsInternet": true,
+    "agents": [
+      "build",
+      "plan",
+      "chat"
+    ],
+    "protocol": "2026-07-28",
+    "timeout": {
+      "startup": 60000
+    }
+  },
+  {
+    "id": "mobile",
+    "title": "Android device (mobile-mcp)",
+    "description": "Tap, type, swipe and take screenshots on an Android emulator or device through adb.",
+    "type": "local",
+    "command": [
+      "npx",
+      "-y",
+      "@mobilenext/mobile-mcp@1.0.20"
+    ],
+    "environment": {},
+    "secrets": [],
+    "packs": [
+      "android"
+    ],
+    "egress": [
+      "registry.npmjs.org"
+    ],
+    "agents": [
+      "build"
+    ]
+  }
+]
