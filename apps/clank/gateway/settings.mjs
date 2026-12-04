@@ -1,14 +1,16 @@
 // clank's settings and everything derived from them:
 //
 //   /state/settings.json            the settings themselves (no secrets), gateway-only volume
-//   /config/opencode/opencode.json  the "clank" provider block, model and small_model (V1 format)
-//   /config/secrets/*               the endpoint's API key, read by opencode through {file:...}
-//   /config/git-credentials         one https://user:token@host line per remote (git credential-store)
-//   /config/gitconfig               credential helper, safe.directory, per-remote commit identity
+//   /state/secrets/*                the endpoints' API keys and remote MCP servers' secrets: the
+//                                   gateway adds them on the way out (sandboxproxy.mjs)
+//   /state/git-credentials          one https://user:token@host line per remote, added the same way
+//   /config/opencode/opencode.json  provider blocks pointing at the gateway, model and small_model
+//   /config/gitconfig               url.insteadOf to the gateway, safe.directory, commit identity
 //   /egress/rules.conf              Squid rules: who may use the proxy and where they may go
 //
-// The server container mounts /config but never /state or /egress, so the agent can't widen
-// its own network access.
+// The server container mounts /config but never /state or /egress, so the agent can't read a key
+// or widen its own network access. (Without a sandbox URL, in tests, keys and git credentials are
+// in /config as before 0.4.25.)
 import fs from "node:fs"
 import { featureConfig, normalizeCompaction, normalizeSearch, normalizeSubagents, subagentLimitFile } from "./features.mjs"
 import path from "node:path"
@@ -50,6 +52,8 @@ export const defaults = () => ({
   stt: { provider: "off", baseURL: "", model: "whisper-1", hasKey: false },
   tts: { provider: "off", voice: "af_heart", speed: 1, baseURL: "", model: "tts-1", externalVoice: "alloy", hasKey: false },
   newBranchPerSession: false,
+  // Each Code session in a repo works in its own git worktree (server-api.mjs worktreeAdd).
+  worktreePerSession: true,
   // Settings → Agents: opencode's subagents (off until opted in), how many at once, their model
   subagents: { enabled: false, max: 4, model: "" },
   // Settings → Search: opencode's own web search, or the user's SearXNG through clank's tool
@@ -891,6 +895,10 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
     },
     setNewBranchPerSession(on) {
       state.newBranchPerSession = Boolean(on)
+      save()
+    },
+    setWorktreePerSession(on) {
+      state.worktreePerSession = Boolean(on)
       save()
     },
     endpoints: () => publicEndpoints(),

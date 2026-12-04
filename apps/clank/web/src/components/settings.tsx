@@ -647,16 +647,34 @@ function GitPage() {
       <div class="card" style={{ "margin-top": "16px" }}>
         <div class="row" style={{ "justify-content": "space-between" }}>
           <div>
-            <b style={{ "font-size": "14px" }}>Work on a new branch</b>
-            <div class="muted" style={{ "font-size": "13px" }}>Each new session starts on oc/&lt;session-slug&gt;, so main stays clean.</div>
+            <b style={{ "font-size": "14px" }}>Isolate each session in a worktree</b>
+            <div class="muted" style={{ "font-size": "13px" }}>
+              Each new Code session in a repo gets its own copy of it (a git worktree) on a new branch oc/&lt;session-slug&gt;, so sessions running at the same time never
+              edit the same files. Deleting the session removes its worktree once everything in it is pushed.
+            </div>
           </div>
           <Switch
-            label="Work on a new branch"
-            on={app.settings()?.newBranchPerSession ?? false}
-            onChange={async (on) => app.setSettings(await gateway.setPreferences({ newBranchPerSession: on }).catch((e) => (app.toast(errorText(e), true), app.settings()!)))}
+            label="Isolate each session in a worktree"
+            on={app.settings()?.worktreePerSession ?? true}
+            onChange={async (on) => app.setSettings(await gateway.setPreferences({ worktreePerSession: on }).catch((e) => (app.toast(errorText(e), true), app.settings()!)))}
           />
         </div>
       </div>
+      <Show when={app.settings()?.worktreePerSession === false}>
+        <div class="card" style={{ "margin-top": "16px" }}>
+          <div class="row" style={{ "justify-content": "space-between" }}>
+            <div>
+              <b style={{ "font-size": "14px" }}>Work on a new branch</b>
+              <div class="muted" style={{ "font-size": "13px" }}>Each new session starts on oc/&lt;session-slug&gt; in the repo itself, so main stays clean.</div>
+            </div>
+            <Switch
+              label="Work on a new branch"
+              on={app.settings()?.newBranchPerSession ?? false}
+              onChange={async (on) => app.setSettings(await gateway.setPreferences({ newBranchPerSession: on }).catch((e) => (app.toast(errorText(e), true), app.settings()!)))}
+            />
+          </div>
+        </div>
+      </Show>
     </>
   )
 }
@@ -847,22 +865,119 @@ function InternetPage() {
         </ul>
       </div>
       <StorageSection />
-      <div class="card" style={{ "font-size": "14px" }}>
-        <b>Container</b>
-        <table class="tbl" style={{ "margin-top": "6px" }}>
-          <tbody>
-            <tr><td>Memory limit</td><td class="num">{s().resources.memory}</td></tr>
-            <tr><td>CPUs</td><td class="num">{s().resources.cpus}</td></tr>
-            <tr><td>Processes</td><td class="num">512</td></tr>
-            <tr><td>User</td><td class="num">uid 1000, no root, no capabilities</td></tr>
-            <tr><td>Sandbox network</td><td class="num mono">{s().sandbox.join(", ") || "detecting…"}</td></tr>
-          </tbody>
-        </table>
-        <p class="muted" style={{ "font-size": "12.5px", "margin-bottom": 0 }}>
-          Limits are set in the app's docker-compose.yml. Installed packages persist in /opt/packages: pip install --user, npm i -g, cargo install, micromamba install -c conda-forge.
-        </p>
-      </div>
+      <ContainerCard />
     </>
+  )
+}
+
+// The agent's container: its limits (editable in the Windows, Mac and Linux apps, through the host
+// helper, which recreates the container) and how it is locked down.
+function ContainerCard() {
+  const s = () => app.settings()!
+  const [editing, setEditing] = createSignal(false)
+  const [busy, setBusy] = createSignal(false)
+  const [msg, setMsg] = createSignal<{ ok: boolean; text: string }>()
+  const [form, setForm] = createStore({ mem: "", cpus: "", pids: "", maxMem: 0, maxCpus: 0 })
+  const snippet = () =>
+    `services:\n  server:\n    mem_limit: ${s().resources.memory}\n    cpus: ${s().resources.cpus}\n    pids_limit: ${s().resources.pids}`
+  async function edit() {
+    setMsg()
+    setBusy(true)
+    try {
+      const r = await gateway.resources()
+      setForm({ mem: r.mem.replace(/g$/i, ""), cpus: r.cpus, pids: r.pids, maxMem: r.max.memGB ?? 0, maxCpus: r.max.cpus ?? 0 })
+      setEditing(true)
+    } catch (e) {
+      setMsg({ ok: false, text: errorText(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function save() {
+    const ok = await confirm({
+      title: "Restart the agent?",
+      body: "The agent's container is recreated with the new limits. Running sessions stop; your files and installed packages stay.",
+      ok: "Restart agent",
+    })
+    if (!ok) return
+    setBusy(true)
+    setMsg()
+    try {
+      const r = await gateway.setResources({ mem: `${form.mem}g`, cpus: form.cpus, pids: form.pids })
+      app.setSettings({ ...s(), resources: { ...s().resources, memory: r.mem, cpus: r.cpus, pids: r.pids } })
+      setEditing(false)
+      setMsg({ ok: true, text: r.restarting ? "Saved. The agent is restarting; this takes a few seconds." : "Saved." })
+    } catch (e) {
+      setMsg({ ok: false, text: errorText(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div class="card" style={{ "font-size": "14px" }}>
+      <div class="row" style={{ "justify-content": "space-between" }}>
+        <b>Container</b>
+        <Show when={s().resources.editable && !editing()}>
+          <button class="btn" disabled={busy()} onClick={edit}>Change limits</button>
+        </Show>
+      </div>
+      <Show
+        when={editing()}
+        fallback={
+          <table class="tbl" style={{ "margin-top": "6px" }}>
+            <tbody>
+              <tr><td>Memory limit</td><td class="num">{s().resources.memory}</td></tr>
+              <tr><td>CPUs</td><td class="num">{s().resources.cpus}</td></tr>
+              <tr><td>Processes</td><td class="num">{s().resources.pids}</td></tr>
+              <tr><td>User</td><td class="num">uid 1000, no root, no capabilities</td></tr>
+              <tr><td>Sandbox network</td><td class="num mono">{s().sandbox.join(", ") || "detecting…"}</td></tr>
+            </tbody>
+          </table>
+        }
+      >
+        <div class="col" style={{ gap: "8px", "margin-top": "8px" }}>
+          <label class="row" style={{ gap: "8px" }}>
+            <span style={{ width: "130px" }}>Memory (GB)</span>
+            <input class="input" type="number" min="1" max={form.maxMem || undefined} step="1" value={form.mem} onInput={(e) => setForm("mem", e.currentTarget.value)} style={{ width: "90px" }} />
+            <span class="muted">this computer has {form.maxMem} GB</span>
+          </label>
+          <label class="row" style={{ gap: "8px" }}>
+            <span style={{ width: "130px" }}>CPUs</span>
+            <input class="input" type="number" min="0.5" max={form.maxCpus || undefined} step="0.5" value={form.cpus} onInput={(e) => setForm("cpus", e.currentTarget.value)} style={{ width: "90px" }} />
+            <span class="muted">this computer has {form.maxCpus}</span>
+          </label>
+          <label class="row" style={{ gap: "8px" }}>
+            <span style={{ width: "130px" }}>Processes</span>
+            <input class="input" type="number" min="128" max="16384" step="64" value={form.pids} onInput={(e) => setForm("pids", e.currentTarget.value)} style={{ width: "90px" }} />
+            <span class="muted">128 to 16384</span>
+          </label>
+          <div class="row" style={{ gap: "8px" }}>
+            <button class="btn primary" disabled={busy()} onClick={save}>Save and restart agent</button>
+            <button class="btn" disabled={busy()} onClick={() => setEditing(false)}>Cancel</button>
+          </div>
+        </div>
+      </Show>
+      <Show when={msg()}>
+        <p style={{ color: msg()!.ok ? "var(--ok, inherit)" : "var(--danger)", "font-size": "13px" }}>{msg()!.text}</p>
+      </Show>
+      <Show
+        when={s().resources.editable}
+        fallback={
+          <>
+            <p class="muted" style={{ "font-size": "12.5px" }}>
+              On Umbrel the limits come from the app's docker-compose.yml and can't be changed from here. To change them, add this to
+              the app's docker-compose.yml under the server service (it is replaced when the app updates), then restart the app:
+            </p>
+            <pre class="mono" style={{ "font-size": "12px", "user-select": "all" }}>{snippet()}</pre>
+            <button class="btn" onClick={() => navigator.clipboard?.writeText(snippet()).then(() => app.toast("Copied"))}>Copy</button>
+          </>
+        }
+      >
+        <p class="muted" style={{ "font-size": "12.5px", "margin-bottom": 0 }}>
+          Installed packages persist in /opt/packages: pip install --user, npm i -g, cargo install, micromamba install -c conda-forge.
+        </p>
+      </Show>
+    </div>
   )
 }
 

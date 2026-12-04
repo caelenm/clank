@@ -78,6 +78,12 @@ check "server can't see the egress rules" in_server '! test -e /etc/clank-egress
 check "egress mounts its rules read-only" test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/etc/clank-egress"}}{{.RW}}{{end}}{{end}}' "$EGRESS")" = false
 check "Umbrel's proxy reaches the UI" sh -c "curl -sf $URL/ | grep -q '<div id=\"root\">'"
 check "API through the gateway carries the password" sh -c "curl -sf $URL/api/info | grep -q version"
+# patches/0006: the agent's commands can read the password in their environment, but opencode
+# answers only the gateway's address: not loopback, not the server's own address, not egress.
+check "the agent can't use opencode's API on loopback, even with the password" in_server '[ "$(curl -s -o /dev/null -w %{http_code} --noproxy "*" -u "opencode:$OPENCODE_SERVER_PASSWORD" http://127.0.0.1:4096/api/info)" = 403 ]'
+check "nor on the server's own address" in_server 'ip=$(hostname -i | cut -d" " -f1); [ "$(curl -s -o /dev/null -w %{http_code} --noproxy "*" -u "opencode:$OPENCODE_SERVER_PASSWORD" http://$ip:4096/api/info)" = 403 ]'
+check "nor through the egress proxy" in_server '[ "$(curl -s -o /dev/null -w %{http_code} -u "opencode:$OPENCODE_SERVER_PASSWORD" http://caelen-clank_server_1:4096/api/info)" != 200 ]'
+check "the mcp container can't use it either" docker exec "${P}_mcp_1" sh -c '! curl -sf --noproxy "*" http://caelen-clank_server_1:4096/api/info' 
 # Opened over a tailnet: the browser's Origin is a Tailscale address, or the MagicDNS name clank
 # was opened by. Not any *.ts.net page: anyone can serve one (Tailscale Funnel).
 ts_origin=http://100.88.1.2:8517

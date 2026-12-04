@@ -116,6 +116,9 @@ export function createServerApi({ serverUrl, password, timeout = 120_000 }) {
 // ---------------------------------------------------------------------------------------------
 // git, all through `shell`
 
+/** Session worktrees live under <workspace>/.worktrees (web/src/lib/format.ts has the same name). */
+export const WORKTREES = ".worktrees"
+
 export const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
 
 const BRANCH_RE = /^(?!.*\.\.)(?!.*@\{)(?!\/)(?!.*\/$)(?!.*\.lock$)[A-Za-z0-9._\/-]{1,200}$/
@@ -194,6 +197,71 @@ export function createGit({ shell, workspace }) {
       const [url, branch] = out.trim().split("\n")
       if (!url || !branch || branch === "HEAD") throw new UserError("No branch checked out, or no origin remote")
       return { url: url.trim(), branch: branch.trim() }
+    },
+    /**
+     * A Code session's own working copy: `git worktree add` at
+     * <workspace>/.worktrees/<repo's path>/<name>, on a new branch oc/<name> from the repo's HEAD.
+     * Two sessions in one repo then never edit the same files. `name` gets -2, -3… until both the
+     * folder and the branch are free.
+     */
+    async worktreeAdd(dir, name) {
+      const repo = checkDir(dir)
+      if (repo.startsWith(`${workspace}/${WORKTREES}/`)) throw new UserError("That folder is already a session's worktree")
+      const base = String(name ?? "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "session"
+      const root = `${workspace}/${WORKTREES}/${repo.slice(workspace.length + 1)}`
+      const r = await shell(
+        repo,
+        [
+          "set -e",
+          "git rev-parse --git-dir >/dev/null",
+          // A repo with no commit yet has nothing to branch from.
+          "git rev-parse --verify -q HEAD >/dev/null || { echo 'This repo has no commit yet, so there is nothing to start a worktree from.'; exit 4; }",
+          `root=${sq(root)}; base=${sq(base)}; name=$base; i=2`,
+          'while [ -e "$root/$name" ] || git show-ref --verify --quiet "refs/heads/oc/$name"; do name="$base-$i"; i=$((i+1)); done',
+          'mkdir -p "$root"',
+          'git worktree add -q -b "oc/$name" "$root/$name" HEAD 2>&1',
+          'echo "CLANK-WORKTREE $root/$name oc/$name"',
+        ].join("\n"),
+      )
+      const m = /CLANK-WORKTREE (\S+) (\S+)/.exec(r.output)
+      if (r.exit !== 0 || !m) throw new UserError(r.output.replace(/CLANK-WORKTREE.*/, "").trim() || "git worktree add failed", 409)
+      return { dir: m[1], branch: m[2], repo }
+    },
+    /**
+     * Removes a session's worktree when nothing in it would be lost: no uncommitted change, and no
+     * commit that isn't on a remote. Otherwise it stays, and the reason says why. Its branch goes
+     * too when it holds nothing of its own.
+     */
+    async worktreeRemove(dir) {
+      const wt = checkDir(dir)
+      if (!wt.startsWith(`${workspace}/${WORKTREES}/`)) throw new UserError("Not a session worktree")
+      const r = await shell(
+        workspace,
+        [
+          `wt=${sq(wt)}`,
+          '[ -d "$wt" ] || { echo "CLANK-GONE"; exit 0; }',
+          'cd "$wt"',
+          'if [ -n "$(git status --porcelain 2>/dev/null | head -1)" ]; then echo "CLANK-KEPT uncommitted changes"; exit 0; fi',
+          'b=$(git symbolic-ref --short -q HEAD || true)',
+          // Commits only this worktree's branch has: not on any remote branch, not on another local one.
+          'others=$(git for-each-ref --format="%(refname)" refs/heads refs/remotes | grep -vx "refs/heads/$b" || true)',
+          'n=$(git rev-list --count HEAD --not $others 2>/dev/null || echo 0)',
+          'if [ "$n" != 0 ]; then echo "CLANK-KEPT $n commit(s) not pushed"; exit 0; fi',
+          'main=$(git rev-parse --path-format=absolute --git-common-dir)',
+          'cd "$main/.."',
+          'git worktree remove "$wt" 2>&1',
+          '[ -n "$b" ] && git branch -D "$b" >/dev/null 2>&1 || true',
+          'echo CLANK-REMOVED',
+        ].join("\n"),
+      )
+      if (/CLANK-REMOVED|CLANK-GONE/.test(r.output)) return { removed: true }
+      const kept = /CLANK-KEPT (.*)/.exec(r.output)
+      if (kept) return { removed: false, reason: kept[1].trim() }
+      throw new UserError(r.output.trim() || "git worktree remove failed", 409)
+    },
+    /** Forgets worktrees whose folders are gone (deleted by hand, or by Storage). */
+    async worktreePrune(dir) {
+      return run(dir, "git worktree prune 2>&1")
     },
     async clone(url, target) {
       checkDir(target)

@@ -91,6 +91,25 @@ case $(cat "$O") in *'"source":"/Users/tester/a\"b\\c"'*) pass "paths escaped in
 for name in My-Proj-2 a-b-c photos hidden; do request DELETE "/folders/$name" >/dev/null; done
 [ "$(cat "$O")" = '{"services":{}}' ] && pass "no folders: an empty override" || fail "empty override: $(cat "$O")"
 
+echo "Resources"
+export CLANK_TEST_MEM_GB=16 CLANK_TEST_CPUS=8
+request GET /resources; expect 200 '"mem":"4g","cpus":"2","pids":"512","max":{"memGB":16,"cpus":8}' "defaults, and this computer's size"
+request PUT /resources '{"mem":"6g","cpus":"1.5","pids":"1024"}'; expect 200 '"restarting":true' "PUT resources"
+grep -q '^CLANK_MEM_LIMIT=6g$' "$CLANK_DATA/.env" && grep -q '^CLANK_CPUS=1.5$' "$CLANK_DATA/.env" && grep -q '^CLANK_PIDS_LIMIT=1024$' "$CLANK_DATA/.env" && pass "written to the .env" || fail ".env: $(cat "$CLANK_DATA/.env")"
+request GET /resources; expect 200 '"mem":"6g","cpus":"1.5","pids":"1024"' "read back"
+request PUT /resources '{"mem":"32g"}'; expect 400 "this computer has 16 GB" "more memory than the computer has: 400"
+request PUT /resources '{"mem":"0g"}'; expect 400 "Memory" "no memory: 400"
+request PUT /resources '{"mem":"6"}'; expect 400 "Memory" "memory without a unit: 400"
+request PUT /resources '{"cpus":"9"}'; expect 400 "this computer has 8" "more CPUs than the computer has: 400"
+request PUT /resources '{"cpus":"0.2"}'; expect 400 "CPUs" "too few CPUs: 400"
+request PUT /resources '{"cpus":"x"}'; expect 400 "CPUs" "CPUs not a number: 400"
+request PUT /resources '{"pids":"50000"}'; expect 400 "Processes" "too many processes: 400"
+request PUT /resources '{"pids":"64"}'; expect 400 "Processes" "too few processes: 400"
+request PUT /resources '{"cpus":4}'; expect 200 '"mem":"6g","cpus":"4","pids":"1024"' "one value alone keeps the others (numbers too)"
+request POST /resources '{}'; expect 405 "method not allowed" "POST: 405"
+grep -c '^CLANK_MEM_LIMIT=' "$CLANK_DATA/.env" | grep -qx 1 && pass "each key once in the .env" || fail ".env repeats keys: $(cat "$CLANK_DATA/.env")"
+unset CLANK_TEST_MEM_GB CLANK_TEST_CPUS
+
 echo "Bad requests"
 out=$(printf 'garbage\r\n\r\n' | bash "$HERE/clank-host.sh"); [ -z "$out" ] && pass "not HTTP: no answer" || fail "garbage got: $out"
 out=$(printf '' | bash "$HERE/clank-host.sh"); [ -z "$out" ] && pass "empty connection: no answer" || fail "empty got: $out"

@@ -4,7 +4,7 @@ import { app, errorText, isIncognitoSession, sessionTitle, surfaceOf } from "../
 import { IncognitoBanner, IncognitoToggle } from "./incognito"
 import { gateway, opencode, type Branches, type CiWatch } from "../lib/api"
 import { handleCopyClick, highlightWithin, renderMarkdown } from "../lib/markdown"
-import { repoName } from "../lib/format"
+import { repoName, worktreeName } from "../lib/format"
 import { Icon } from "./icons"
 import { confirm } from "./ui"
 import { Diff, ToolBlock, type FileDiff, type ToolPart } from "./tools"
@@ -467,7 +467,9 @@ export function SessionView(props: { id: string }) {
         <span class="title">{sessionTitle(props.id)}</span>
         <Show when={dir() && !chat()}>
           <span class="muted where" style={{ "font-size": "13px", "white-space": "nowrap" }}>
-            {isIncognitoSession(app.data.session.get(props.id) as never) ? "scratch folder in memory" : repoName(dir(), app.settings()?.workspace)}
+            {isIncognitoSession(app.data.session.get(props.id) as never)
+              ? "scratch folder in memory"
+              : repoName(dir(), app.settings()?.workspace) + (worktreeName(dir(), app.settings()?.workspace) ? ` · worktree ${worktreeName(dir(), app.settings()?.workspace)}` : "")}
             {branches() ? ` · ${branches()!.current}` : ""}
           </span>
         </Show>

@@ -41,7 +41,7 @@ services:
     cap_add: [CHOWN]
     security_opt: ["no-new-privileges:true"]
     restart: "no"
-    command: ["chown", "1000:1000", "/v/config", "/v/gateway", "/v/egress", "/v/egress-log", "/v/workspace", "/v/speech", "/v/memory", "/v/policy", "/v/home", "/v/packages"]
+    command: ["chown", "1000:1000", "/v/config", "/v/gateway", "/v/egress", "/v/egress-log", "/v/workspace", "/v/speech", "/v/memory", "/v/policy", "/v/home", "/v/packages", "/v/mcp-secrets", "/v/mcp-home"]
     volumes:
       - config:/v/config
       - gateway:/v/gateway
@@ -53,6 +53,8 @@ services:
       - policy:/v/policy
       - home:/v/home
       - packages:/v/packages
+      - mcp-secrets:/v/mcp-secrets
+      - mcp-home:/v/mcp-home
 
   gateway:
     <<: *hardening
@@ -82,6 +84,7 @@ services:
       CLANK_SPEECH_URL: http://clank-speech:8000
       CLANK_MEM_LIMIT: ${CLANK_MEM_LIMIT:-4g}
       CLANK_CPUS: "${CLANK_CPUS:-2}"
+      CLANK_PIDS_LIMIT: "${CLANK_PIDS_LIMIT:-512}"
     volumes:
       - config:/config
       - gateway:/state
@@ -91,6 +94,8 @@ services:
       - egress-log:/egress-log:ro
       - memory:/memory
       - policy:/policy
+      # Secrets of the local MCP servers that run in the mcp container (never mounted in the server)
+      - mcp-secrets:/mcp-secrets
     networks:
       default:
       voice:
@@ -118,6 +123,9 @@ services:
       OPENCODE_TRUSTED_PROJECTS: /etc/clank-policy/trusted-projects.json
       OPENCODE_FLAGS: todo
       OPENCODE_SUBAGENT_LIMIT_FILE: /config/clank/subagents.json
+      # patches/0006: only the gateway may use opencode's API. The agent's commands run in this
+      # container and can read the password above, but they can't connect from the gateway's address.
+      OPENCODE_API_ALLOWED_PEERS: clank-gateway
       # env_status and the agent's instructions name the platform.
       CLANK_PLATFORM: mac
     volumes:
@@ -127,11 +135,57 @@ services:
       - packages:/opt/packages
       - memory:/etc/clank-memory:ro
       - policy:/etc/clank-policy:ro
-    pids_limit: 512
+    pids_limit: ${CLANK_PIDS_LIMIT:-512}
     tmpfs: ["/tmp:exec"]
     mem_limit: ${CLANK_MEM_LIMIT:-4g}
     cpus: ${CLANK_CPUS:-2}
     networks: [sandbox]
+
+  # Local MCP servers that need a secret run here, not in the server, where the agent could read it
+  # (server/clank-mcp-host.mjs, reached as clank-mcp:9000). Only the system's toolchain: never
+  # /opt/packages, the workspace or anything else the agent can write.
+  mcp:
+    <<: *hardening
+    image: ${CLANK_REGISTRY:-ghcr.io/caelenm}/clank-server:${CLANK_VERSION:?}
+    container_name: clank-mcp
+    init: true
+    depends_on:
+      init: { condition: service_completed_successfully }
+    entrypoint: ["/usr/local/bin/node", "/opt/clank/clank-mcp-host.mjs"]
+    command: []
+    working_dir: /home/oc
+    environment:
+      HTTP_PROXY: http://clank-egress:3128
+      HTTPS_PROXY: http://clank-egress:3128
+      http_proxy: http://clank-egress:3128
+      https_proxy: http://clank-egress:3128
+      NO_PROXY: localhost,127.0.0.1
+      no_proxy: localhost,127.0.0.1
+      TZ: ${TZ:-UTC}
+      PATH: /home/oc/.local/bin:/opt/rust/cargo/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      XDG_CONFIG_HOME: /home/oc/.config
+      XDG_DATA_HOME: /home/oc/.local/share
+      XDG_STATE_HOME: /home/oc/.local/state
+      XDG_CACHE_HOME: /home/oc/.cache
+      PYTHONUSERBASE: /home/oc/.local
+      UV_TOOL_DIR: /home/oc/.local/uv/tools
+      UV_TOOL_BIN_DIR: /home/oc/.local/bin
+      UV_PYTHON_INSTALL_DIR: /home/oc/.local/uv/python
+      npm_config_prefix: /home/oc/.local
+      BUN_INSTALL: /home/oc/.local/bun
+      CARGO_HOME: /home/oc/.local/cargo
+      GOPATH: /home/oc/.local/go
+      GIT_CONFIG_GLOBAL: /home/oc/.gitconfig
+    volumes:
+      - mcp-secrets:/mcp-secrets:ro
+      - mcp-home:/home/oc
+    pids_limit: 256
+    tmpfs: ["/tmp:exec"]
+    mem_limit: 1g
+    cpus: 1
+    networks:
+      sandbox:
+        aliases: [clank-mcp]
 
   egress:
     <<: *hardening
@@ -178,6 +232,8 @@ volumes:
   policy:
   home:
   packages:
+  mcp-secrets:
+  mcp-home:
 
 networks:
   default:

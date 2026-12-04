@@ -379,7 +379,16 @@ export function Composer(props: { sessionID?: string }) {
     const allowed = endpoint?.models.find((m) => m.id === model?.id)?.modes
     const mode = allowed?.length && !allowed.includes(app.prefs.mode) ? allowed[0] : app.prefs.mode
     if (directory !== WORKSPACE) await askTrust(directory)
-    if (settings?.newBranchPerSession && directory !== WORKSPACE) {
+    // Its own worktree: sessions running at once in one repo never edit the same files. Trust
+    // carries over from the repo (gateway/trust.mjs).
+    let location = directory
+    if (settings?.worktreePerSession !== false && directory !== WORKSPACE) {
+      const wt = await gateway.worktree(directory, slug(firstText, 32)).catch((e) => {
+        app.toast(`Working in the repo itself: no worktree (${errorText(e)})`, true)
+        return undefined
+      })
+      if (wt) location = wt.dir
+    } else if (settings?.newBranchPerSession && directory !== WORKSPACE) {
       const base = `oc/${slug(firstText, 32)}`
       const existing = await gateway.branches(directory).catch(() => undefined)
       let name = base
@@ -387,10 +396,10 @@ export function Composer(props: { sessionID?: string }) {
       await gateway.checkout({ dir: directory, branch: name, create: true }).catch((e) => app.toast(`Could not create ${name}: ${errorText(e)}`, true))
     }
     return create({
-      location: { directory },
+      location: { directory: location },
       agent: mode === "plan" ? "plan" : "build",
       ...(model ? { model: { id: model.id, providerID: model.providerID, ...(app.prefs.variant ? { variant: app.prefs.variant } : {}) } } : {}),
-      metadata: { clankMode: mode, clankSurface: "code" },
+      metadata: { clankMode: mode, clankSurface: "code", ...(location !== directory ? { clankRepo: directory } : {}) },
     })
   }
 

@@ -49,7 +49,7 @@ const CONFIG_DIR = env.CLANK_CONFIG_DIR ?? "/config"
 const SPEECH_DIR = env.CLANK_SPEECH_DIR ?? "/speech"
 const PACKAGES_DIR = env.CLANK_PACKAGES ?? "/opt/packages"
 const CACHE_DIR = env.XDG_CACHE_HOME ?? "/home/oc/.cache"
-const RESOURCES = { memory: env.CLANK_MEM_LIMIT ?? "4g", cpus: env.CLANK_CPUS ?? "2" }
+const RESOURCES = { memory: env.CLANK_MEM_LIMIT ?? "4g", cpus: env.CLANK_CPUS ?? "2", pids: env.CLANK_PIDS_LIMIT ?? "512" }
 // Local mode (the Windows and Mac apps): no Umbrel login in front, so the gateway signs browsers in itself
 // (localauth.mjs) and serves only the Host names it was published under.
 const LOCAL = env.CLANK_AUTH === "local"
@@ -120,7 +120,21 @@ const ciWatch = createCiWatch({
   resolveDir: (dir) => git.origin(dir),
   log,
 })
-const mcp = createMcp({ settings, configDir: env.CLANK_CONFIG_DIR ?? "/config", request: serverApi.request, reload: reloadLocations, log })
+const SANDBOX_URL = env.CLANK_SANDBOX_URL ?? "http://clank-gateway:8090"
+const mcp = createMcp({
+  settings,
+  configDir: env.CLANK_CONFIG_DIR ?? "/config",
+  stateDir: env.CLANK_STATE_DIR ?? "/state",
+  // Remote MCP servers go through the gateway's sandbox port, which adds their secrets; local ones
+  // with secrets run in the mcp container (server/clank-mcp-host.mjs), which alone mounts them.
+  sandboxUrl: SANDBOX_URL,
+  mcpHostUrl: env.CLANK_MCP_HOST_URL ?? "http://clank-mcp:9000",
+  // Only when it's mounted (it is in every compose file from 0.4.27 on).
+  mcpSecretsDir: [env.CLANK_MCP_SECRETS_DIR ?? "/mcp-secrets"].find((d) => fs.existsSync(d)) ?? "",
+  request: serverApi.request,
+  reload: reloadLocations,
+  log,
+})
 try {
   // opencode may already be running with the old entries: reload it once it answers.
   if (mcp.writeConfig()) setTimeout(() => void reloadLocations().catch((e) => log.warn?.(`reload after MCP fix: ${e.message}`)), 15_000)
@@ -251,6 +265,7 @@ function publicSettings() {
     stt: { provider: s.stt.provider, baseURL: s.stt.baseURL, model: s.stt.model, hasKey: s.stt.hasKey },
     tts: s.tts,
     newBranchPerSession: s.newBranchPerSession,
+    worktreePerSession: s.worktreePerSession !== false,
     allowlist: allowlist(s),
     allowedHosts: s.allowedHosts ?? [],
     personalization: s.personalization,
@@ -262,7 +277,7 @@ function publicSettings() {
     ui: s.ui,
     ciWatch: s.ciWatch,
     sandbox: guard.cidrs(),
-    resources: RESOURCES,
+    resources: { ...RESOURCES, editable: folders.available },
     // The Windows and Mac apps: Settings → Folders instead of Umbrel's login and app data.
     desktop: LOCAL,
     hostOS: LOCAL ? HOST_OS : undefined,
@@ -637,6 +652,7 @@ route("GET", /^\/clank\/api\/search$/, async (req, m, url) => searchSessions(url
 route("PUT", /^\/clank\/api\/preferences$/, async (req) => {
   const body = await readJson(req)
   if ("newBranchPerSession" in body) settings.setNewBranchPerSession(body.newBranchPerSession)
+  if ("worktreePerSession" in body) settings.setWorktreePerSession(body.worktreePerSession)
   return publicSettings()
 })
 
@@ -916,6 +932,22 @@ route("POST", /^\/clank\/api\/git\/checkout$/, async (req) => {
   return { output, branches: await git.branches(body.dir) }
 })
 
+// A Code session's own worktree (Settings → Agents → Isolate each session in a worktree): made
+// before the session, so its folder is the session's directory; trusted when its repo is.
+route("POST", /^\/clank\/api\/git\/worktree$/, async (req) => {
+  const body = await readJson(req)
+  const wt = await git.worktreeAdd(body.dir, body.name)
+  trust.render()
+  return wt
+})
+
+// Deleting a session removes its worktree when nothing in it would be lost; otherwise says why not.
+route("DELETE", /^\/clank\/api\/git\/worktree$/, async (req, m, url) => {
+  const result = await git.worktreeRemove(url.searchParams.get("dir"))
+  if (result.removed) trust.render()
+  return result
+})
+
 route("POST", /^\/clank\/api\/git\/fetch$/, async (req) => {
   const body = await readJson(req)
   const output = await git.fetch(body.dir)
@@ -978,6 +1010,9 @@ route("GET", /^\/clank\/api\/folders$/, () => folders.list())
 route("POST", /^\/clank\/api\/folders$/, async (req) => folders.add((await readJson(req)).mode))
 route("PUT", /^\/clank\/api\/folders\/([\w.-]{1,64})$/, async (req, m) => folders.setMode(m[1], (await readJson(req)).mode))
 route("DELETE", /^\/clank\/api\/folders\/([\w.-]{1,64})$/, (req, m) => folders.remove(m[1]))
+// Settings → Internet & sandbox → Resources (the Windows, Mac and Linux apps; Umbrel shows them read-only).
+route("GET", /^\/clank\/api\/resources$/, () => folders.resources())
+route("PUT", /^\/clank\/api\/resources$/, async (req) => folders.setResources(await readJson(req)))
 
 route("GET", /^\/clank\/api\/health$/, () => ({ ok: true, sandbox: guard.cidrs() }))
 
@@ -1317,13 +1352,15 @@ server.keepAliveTimeout = 65_000
 
 await guard.start()
 if (env.CLANK_SANDBOX_URL !== "")
-  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, sandboxCidrs: () => guard.cidrs(), log }).start()
+  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, mcp, sandboxCidrs: () => guard.cidrs(), log }).start()
 // Installed packs decide which extra registries "Registries only" opens; the server may still be starting.
 ;(async () => {
   for (let i = 0; i < 30; i++) {
     if (await packs.refresh().then(() => true, () => false)) break
     await new Promise((r) => setTimeout(r, 2000))
   }
+  // Worktrees whose folders were deleted (by hand, or by Settings → Storage) are forgotten.
+  for (const repo of scanWorkspace()) await git.worktreePrune(repo.dir).catch(() => {})
 })()
 createAutoApprover({
   serverUrl: SERVER_URL,

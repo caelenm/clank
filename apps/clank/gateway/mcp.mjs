@@ -72,26 +72,46 @@ export function normalizeEntry(input, catalog = MCP_CATALOG) {
  * format (`mcp.<id>` with `enabled`) is migrated by opencode without `protocol`, so a pinned
  * protocol never reached it there.
  */
-export function configEntry(entry, secretsDir) {
+export function configEntry(entry, where) {
+  const { secretsDir, sandboxUrl = "", mcpHostUrl = "" } = typeof where === "string" ? { secretsDir: where } : where
   const proto = entry.protocol && entry.protocol !== "auto" ? { protocol: entry.protocol } : {}
   // A local server's first start can be slow (a package download, a cold Python): give it a minute.
   const timeout = { timeout: { startup: LOCAL_STARTUP_MS, ...(entry.timeout ?? {}) } }
   const secret = (name) => `{file:${path.join(secretsDir, `mcp-${entry.id}-${name}`)}}`
+  if (entry.type === "local" && entry.secrets.length && mcpHostUrl) {
+    // Runs in the mcp container, which holds its secrets; opencode talks to it over HTTP. The first
+    // message starts it there, so it gets the local start-up time. No OAuth: it's ours.
+    return { type: "remote", url: `${mcpHostUrl.replace(/\/+$/, "")}/${entry.id}/mcp`, oauth: false, ...proto, ...timeout, disabled: !entry.enabled }
+  }
   if (entry.type === "local") {
     const environment = { ...entry.environment }
     for (const name of entry.secrets) environment[name] = secret(name)
     return { type: "local", command: entry.command, ...(Object.keys(environment).length ? { environment } : {}), ...proto, ...timeout, disabled: !entry.enabled }
   }
+  if (sandboxUrl) {
+    // Through the gateway, which adds the headers (and an OAuth token): opencode never holds them,
+    // so it mustn't try OAuth itself either (its tokens would land in /config, which the agent reads).
+    return { type: "remote", url: mcpProxyUrl(sandboxUrl, entry), oauth: false, ...proto, disabled: !entry.enabled }
+  }
   const headers = {}
-  for (const name of entry.secrets) headers[name === "AUTHORIZATION" ? "Authorization" : name.replace(/_/g, "-")] = secret(name)
+  for (const name of entry.secrets) headers[secretHeader(name)] = secret(name)
   return { type: "remote", url: entry.url, ...(Object.keys(headers).length ? { headers } : {}), ...proto, disabled: !entry.enabled }
+}
+
+/** A secret's header name: AUTHORIZATION is Authorization, X_API_KEY is X-API-KEY. */
+export const secretHeader = (name) => (name === "AUTHORIZATION" ? "Authorization" : name.replace(/_/g, "-"))
+
+/** http://clank-gateway:8090/mcp/<id>/<the server's path>: sandboxproxy.mjs maps it back. */
+export function mcpProxyUrl(sandboxUrl, entry) {
+  const u = new URL(entry.url)
+  return `${sandboxUrl.replace(/\/+$/, "")}/mcp/${entry.id}${u.pathname}${u.search}`
 }
 
 /**
  * opencode.json with clank's entries written in: `mcp.<id>` for each, and per-agent rules. Entries
  * clank managed before but no longer has are removed; everything else is kept.
  */
-export function mergeMcpConfig(current, entries, previousIds, secretsDir) {
+export function mergeMcpConfig(current, entries, previousIds, where) {
   const next = { ...current }
   const mcp = { ...(current.mcp ?? {}) }
   const servers = { ...(mcp.servers && typeof mcp.servers === "object" && !mcp.servers.type ? mcp.servers : {}) }
@@ -100,7 +120,7 @@ export function mergeMcpConfig(current, entries, previousIds, secretsDir) {
     delete mcp[id]
     delete servers[id]
   }
-  for (const e of entries) servers[e.id] = configEntry(e, secretsDir)
+  for (const e of entries) servers[e.id] = configEntry(e, where)
   if (Object.keys(servers).length) mcp.servers = servers
   else delete mcp.servers
   if (Object.keys(mcp).length) next.mcp = mcp
@@ -128,19 +148,78 @@ export function mergeMcpConfig(current, entries, previousIds, secretsDir) {
   return next
 }
 
-export function createMcp({ settings, configDir, request, reload, log = console }) {
-  const secretsDir = path.join(configDir, "secrets")
+export function createMcp({ settings, configDir, stateDir = "", sandboxUrl = "", mcpHostUrl = "", mcpSecretsDir = "", oauth, request, reload, log = console }) {
+  const legacyDir = path.join(configDir, "secrets")
   const opencodeFile = path.join(configDir, "opencode", "opencode.json")
+  const isolated = Boolean(sandboxUrl && stateDir)
+  const hosted = (e) => isolated && e.type === "local" && e.secrets.length > 0 && Boolean(mcpHostUrl && mcpSecretsDir)
+  const where = { secretsDir: legacyDir, sandboxUrl: isolated ? sandboxUrl : "", mcpHostUrl: isolated && mcpSecretsDir ? mcpHostUrl : "" }
+
+  /** Where one secret of an entry is kept (see the top of this file). */
+  function secretFile(e, name) {
+    if (hosted(e)) return path.join(mcpSecretsDir, e.id, name)
+    if (isolated && e.type === "remote") return path.join(stateDir, "secrets", `mcp-${e.id}-${name}`)
+    return path.join(legacyDir, `mcp-${e.id}-${name}`)
+  }
+  const readSecret = (e, name) => {
+    try {
+      return fs.readFileSync(secretFile(e, name), "utf8").trim()
+    } catch {
+      return ""
+    }
+  }
 
   function write(entries, previousIds) {
     let current = {}
     try {
       current = JSON.parse(fs.readFileSync(opencodeFile, "utf8"))
     } catch {}
-    const next = JSON.stringify(mergeMcpConfig(current, entries, previousIds, secretsDir), null, 2) + "\n"
+    const next = JSON.stringify(mergeMcpConfig(current, entries, previousIds, where), null, 2) + "\n"
     if (next === JSON.stringify(current, null, 2) + "\n") return false
     writeFileAtomic(opencodeFile, next)
     return true
+  }
+
+  /** The mcp container's list of servers to run (server/clank-mcp-host.mjs reads it). */
+  function writeHosted(entries) {
+    if (!isolated || !mcpSecretsDir) return
+    const list = entries.filter(hosted).map((e) => ({ id: e.id, command: e.command, environment: e.environment, secrets: e.secrets }))
+    fs.mkdirSync(mcpSecretsDir, { recursive: true, mode: 0o700 })
+    writeFileAtomic(path.join(mcpSecretsDir, "servers.json"), JSON.stringify(list, null, 2) + "\n", 0o600)
+    // Folders of servers no longer hosted there go.
+    const keep = new Set(list.map((e) => e.id))
+    for (const name of fs.readdirSync(mcpSecretsDir)) {
+      if (name !== "servers.json" && !keep.has(name)) fs.rmSync(path.join(mcpSecretsDir, name), { recursive: true, force: true })
+    }
+  }
+
+  /**
+   * Before 0.4.27 every MCP secret sat in /config/secrets, which the agent's container mounts. Moves
+   * each to where it's kept now (a secret already there wins) and leaves none behind.
+   */
+  function moveSecrets() {
+    if (!isolated) return
+    for (const e of entries()) {
+      for (const name of e.secrets) {
+        const from = path.join(legacyDir, `mcp-${e.id}-${name}`)
+        const to = secretFile(e, name)
+        if (from === to || !fs.existsSync(from)) continue
+        try {
+          if (!fs.existsSync(to) && fs.statSync(from).size > 0) {
+            fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 })
+            fs.writeFileSync(to, fs.readFileSync(from), { mode: 0o600 })
+          }
+          fs.rmSync(from, { force: true })
+          log.info?.(`moved MCP secret ${e.id}/${name} out of the agent's reach`)
+        } catch (error) {
+          log.warn?.(`moving MCP secret ${e.id}/${name}: ${error.message}`)
+        }
+      }
+    }
+    // Anything else mcp-* left there belongs to no entry: nothing should read it.
+    try {
+      for (const name of fs.readdirSync(legacyDir)) if (name.startsWith("mcp-")) fs.rmSync(path.join(legacyDir, name), { force: true })
+    } catch {}
   }
 
   // A catalog entry runs the catalog's current command (it isn't editable), and entries saved
@@ -166,7 +245,9 @@ export function createMcp({ settings, configDir, request, reload, log = console 
         const st = byName.get(e.id)
         return {
           ...e,
-          hasSecret: Object.fromEntries(e.secrets.map((n) => [n, fs.existsSync(path.join(secretsDir, `mcp-${e.id}-${n}`))])),
+          hasSecret: Object.fromEntries(e.secrets.map((n) => [n, fs.existsSync(secretFile(e, n))])),
+          runsIn: hosted(e) ? "mcp" : e.type === "local" ? "agent" : "gateway",
+          ...(e.type === "remote" && oauth ? { oauth: oauth.status(e.id) } : {}),
           status: st ? st.status.status : e.enabled ? "unknown" : "disabled",
           error: st?.status.error ? redact(st.status.error) : st?.status.error,
         }
@@ -180,9 +261,11 @@ export function createMcp({ settings, configDir, request, reload, log = console 
   }
 
   async function apply(previousIds) {
+    writeHosted(entries())
     write(entries(), previousIds)
-    // Remote hosts are reachable while their entry exists.
-    settings.setMcpHosts(entries().filter((e) => e.type === "remote").map((e) => new URL(e.url).hostname))
+    // Remote servers are reached through the gateway; before that, their hosts joined the egress
+    // allowlist. Without the gateway route (tests) they still do.
+    settings.setMcpHosts(isolated ? [] : entries().filter((e) => e.type === "remote").map((e) => new URL(e.url).hostname))
     await reload().catch((e) => log.warn?.(`reload after MCP change: ${e.message}`))
   }
 
@@ -193,7 +276,21 @@ export function createMcp({ settings, configDir, request, reload, log = console 
      * entries). Returns true when that changed the file, so opencode needs a reload.
      */
     writeConfig() {
+      moveSecrets()
+      writeHosted(entries())
+      if (isolated) settings.setMcpHosts([])
       return write(entries(), Object.keys(settings.get().mcp ?? {}))
+    },
+    /** For sandboxproxy.mjs: where /mcp/<id>/ goes and the headers it adds there. */
+    remote(id) {
+      const e = entries().find((x) => x.id === id && x.type === "remote" && x.enabled)
+      if (!e) return undefined
+      const headers = {}
+      for (const name of e.secrets) {
+        const value = readSecret(e, name)
+        if (value) headers[secretHeader(name).toLowerCase()] = value
+      }
+      return { id: e.id, url: e.url, headers }
     },
     async list() {
       return view(await status().catch(() => []))
@@ -203,11 +300,26 @@ export function createMcp({ settings, configDir, request, reload, log = console 
       const all = { ...(settings.get().mcp ?? {}) }
       const before = Object.keys(all)
       if (all[entry.id] && !input.update) throw new UserError(`${entry.id} is already added`, 409)
+      // An edit can move where the entry keeps its secrets (a secret added to a local server moves it
+      // to the mcp container): secrets saved before follow it, and nothing stays behind.
+      const prev = all[entry.id]
+      if (prev) {
+        for (const name of prev.secrets ?? []) {
+          const from = secretFile(prev, name)
+          const to = secretFile(entry, name)
+          if (from === to || !fs.existsSync(from)) continue
+          if (entry.secrets.includes(name) && !fs.existsSync(to)) {
+            fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 })
+            writeFileAtomic(to, fs.readFileSync(from, "utf8"), 0o600)
+          }
+          fs.rmSync(from, { force: true })
+        }
+      }
       all[entry.id] = entry
-      fs.mkdirSync(secretsDir, { recursive: true, mode: 0o700 })
       for (const [name, value] of Object.entries(input.secretValues ?? {})) {
         if (!entry.secrets.includes(name) || typeof value !== "string") continue
-        const file = path.join(secretsDir, `mcp-${entry.id}-${name}`)
+        const file = secretFile(entry, name)
+        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
         if (value) writeFileAtomic(file, value.trim(), 0o600)
         else fs.rmSync(file, { force: true })
       }
@@ -221,7 +333,8 @@ export function createMcp({ settings, configDir, request, reload, log = console 
       const before = Object.keys(all)
       const entry = all[id]
       delete all[id]
-      for (const name of entry.secrets) fs.rmSync(path.join(secretsDir, `mcp-${id}-${name}`), { force: true })
+      for (const name of entry.secrets) fs.rmSync(secretFile(entry, name), { force: true })
+      oauth?.forget(id)
       settings.setMcp(all)
       await apply(before)
       return this.list()

@@ -1,8 +1,8 @@
 // Storage, from the gateway's side: what is on clank's disk and may be deleted - the tools'
 // caches (in ~/.cache and the few tools that keep theirs in the home folder), the packages the
 // agent installed into the package volume, the packs clank-pack installed, the speech models clank
-// downloaded, and, when `workspaceDir` is given, the git repos cloned into the workspace and the
-// files in its shared, uploads and chat-files folders.
+// downloaded, and, when `workspaceDir` is given, the git repos cloned into the workspace, the Code
+// sessions' worktrees and the files in its shared, uploads and chat-files folders.
 //
 // Never /config (settings, sessions, memories, credentials), the workspace itself or anything in
 // it that isn't one of those objects, and no id, however crafted, names them: an id is
@@ -57,6 +57,9 @@ const FILE_FOLDERS = {
 }
 
 const repoId = (rel) => `repo:${crypto.createHash("sha256").update(rel).digest("hex").slice(0, 16)}`
+const worktreeId = (rel) => `worktree:${crypto.createHash("sha256").update(rel).digest("hex").slice(0, 16)}`
+/** Code sessions' worktrees: <workspace>/.worktrees/<repo's path>/<name> (server-api.mjs). */
+const WORKTREES = ".worktrees"
 
 const LIBRARIES = {
   python: "Python packages the agent installed (pip --user)",
@@ -196,6 +199,23 @@ export function createStorage({
     return found
   }
 
+  /** Each repo's session worktrees: a folder whose .git is a file (git's link back to the repo). */
+  function worktrees() {
+    if (!workspace) return []
+    const found = []
+    for (const r of repos()) {
+      const dir = path.join(workspace, WORKTREES, r.rel)
+      for (const e of readDir(dir)) {
+        if (!e.isDirectory() || e.isSymbolicLink() || e.name.startsWith(".")) continue
+        const wt = path.join(dir, e.name)
+        try {
+          if (fs.lstatSync(path.join(wt, ".git")).isFile()) found.push({ rel: `${r.rel}/${e.name}`, repo: r.rel, name: e.name, dir: wt })
+        } catch {}
+      }
+    }
+    return found
+  }
+
   function objects(states = {}) {
     const out = []
     const add = (o) => o && out.push(o)
@@ -210,6 +230,19 @@ export function createStorage({
         warn: flags.length > 0,
         path: r.dir,
         size: size(r.dir),
+      })
+    }
+    for (const w of worktrees()) {
+      const st = states[w.dir] ?? {}
+      const flags = [st.dirty ? "uncommitted changes" : "", st.unpushed ? "commits not pushed" : ""].filter(Boolean)
+      out.push({
+        id: worktreeId(w.rel),
+        kind: "worktree",
+        name: `${w.repo} · ${w.name}`,
+        detail: flags.length ? `A session's worktree, with ${flags.join(" and ")}: deleting loses them` : "A session's worktree: everything in it is committed and pushed",
+        warn: flags.length > 0,
+        path: w.dir,
+        size: size(w.dir),
       })
     }
     if (workspace)
@@ -265,6 +298,20 @@ export function createStorage({
       for (const n of never) if (n !== workspace && (inside(p, n) || inside(n, p))) throw bad("that is user data")
       return
     }
+    if (o.kind === "worktree") {
+      // <workspace>/.worktrees/<one or two folders>/<name>, a worktree (its .git a file), nothing else.
+      const p = real(o.path)
+      const rel = workspace ? path.relative(path.join(workspace, WORKTREES), p) : ""
+      const parts = rel.split(path.sep)
+      if (!workspace || !rel || rel.startsWith("..") || path.isAbsolute(rel) || parts.length < 2 || parts.length > 3 || parts.some((x) => !x || x.startsWith(".")))
+        throw bad("not a session worktree")
+      let isLink = false
+      try {
+        isLink = fs.lstatSync(path.join(p, ".git")).isFile()
+      } catch {}
+      if (!isLink) throw bad("not a git worktree")
+      return
+    }
     if (o.kind === "files") {
       const allowed = workspace ? Object.values(FILE_FOLDERS).map(([rel]) => path.join(workspace, rel)) : []
       if (!allowed.includes(real(o.path))) throw bad()
@@ -292,7 +339,7 @@ export function createStorage({
 
   /** Which repos have work that isn't pushed; nothing (no flags) when git can't be asked. */
   async function states() {
-    const dirs = repos().map((r) => r.dir)
+    const dirs = [...repos().map((r) => r.dir), ...worktrees().map((w) => w.dir)]
     if (!dirs.length) return {}
     try {
       return (await repoState(dirs)) ?? {}
@@ -349,4 +396,4 @@ export function createStorage({
 }
 
 /** Packs and models go through their own machinery first, so a refusal leaves the rest alone; repos last. */
-const rank = (o) => (o.kind === "pack" ? 0 : o.kind === "model" ? 1 : o.kind === "repo" ? 3 : 2)
+const rank = (o) => (o.kind === "pack" ? 0 : o.kind === "model" ? 1 : o.kind === "repo" ? 4 : o.kind === "worktree" ? 3 : 2)

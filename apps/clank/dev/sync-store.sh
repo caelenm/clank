@@ -11,7 +11,7 @@ IMAGE="$PKG/hooks/image"
 
 rm -rf "$IMAGE"
 mkdir -p "$IMAGE" "$PKG/data"
-for d in workspace config home packages gateway egress egress-log speech memory policy; do
+for d in workspace config home packages gateway egress egress-log speech memory policy mcp-secrets mcp-home; do
   mkdir -p "$PKG/data/$d"
   touch "$PKG/data/$d/.gitkeep"
 done

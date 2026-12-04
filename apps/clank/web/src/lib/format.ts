@@ -230,7 +230,24 @@ export function relativeTime(ms: number, now = Date.now()) {
   return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" })
 }
 
+/** Where clank puts each Code session's git worktree: <root>/.worktrees/<repo's path>/<name>. */
+export const WORKTREES = ".worktrees"
+
+/** A session's worktree folder → the repo it belongs to (any other folder is returned as is). */
+export function repoDir(dir: string | undefined, root = "/workspace") {
+  const prefix = `${root}/${WORKTREES}/`
+  if (!dir || !dir.startsWith(prefix)) return dir
+  const rest = dir.slice(prefix.length).split("/").filter(Boolean)
+  return rest.length >= 2 ? `${root}/${rest.slice(0, -1).join("/")}` : dir
+}
+
+/** The worktree's own name, when `dir` is a session worktree. */
+export function worktreeName(dir: string | undefined, root = "/workspace") {
+  return dir && repoDir(dir, root) !== dir ? dir.split("/").filter(Boolean).at(-1) : undefined
+}
+
 export function repoName(dir: string | undefined, root = "/workspace") {
+  dir = repoDir(dir, root)
   if (!dir || dir === root || dir === root + "/") return "No repo"
   if (!dir.startsWith(root + "/")) return dir.split("/").filter(Boolean).slice(-2).join("/")
   return dir.slice(root.length + 1).replace(/^local\//, "")

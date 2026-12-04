@@ -5,6 +5,8 @@
 //   /git/<remoteID>/<path>     -> that remote's URL + <path>, with its token; git's smart HTTP
 //                                 and Git LFS only (info/refs, git-upload-pack, git-receive-pack,
 //                                 info/lfs/...), not the host's web pages or API
+//   /mcp/<id>/<path>           -> that remote MCP server's origin + <path>, with its saved headers
+//                                 and its OAuth token (mcp.mjs, mcpoauth.mjs); its own host only
 //
 // opencode's provider blocks point at /llm/ (settings.mjs providerBlock), and git reaches
 // remotes through /git/ (gitconfig url.insteadOf), so the keys stay in the gateway's state volume,
@@ -33,8 +35,8 @@ export function gitPathAllowed(rest, search) {
  * Where a sandbox request goes, or a [status, message] refusal. `endpoints` are settings'
  * public endpoints, `remote(id)` a saved git remote.
  */
-export function route(url, { endpoints, remote }) {
-  const m = /^\/(llm|git)\/([\w.-]{1,100})\/(.*)$/.exec(url.pathname)
+export function route(url, { endpoints, remote, mcp = () => undefined }) {
+  const m = /^\/(llm|git|mcp)\/([\w.-]{1,100})\/(.*)$/.exec(url.pathname)
   if (!m) return [404, "not found"]
   const [, kind, id, rest] = m
   // URL parsing already resolved ./ and ../, so `rest` stays under the base path.
@@ -45,6 +47,13 @@ export function route(url, { endpoints, remote }) {
     if (!base) return [404, `no model endpoint ${id}`]
     return { kind, target: new URL(`${base.href.replace(/\/+$/, "")}/${rest}${url.search}`), endpoint: e }
   }
+  if (kind === "mcp") {
+    const server = mcp(id)
+    const base = server && parseUrl(server.url)
+    if (!base) return [404, `no remote MCP server ${id}`]
+    // The server's own host only: <path> is a path on it (its MCP endpoint, a legacy SSE message URL).
+    return { kind, target: new URL(`${base.origin}/${rest}${url.search}`), server }
+  }
   const r = remote(id)
   const base = r && parseUrl(r.baseURL)
   if (!base) return [404, `no git remote ${id}`]
@@ -52,7 +61,7 @@ export function route(url, { endpoints, remote }) {
   return { kind, target: new URL(`${base.href.replace(/\/+$/, "")}/${rest}${url.search}`), remote: r }
 }
 
-export function createSandboxProxy({ port = 8090, settings, sandboxCidrs, log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
+export function createSandboxProxy({ port = 8090, settings, mcp, oauth, sandboxCidrs, log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
   const fromSandbox = (address) => {
     const a = normalizeAddress(address)
     return sandboxCidrs().some((cidr) => inCidr(a, cidr))
@@ -72,7 +81,7 @@ export function createSandboxProxy({ port = 8090, settings, sandboxCidrs, log = 
     } catch {
       return fail(400, "bad request")
     }
-    const r = route(url, { endpoints: settings.endpoints(), remote: settings.remote })
+    const r = route(url, { endpoints: settings.endpoints(), remote: settings.remote, mcp: (id) => mcp?.remote(id) })
     if (Array.isArray(r)) return fail(...r)
 
     const headers = {}
@@ -81,6 +90,10 @@ export function createSandboxProxy({ port = 8090, settings, sandboxCidrs, log = 
       for (const [k, v] of Object.entries(r.endpoint.headers ?? {})) headers[k.toLowerCase()] = v
       const key = settings.apiKey(r.endpoint.id)
       if (key) headers.authorization = `Bearer ${key}`
+    } else if (r.kind === "mcp") {
+      for (const [k, v] of Object.entries(r.server.headers ?? {})) headers[k] = v
+      const bearer = oauth ? await oauth.token(r.server.id).catch((error) => (log.warn?.(`sandbox port: MCP ${r.server.id} sign-in: ${error.message}`), undefined)) : undefined
+      if (bearer) headers.authorization = `Bearer ${bearer}`
     } else {
       const token = settings.token(r.remote)
       if (token) headers.authorization = "Basic " + Buffer.from(`${r.remote.username || "git"}:${token}`).toString("base64")
@@ -115,7 +128,7 @@ export function createSandboxProxy({ port = 8090, settings, sandboxCidrs, log = 
   server.requestTimeout = 0
   server.headersTimeout = 60_000
   return {
-    start: () => new Promise((resolve) => server.listen(port, "0.0.0.0", () => (log.info?.(`sandbox port :${server.address().port} (model endpoints and git, keys added here)`), resolve(server.address().port)))),
+    start: () => new Promise((resolve) => server.listen(port, "0.0.0.0", () => (log.info?.(`sandbox port :${server.address().port} (model endpoints, git and remote MCP; keys added here)`), resolve(server.address().port)))),
     close: () => server.close(),
   }
 }

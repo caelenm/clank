@@ -9,6 +9,7 @@
 set -u
 P=caelen-clank
 SERVER=${P}_server_1
+MCPHOST=${P}_mcp_1
 URL=${URL:-http://127.0.0.1:${TEST_PORT:-8517}}
 failures=0
 pass() { printf '  PASS  %s\n' "$*"; }
@@ -39,8 +40,11 @@ in_server 'mkdir -p /workspace/local/plain'
 echo "1. A custom server"
 r=$(api POST /clank/api/mcp '{"id":"testecho","type":"local","command":["node","/test-mcp/echo-mcp.mjs"],"secretNames":["ECHO_SECRET"],"secretValues":{"ECHO_SECRET":"s3cret"},"agents":["build"]}')
 echo "$r" | grep -q '"id":"testecho"' && pass "added" || fail "add: $r"
-in_server 'grep -q "mcp-testecho-ECHO_SECRET" /config/opencode/opencode.json && ! grep -q s3cret /config/opencode/opencode.json' && pass "opencode.json references the secret file, not the secret" || fail "secret handling in opencode.json"
-[ "$(in_server 'stat -c %a /config/secrets/mcp-testecho-ECHO_SECRET')" = 600 ] && pass "the secret file is 0600" || fail "secret file mode"
+in_server 'grep -q "clank-mcp:9000/testecho/mcp" /config/opencode/opencode.json && ! grep -q s3cret /config/opencode/opencode.json' && pass "opencode.json points at the mcp container, with no secret" || fail "opencode.json: $(in_server 'grep -A3 testecho /config/opencode/opencode.json')"
+# The agent's container: no file, no environment, no process holds it.
+in_server '! grep -rqs s3cret /config /workspace /home/oc /etc/clank-memory /etc/clank-policy /proc/1/environ && ! ls /config/secrets 2>/dev/null | grep -q mcp-' && pass "the agent's container can't read the secret anywhere" || fail "the secret is readable in the server container"
+[ "$(docker exec "$MCPHOST" stat -c %a /mcp-secrets/testecho/ECHO_SECRET)" = 600 ] && pass "the mcp container holds it, 0600, read-only" || fail "secret in the mcp container"
+docker exec "$MCPHOST" sh -c '! test -e /workspace && ! test -e /opt/packages/bin && ! test -e /config' && pass "the mcp container sees nothing the agent can write" || fail "the mcp container mounts agent-writable folders"
 for _ in $(seq 1 30); do st=$(status_of testecho); [ "$st" = connected ] && break; sleep 1; done
 [ "$st" = connected ] && pass "connected (opencode's MCP status)" || fail "status: $st"
 out=$(ask /workspace/local/plain build '#tool testecho_echo {"text":"hi"}')
@@ -49,7 +53,7 @@ out=$(ask /workspace/local/plain plan '#tool testecho_echo {"text":"hi"}')
 echo "$out" | grep -q 'echo: hi' && fail "Plan could call a tool it wasn't given" || pass "Plan, not enabled, can't"
 api DELETE /clank/api/mcp/testecho >/dev/null
 sleep 3
-in_server '! grep -q testecho /config/opencode/opencode.json && test ! -e /config/secrets/mcp-testecho-ECHO_SECRET' && pass "removing it removes its entry and secret" || fail "remove left something"
+in_server '! grep -q testecho /config/opencode/opencode.json' && docker exec "$MCPHOST" sh -c '! test -e /mcp-secrets/testecho' && pass "removing it removes its entry and secret" || fail "remove left something"
 
 echo "2. A repo's own MCP server needs trust"
 in_server 'rm -rf /workspace/local/trusty && mkdir -p /workspace/local/trusty && cd /workspace/local/trusty && git init -q && printf "%s\n" "{\"mcp\":{\"repo_echo\":{\"type\":\"local\",\"command\":[\"node\",\"/test-mcp/echo-mcp.mjs\"]}}}" > opencode.json'

@@ -10,6 +10,31 @@ import { UserError } from "./settings.mjs"
 
 export const FOLDERS_ROOT = "/workspace/folders"
 
+/**
+ * Settings → Resources: the agent's container's memory ("6g"), CPUs ("2", "1.5") and processes.
+ * The helper checks them against the computer too (no more than it has); this checks their form,
+ * so a bad value never reaches the .env. Returns the cleaned values or throws a UserError.
+ */
+export function checkResources({ mem, cpus, pids } = {}) {
+  const out = {}
+  if (mem !== undefined) {
+    const m = /^([0-9]{1,4})\s*(g|gb)?$/i.exec(String(mem).trim())
+    if (!m || Number(m[1]) < 1) throw new UserError("Memory: whole gigabytes, like 6g")
+    out.mem = `${Number(m[1])}g`
+  }
+  if (cpus !== undefined) {
+    const s = String(cpus).trim()
+    if (!/^[0-9]{1,3}(\.[0-9])?$/.test(s) || Number(s) < 0.5) throw new UserError("CPUs: a number from 0.5, like 2 or 1.5")
+    out.cpus = String(Number(s))
+  }
+  if (pids !== undefined) {
+    const s = String(pids).trim()
+    if (!/^[0-9]{3,5}$/.test(s) || Number(s) < 128 || Number(s) > 16384) throw new UserError("Processes: from 128 to 16384")
+    out.pids = String(Number(s))
+  }
+  return out
+}
+
 export function createFolders({ url, token, hostOS = "windows", log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
   const available = Boolean(url && token)
   const { app, reopen } = {
@@ -61,6 +86,16 @@ export function createFolders({ url, token, hostOS = "windows", log = console, f
     async remove(name) {
       const data = await call("DELETE", `/folders/${encodeURIComponent(name)}`)
       return { restarting: Boolean(data.restarting) }
+    },
+    /** The agent's container's limits, and the most this computer has. */
+    async resources() {
+      const data = await call("GET", "/resources")
+      return { mem: String(data.mem ?? ""), cpus: String(data.cpus ?? ""), pids: String(data.pids ?? ""), max: data.max ?? {} }
+    },
+    /** Changes them; the helper recreates the agent's container. */
+    async setResources(body) {
+      const data = await call("PUT", "/resources", checkResources(body))
+      return { mem: String(data.mem ?? ""), cpus: String(data.cpus ?? ""), pids: String(data.pids ?? ""), max: data.max ?? {}, restarting: Boolean(data.restarting) }
     },
   }
 }

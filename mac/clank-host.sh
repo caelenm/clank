@@ -38,6 +38,17 @@ reply() {
   printf 'HTTP/1.1 %s %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' "$1" "$reason" "${#2}" "$2"
 }
 error_json() { printf '{"error":%s}' "$(clank_json_str "$1")"; }
+# This computer's memory (whole GB) and CPU count: the most Settings → Resources may give the agent.
+host_mem_gb() {
+  if [ -n "${CLANK_TEST_MEM_GB:-}" ]; then echo "$CLANK_TEST_MEM_GB"
+  elif [ -r /proc/meminfo ]; then awk '/^MemTotal:/ { print int($2 / 1048576) }' /proc/meminfo
+  else echo $(( $(sysctl -n hw.memsize) / 1073741824 )); fi
+}
+host_cpus() {
+  if [ -n "${CLANK_TEST_CPUS:-}" ]; then echo "$CLANK_TEST_CPUS"
+  elif command -v nproc >/dev/null 2>&1; then nproc
+  else sysctl -n hw.ncpu; fi
+}
 
 digest() {
   if command -v openssl >/dev/null 2>&1; then printf '%s' "$1" | openssl dgst -sha256 | sed 's/^.*= *//'
@@ -193,6 +204,46 @@ handle() {
     log "shared $p as $name ($mode)"
     RESTART=1
     reply 200 "{\"added\":$(grant_json "$name" "$mode" "$p"),\"restarting\":true}"
+    return
+  fi
+  # Settings → Internet & sandbox → Resources: the agent's container's memory, CPUs and processes.
+  # Kept in the .env (CLANK_MEM_LIMIT, CLANK_CPUS, CLANK_PIDS_LIMIT); clank.sh apply recreates it.
+  if [ "$path" = /resources ]; then
+    local memgb cpus_max mem cpus pids
+    memgb=$(host_mem_gb); cpus_max=$(host_cpus)
+    mem=$(clank_env_get CLANK_MEM_LIMIT); mem=${mem:-4g}
+    cpus=$(clank_env_get CLANK_CPUS); cpus=${cpus:-2}
+    pids=$(clank_env_get CLANK_PIDS_LIMIT); pids=${pids:-512}
+    case $method in
+      GET) reply 200 "{\"mem\":\"$mem\",\"cpus\":\"$cpus\",\"pids\":\"$pids\",\"max\":{\"memGB\":$memgb,\"cpus\":$cpus_max}}"; return ;;
+      PUT) ;;
+      *) reply 405 "$(error_json "method not allowed")"; return ;;
+    esac
+    re='"mem"[[:space:]]*:[[:space:]]*"([0-9]{1,4})g"'
+    if [[ $body =~ $re ]]; then mem="${BASH_REMATCH[1]}g"; elif [[ $body == *'"mem"'* ]]; then mem=bad; fi
+    re='"cpus"[[:space:]]*:[[:space:]]*"?([0-9]{1,3}(\.[0-9])?)"?'
+    if [[ $body =~ $re ]]; then cpus=${BASH_REMATCH[1]}; elif [[ $body == *'"cpus"'* ]]; then cpus=bad; fi
+    re='"pids"[[:space:]]*:[[:space:]]*"?([0-9]{3,5})"?'
+    if [[ $body =~ $re ]]; then pids=${BASH_REMATCH[1]}; elif [[ $body == *'"pids"'* ]]; then pids=bad; fi
+    if [ "$mem" = bad ] || [ "${mem%g}" -lt 1 ] || [ "${mem%g}" -gt "$memgb" ]; then
+      reply 400 "$(error_json "Memory: whole gigabytes from 1g to ${memgb}g (this computer has $memgb GB)")"; return
+    fi
+    # Tenths of a CPU, as integers (bash has no decimals).
+    local tenths=${cpus%.*}0
+    [ "$cpus" != "${cpus%.*}" ] && tenths=$(( ${cpus%.*} * 10 + ${cpus#*.} ))
+    if [ "$cpus" = bad ] || [ "$tenths" -lt 5 ] || [ "$tenths" -gt $((cpus_max * 10)) ]; then
+      reply 400 "$(error_json "CPUs: from 0.5 to $cpus_max (this computer has $cpus_max)")"; return
+    fi
+    if [ "$pids" = bad ] || [ "$pids" -lt 128 ] || [ "$pids" -gt 16384 ]; then
+      reply 400 "$(error_json "Processes: from 128 to 16384")"; return
+    fi
+    lock
+    clank_env_set CLANK_MEM_LIMIT "$mem"
+    clank_env_set CLANK_CPUS "$cpus"
+    clank_env_set CLANK_PIDS_LIMIT "$pids"
+    log "resources: memory $mem, CPUs $cpus, processes $pids"
+    RESTART=1
+    reply 200 "{\"mem\":\"$mem\",\"cpus\":\"$cpus\",\"pids\":\"$pids\",\"max\":{\"memGB\":$memgb,\"cpus\":$cpus_max},\"restarting\":true}"
     return
   fi
   re='^/folders/([A-Za-z0-9._-]{1,64})$'

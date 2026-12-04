@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { costLine, formatCost, formatTokens, lastResponse, parsePatch, toolLabel, turnCosts, clip, slug } from "./format"
+import { costLine, formatCost, formatTokens, lastResponse, parsePatch, toolLabel, turnCosts, clip, slug, repoDir, repoName, worktreeName } from "./format"
 
 const tokens = (input: number, output: number, read = 0) => ({ input, output, reasoning: 0, cache: { read, write: 0 } })
 const user = (id: string, t: number) => ({ type: "user", id, time: { created: t } })
@@ -75,4 +75,15 @@ test("diff parsing and clipping", () => {
   expect(lines[3]).toMatchObject({ old: 2, new: 2 })
   expect(clip("a\nb\nc", 2)).toEqual({ text: "a\nb", hidden: 1 })
   expect(slug("Fix the Login page!")).toBe("fix-the-login-page")
+})
+
+test("a session's worktree maps back to its repo", () => {
+  expect(repoDir("/workspace/.worktrees/acme/app/fix-login")).toBe("/workspace/acme/app")
+  expect(repoDir("/workspace/.worktrees/local/notes/x")).toBe("/workspace/local/notes")
+  expect(repoDir("/workspace/acme/app")).toBe("/workspace/acme/app")
+  expect(repoDir("/workspace/.worktrees/lonely")).toBe("/workspace/.worktrees/lonely")
+  expect(worktreeName("/workspace/.worktrees/acme/app/fix-login")).toBe("fix-login")
+  expect(worktreeName("/workspace/acme/app")).toBeUndefined()
+  expect(repoName("/workspace/.worktrees/acme/app/fix-login")).toBe("acme/app")
+  expect(repoName("/workspace/.worktrees/local/notes/x")).toBe("notes")
 })

@@ -162,6 +162,31 @@ function Invoke-Request($req) {
     Write-Log "shared $full as $($grant.name) ($mode)"
     return 200, @{ added = $grant; restarting = $true }
   }
+  # Settings → Internet & sandbox → Resources: the agent's container's memory, CPUs and processes.
+  # Kept in the .env (CLANK_MEM_LIMIT, CLANK_CPUS, CLANK_PIDS_LIMIT); clank.ps1 apply recreates it.
+  if ($req.Path -eq "/resources") {
+    $memGB = [int][Math]::Floor((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+    $cpuCount = [int][Environment]::ProcessorCount
+    $current = Read-ClankEnv $envFile
+    $view = @{
+      mem = $(if ($current["CLANK_MEM_LIMIT"]) { $current["CLANK_MEM_LIMIT"] } else { "4g" })
+      cpus = $(if ($current["CLANK_CPUS"]) { $current["CLANK_CPUS"] } else { "2" })
+      pids = $(if ($current["CLANK_PIDS_LIMIT"]) { $current["CLANK_PIDS_LIMIT"] } else { "512" })
+      max = @{ memGB = $memGB; cpus = $cpuCount }
+    }
+    if ($req.Method -eq "GET") { return 200, $view }
+    if ($req.Method -ne "PUT") { return 405, @{ error = "method not allowed" } }
+    $mem = if ($data.PSObject.Properties["mem"]) { [string]$data.mem } else { $view.mem }
+    $cpus = if ($data.PSObject.Properties["cpus"]) { [string]$data.cpus } else { $view.cpus }
+    $pids = if ($data.PSObject.Properties["pids"]) { [string]$data.pids } else { $view.pids }
+    if ($mem -notmatch '^([0-9]{1,4})g$' -or [int]$Matches[1] -lt 1 -or [int]$Matches[1] -gt $memGB) { return 400, @{ error = "Memory: whole gigabytes from 1g to ${memGB}g (this PC has $memGB GB)" } }
+    if ($cpus -notmatch '^[0-9]{1,3}(\.[0-9])?$' -or [double]$cpus -lt 0.5 -or [double]$cpus -gt $cpuCount) { return 400, @{ error = "CPUs: from 0.5 to $cpuCount (this PC has $cpuCount)" } }
+    if ($pids -notmatch '^[0-9]{3,5}$' -or [int]$pids -lt 128 -or [int]$pids -gt 16384) { return 400, @{ error = "Processes: from 128 to 16384" } }
+    $current["CLANK_MEM_LIMIT"] = $mem; $current["CLANK_CPUS"] = $cpus; $current["CLANK_PIDS_LIMIT"] = $pids
+    Write-ClankEnv $envFile $current
+    Write-Log "resources: memory $mem, CPUs $cpus, processes $pids"
+    return 200, @{ mem = $mem; cpus = $cpus; pids = $pids; max = $view.max; restarting = $true }
+  }
   if ($req.Path -match '^/folders/([A-Za-z0-9._-]{1,64})$') {
     $name = $Matches[1]
     $found = @($grants | Where-Object { $_.name -ceq $name })

@@ -5,7 +5,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { createLocalAuth, hostAllowed, parseAllowedHosts, parseCookies, COOKIE, PAIR_TTL_MS, MAX_SESSIONS } from "../gateway/localauth.mjs"
-import { createFolders } from "../gateway/folders.mjs"
+import { createFolders, checkResources } from "../gateway/folders.mjs"
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "clank-auth-"))
 const cookieOf = (setCookie) => ({ cookie: setCookie.split(";")[0] })
@@ -101,4 +101,30 @@ test("folders: unavailable without a host helper; the helper's answers are clean
   assert.deepEqual((await f.add("rw")).restarting, true)
   assert.equal(calls[1][3], JSON.stringify({ mode: "rw" }))
   await assert.rejects(f.remove("nope"), (e) => e.status === 404)
+})
+
+test("Settings → Resources: limits are checked before the helper writes them", async () => {
+  assert.deepEqual(checkResources({ mem: "6g", cpus: "1.5", pids: "1024" }), { mem: "6g", cpus: "1.5", pids: "1024" })
+  assert.deepEqual(checkResources({ mem: "8", cpus: 4 }), { mem: "8g", cpus: "4" }, "GB by default; numbers as text")
+  assert.deepEqual(checkResources({ mem: "12GB" }), { mem: "12g" })
+  for (const mem of ["0g", "1.5g", "6m", "-1", "6g; rm -rf /", ""]) assert.throws(() => checkResources({ mem }), /Memory/, mem)
+  for (const cpus of ["0.2", "1.25", "two", "1e3", ""]) assert.throws(() => checkResources({ cpus }), /CPUs/, cpus)
+  for (const pids of ["64", "20000", "5x0", ""]) assert.throws(() => checkResources({ pids }), /Processes/, pids)
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push([new URL(url).pathname, init.method, init.body])
+    if (init.method === "GET") return Response.json({ mem: "4g", cpus: "2", pids: "512", max: { memGB: 16, cpus: 8 } })
+    const b = JSON.parse(init.body)
+    if (b.mem === "32g") return Response.json({ error: "Memory: whole gigabytes from 1g to 16g (this computer has 16 GB)" }, { status: 400 })
+    return Response.json({ ...b, max: { memGB: 16, cpus: 8 }, restarting: true })
+  }
+  const f = createFolders({ url: "http://host.docker.internal:8518", token: "tok", fetchImpl, log: {} })
+  assert.deepEqual(await f.resources(), { mem: "4g", cpus: "2", pids: "512", max: { memGB: 16, cpus: 8 } })
+  const r = await f.setResources({ mem: "6", cpus: "2", pids: "600" })
+  assert.equal(r.restarting, true)
+  assert.deepEqual(calls[1], ["/resources", "PUT", JSON.stringify({ mem: "6g", cpus: "2", pids: "600" })])
+  await assert.rejects(f.setResources({ mem: "32g" }), (e) => e.status === 400 && /16 GB/.test(e.message))
+  await assert.rejects(f.setResources({ mem: "x" }), /Memory/)
+  assert.equal(calls.length, 3, "a bad value never reaches the helper")
+  await assert.rejects(createFolders({ url: "", token: "" }).resources(), (e) => e.status === 404)
 })

@@ -39,6 +39,12 @@ services:
     volumes:
       - ../apps/clank/tests/fixtures/packs:/test-packs:ro
       - ../apps/clank/tests/fixtures/mcp:/test-mcp:ro
+  # Local MCP servers with secrets run here (server/clank-mcp-host.mjs); the echo fixture too.
+  mcp:
+    image: clank:local
+    container_name: caelen-clank_mcp_1
+    volumes:
+      - ../apps/clank/tests/fixtures/mcp:/test-mcp:ro
   egress:
     image: clank-egress:local
     container_name: caelen-clank_egress_1

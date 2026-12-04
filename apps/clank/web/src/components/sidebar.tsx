@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js"
 import type { SessionInfo } from "@opencode/client"
 import { app, errorText, sessionTitle, type Surface } from "../lib/state"
 import { gateway, opencode, type SearchHit } from "../lib/api"
-import { relativeTime, repoName } from "../lib/format"
+import { relativeTime, repoDir, repoName, worktreeName } from "../lib/format"
 import { Glyph, Icon } from "./icons"
 import { ask, confirm, Menu, Modal } from "./ui"
 import { exportMarkdown } from "../lib/export"
@@ -21,7 +21,8 @@ export function Sidebar(props: { onNavigate?: () => void }) {
     const chat = app.prefs.surface === "chat"
     const map = new Map<string, SessionInfo[]>()
     for (const s of app.surfaceRoots()) {
-      const key = chat ? "" : s.location.directory
+      // A session in its own worktree is listed under the repo it belongs to.
+      const key = chat ? "" : (repoDir(s.location.directory, app.settings()?.workspace) ?? s.location.directory)
       map.set(key, [...(map.get(key) ?? []), s])
     }
     return [...map].sort((a, b) => b[1][0].time.updated - a[1][0].time.updated)
@@ -46,11 +47,22 @@ export function Sidebar(props: { onNavigate?: () => void }) {
   }
 
   async function remove(s: SessionInfo) {
-    const ok = await confirm({ title: "Delete session?", body: `"${s.title ?? "Untitled"}" and its messages will be deleted. Files in the repo stay as they are.`, ok: "Delete", danger: true })
+    const root = app.settings()?.workspace
+    const worktree = worktreeName(s.location.directory, root)
+    // Another session in the same worktree (a fork) keeps it.
+    const shared = worktree && app.surfaceRoots().some((o) => o.id !== s.id && o.location.directory === s.location.directory)
+    const body = worktree
+      ? `"${s.title ?? "Untitled"}" and its messages will be deleted, and its worktree (${worktree}) too if everything in it is committed and pushed; otherwise the worktree stays.`
+      : `"${s.title ?? "Untitled"}" and its messages will be deleted. Files in the repo stay as they are.`
+    const ok = await confirm({ title: "Delete session?", body, ok: "Delete", danger: true })
     if (!ok) return
     await opencode.session.remove({ sessionID: s.id } as never).catch((e: unknown) => app.toast(errorText(e), true))
     app.data.session.forget(s.id)
     if (app.route().name === "session" && (app.route() as { id: string }).id === s.id) app.navigate("/")
+    if (worktree && !shared) {
+      const r = await gateway.removeWorktree(s.location.directory).catch((e: unknown) => ({ removed: false, reason: errorText(e) }))
+      if (!r.removed) app.toast(`Kept the worktree ${worktree}: ${r.reason}. Settings → Storage can delete it.`)
+    }
   }
 
   return (

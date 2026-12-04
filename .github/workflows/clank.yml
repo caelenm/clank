@@ -60,7 +60,11 @@ jobs:
       - name: Gateway
         run: |
           docker run --rm -v "$PWD/apps/clank:/w" -w /w node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 \
-            node --test tests/gateway.test.mjs tests/storage.test.mjs tests/kiwix.test.mjs tests/browser-view.test.mjs tests/pwa.test.mjs tests/redact.test.mjs tests/localauth.test.mjs tests/sandboxproxy.test.mjs
+            node --test tests/gateway.test.mjs tests/storage.test.mjs tests/kiwix.test.mjs tests/browser-view.test.mjs tests/pwa.test.mjs tests/redact.test.mjs tests/localauth.test.mjs tests/sandboxproxy.test.mjs tests/mcp-isolation.test.mjs
+      - name: Session worktrees (real git)
+        run: |
+          docker run --rm -v "$PWD/apps/clank:/w" -w /w node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 \
+            sh -c 'apt-get -qq update && apt-get -qq install -y --no-install-recommends git >/dev/null && node --test tests/worktree.test.mjs'
       - name: Speech (the GPU-to-CPU fallback)
         run: python3 apps/clank/tests/speech_fallback_test.py
       - name: Web helpers (cost line, labels, diffs)

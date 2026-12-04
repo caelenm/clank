@@ -156,12 +156,31 @@ export function createTrust({ stateDir, configDir, policyDir, workspace, reload,
     return real
   }
 
-  /** What the server may read: trusted folders whose config is unchanged since. */
+  // A Code session's worktree (<workspace>/.worktrees/<repo's path>/<name>) is the repo checked out
+  // again: trusting the repo trusts its worktrees, as long as their config is the one you trusted.
+  const worktreeRoot = path.join(workspace, ".worktrees")
+  const parentRepo = (d) => {
+    if (!d.startsWith(worktreeRoot + "/")) return undefined
+    const rest = d.slice(worktreeRoot.length + 1).split("/").filter(Boolean)
+    return rest.length >= 2 ? path.join(workspace, ...rest.slice(0, -1)) : undefined
+  }
+  const entryFor = (d) => trusted[d] ?? (parentRepo(d) ? trusted[parentRepo(d)] : undefined)
+  const worktreesOf = (repo) => {
+    const dir = path.join(worktreeRoot, path.relative(workspace, repo))
+    try {
+      return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(dir, e.name))
+    } catch {
+      return []
+    }
+  }
+
+  /** What the server may read: trusted folders (and their worktrees) whose config is unchanged since. */
   function render() {
     const current = {}
     for (const [dir, t] of Object.entries(trusted)) {
       const scan = scanProject(dir)
       if (scan.hash === t.hash) current[dir] = { hash: t.hash }
+      for (const wt of worktreesOf(dir)) if (scanProject(wt).hash === t.hash) current[wt] = { hash: t.hash }
     }
     writeFileAtomic(serverFile, JSON.stringify({ trusted: current }, null, 2) + "\n")
     return current
@@ -176,7 +195,7 @@ export function createTrust({ stateDir, configDir, policyDir, workspace, reload,
     check(dir) {
       const d = inWorkspace(dir)
       const scan = scanProject(d)
-      const entry = trusted[d]
+      const entry = entryFor(d)
       const isTrusted = Boolean(entry && scan.hash && entry.hash === scan.hash)
       return { dir: d, ...scan, trusted: isTrusted, changed: Boolean(entry && !isTrusted), needed: scan.risky && !isTrusted }
     },

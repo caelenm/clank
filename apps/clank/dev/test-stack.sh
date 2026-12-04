@@ -13,7 +13,7 @@ compose() { docker compose -p caelen-clank -f "$REPO/caelen-clank/docker-compose
 case "${1:-up}" in
   up)
     # Umbrel creates these from the package's data/ folder, owned by uid 1000.
-    for d in workspace config home packages gateway egress egress-log speech memory policy; do mkdir -p "$APP_DATA_DIR/data/$d"; done
+    for d in workspace config home packages gateway egress egress-log speech memory policy mcp-secrets mcp-home; do mkdir -p "$APP_DATA_DIR/data/$d"; done
     chown -R 1000:1000 "$APP_DATA_DIR/data" 2>/dev/null || sudo -n chown -R 1000:1000 "$APP_DATA_DIR/data"
     mkdir -p "$APP_DATA_DIR/hooks/image"
     compose up -d --no-build

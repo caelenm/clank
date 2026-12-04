@@ -69,10 +69,11 @@ export type Settings = {
   remotes: Remote[]
   stt: { provider: "off" | "builtin" | "external"; baseURL: string; model: string; hasKey: boolean }
   newBranchPerSession: boolean
+  worktreePerSession: boolean
   allowlist: { host: string; ports: number[] }[]
   allowedHosts: string[]
   sandbox: string[]
-  resources: { memory: string; cpus: string }
+  resources: { memory: string; cpus: string; pids: string; editable?: boolean }
   workspace: string
   tts?: { provider: "off" | "builtin" | "external"; voice: string; speed: number; baseURL: string; model: string; externalVoice: string; hasKey: boolean }
   personalization?: { name: string; avatar?: string; useMemories: boolean; agentMemories: boolean }
@@ -278,6 +279,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return json as T
 }
 
+export type Resources = { mem: string; cpus: string; pids: string; max: { memGB?: number; cpus?: number } }
 export type Folder = { name: string; path: string; mode: "ro" | "rw"; mount: string }
 
 export const gateway = {
@@ -286,6 +288,8 @@ export const gateway = {
   addFolder: (mode: "ro" | "rw") => call<{ added?: Folder; restarting: boolean }>("POST", "/folders", { mode }),
   setFolderMode: (name: string, mode: "ro" | "rw") => call<{ restarting: boolean }>("PUT", `/folders/${encodeURIComponent(name)}`, { mode }),
   removeFolder: (name: string) => call<{ restarting: boolean }>("DELETE", `/folders/${encodeURIComponent(name)}`),
+  resources: () => call<Resources>("GET", "/resources"),
+  setResources: (r: { mem: string; cpus: string; pids: string }) => call<Resources & { restarting: boolean }>("PUT", "/resources", r),
   /** The Windows and Mac apps: ends this window's session (it needs opening from the app again). */
   signOut: () => fetch("/clank/auth/logout", { method: "POST", headers: WRITE_HEADERS, credentials: "same-origin" }),
   setInternet: (on: boolean) => call<Settings>("PUT", "/internet", { on }),
@@ -326,7 +330,11 @@ export const gateway = {
   testSearch: (url: string) => call<{ ok: boolean; results: number }>("POST", "/search/test", { url }),
   setUi: (u: Partial<NonNullable<Settings["ui"]>>) => call<Settings>("PUT", "/ui", u),
   doctor: () => call<{ rows: DoctorRow[] }>("GET", "/doctor"),
-  setPreferences: (p: { newBranchPerSession?: boolean }) => call<Settings>("PUT", "/preferences", p),
+  setPreferences: (p: { newBranchPerSession?: boolean; worktreePerSession?: boolean }) => call<Settings>("PUT", "/preferences", p),
+  /** A new Code session's own git worktree, on a new branch oc/<name> (gateway/server-api.mjs). */
+  worktree: (dir: string, name: string) => call<{ dir: string; branch: string; repo: string }>("POST", "/git/worktree", { dir, name }),
+  /** Removes a session's worktree unless that would lose work; then says why it stayed. */
+  removeWorktree: (dir: string) => call<{ removed: boolean; reason?: string }>("DELETE", `/git/worktree?dir=${encodeURIComponent(dir)}`),
   saveEndpoint: (e: Partial<Settings["endpoint"]> & { apiKey?: string }) => call<Settings>("PUT", "/endpoint", e),
   /** Incognito: a folder in the server's RAM for a new session, its id once created, and its end. */
   incognitoStart: () => call<{ directory: string }>("POST", "/incognito"),

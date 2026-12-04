@@ -85,6 +85,22 @@ docker exec "$SERVER" sh -c "cd $DIR && echo more >> agent.txt && git commit -qa
 r=$(api POST /clank/api/git/push "{\"dir\":\"$DIR\"}")
 echo "$r" | grep -q '"ahead":0' && pass "Push button pushed (ahead 0)" || fail "push: $(echo "$r" | head -c 300)"
 
+echo "4b. A worktree per session"
+for n in wt-one wt-two; do gitea_api -X DELETE "http://localhost:3000/api/v1/repos/clank/hello/branches/oc/$n" >/dev/null; done
+docker exec "$SERVER" sh -c "cd $DIR && git worktree prune && for b in oc/wt-one oc/wt-two; do git branch -D \$b >/dev/null 2>&1; done; rm -rf /workspace/.worktrees/clank/hello"
+W1=$(api POST /clank/api/git/worktree "{\"dir\":\"$DIR\",\"name\":\"wt one\"}" | json "d.get('dir','')")
+W2=$(api POST /clank/api/git/worktree "{\"dir\":\"$DIR\",\"name\":\"wt two\"}" | json "d.get('dir','')")
+[ "$W1" = /workspace/.worktrees/clank/hello/wt-one ] && [ "$W2" = /workspace/.worktrees/clank/hello/wt-two ] && pass "two sessions, two worktrees ($W1, $W2)" || fail "worktrees: '$W1' '$W2'"
+docker exec "$SERVER" sh -c "echo one > $W1/agent.txt && echo two > $W2/agent.txt && test \"\$(cat $DIR/agent.txt | head -1)\" != one" && pass "each edits its own copy; the repo is untouched" || fail "worktrees share files"
+docker exec "$SERVER" sh -c "cd $W1 && git commit -qam 'From worktree one'"
+r=$(api POST /clank/api/git/push "{\"dir\":\"$W1\"}")
+echo "$r" | grep -q '"current":"oc/wt-one"' && pass "Push from a worktree pushes its branch" || fail "push from worktree: $(echo "$r" | head -c 300)"
+r=$(api DELETE "/clank/api/git/worktree?dir=$W2")
+echo "$r" | grep -q '"removed":false' && pass "a worktree with uncommitted work is kept ($r)" || fail "dirty worktree: $r"
+r=$(api DELETE "/clank/api/git/worktree?dir=$W1")
+echo "$r" | grep -q '"removed":true' && pass "a pushed worktree is removed when its session goes" || fail "pushed worktree: $r"
+api GET /clank/api/workspace | grep -q '.worktrees' && fail "worktrees listed as repos" || pass "worktrees aren't listed as repos"
+
 echo "5. Tokens stay out of transcripts"
 msgs=$(api GET "/api/session/$SID/message?limit=200")
 echo "$msgs" | grep -q "$TOKEN" && fail "token in the session transcript" || pass "token not in the transcript"
