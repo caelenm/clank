@@ -19,4 +19,16 @@ irm https://raw.githubusercontent.com/caelenm/clank/windows/windows/get.ps1 | ie
 It installs Docker Desktop if needed, adds clank to the Start menu and opens it. See
 [windows/README.md](https://github.com/caelenm/clank/blob/windows/windows/README.md).
 
-Branches: `umbrel` (the Umbrel app) and `windows` (Docker Desktop on Windows, the UI as an installed PWA).
+## Install on a Mac
+
+In Terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/caelenm/clank/mac/mac/get.sh | bash
+```
+
+It installs Docker Desktop if needed, adds Clank to your Applications and opens it. See
+[mac/README.md](https://github.com/caelenm/clank/blob/mac/mac/README.md).
+
+Branches: `umbrel` (the Umbrel app), `windows` (Docker Desktop on Windows) and `mac` (Docker
+Desktop on a Mac). The apps open clank's UI in its own app window.

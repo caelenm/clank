@@ -1,0 +1,48 @@
+# clank on a Mac: checks the scripts on macOS itself (its bash 3.2, osascript, sips, codesign).
+# Docker isn't available on GitHub's macOS runners, so the containers are tested on a real Mac
+# (mac/README.md); the images are built and pushed by windows.yml for both architectures.
+name: mac
+
+on:
+  push:
+    branches: [mac]
+    paths:
+      - "mac/**"
+      - ".github/workflows/mac.yml"
+  pull_request:
+    paths:
+      - "mac/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shellcheck:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: shellcheck -x -s bash -S warning mac/*.sh
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Scripts parse under macOS's /bin/bash
+        run: |
+          /bin/bash --version | head -n 1
+          for f in mac/*.sh; do /bin/bash -n "$f"; done
+      - name: Host helper (folders) tests
+        run: /bin/bash mac/test-host.sh
+      - name: Clank.app builds (osacompile, sips, codesign)
+        run: |
+          set -eu
+          export HOME="$RUNNER_TEMP/home" CLANK_DATA="$RUNNER_TEMP/home/data"
+          mkdir -p "$HOME"
+          /bin/bash mac/clank.sh app
+          app="$HOME/Applications/Clank.app"
+          plutil -lint "$app/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app/Contents/Info.plist")" = io.github.caelenm.clank
+          test -s "$app/Contents/Resources/applet.icns"
+          codesign --verify --deep --strict "$app"
+          osadecompile "$app/Contents/Resources/Scripts/main.scpt" | grep -q "clank.sh"

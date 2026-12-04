@@ -1,20 +1,24 @@
-# clank for Windows: the four images, pushed to GHCR (what the Windows app pulls), and the installer.
+# clank for Windows and Mac: the four images, pushed to GHCR (what the apps pull), and the Windows
+# installer.
 #
-# - On a push to `windows` (or a manual run): build and push ghcr.io/<owner>/clank-{server,gateway,
-#   egress,speech}:<windows/VERSION>, then build the installer as a workflow artifact.
+# - On a push to `windows` or `mac` (or a manual run): build and push ghcr.io/<owner>/clank-{server,
+#   gateway,egress,speech}:<windows/VERSION> for linux/amd64 (Windows, Intel Macs) and linux/arm64
+#   (Apple silicon), each on a native runner, as one multi-arch tag. On `windows`, also build the
+#   installer as a workflow artifact.
 # - On a tag v*: the same, and the installer is attached to the GitHub release.
 #
 # The first push creates the packages as private: make each one public once (Package settings →
-# Change visibility), or the Windows app can't pull them.
+# Change visibility), or the apps can't pull them (they build the images themselves instead).
 name: windows
 
 on:
   push:
-    branches: [windows]
+    branches: [windows, mac]
     tags: ["v*"]
     paths:
       - "apps/clank/**"
       - "windows/**"
+      - "mac/**"
       - ".github/workflows/windows.yml"
   workflow_dispatch:
 
@@ -34,12 +38,16 @@ jobs:
           v=$(tr -d '[:space:]' < windows/VERSION)
           app=$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' apps/clank/umbrel/umbrel-app.yml)
           [ "$v" = "$app" ] || { echo "windows/VERSION ($v) differs from apps/clank/umbrel/umbrel-app.yml ($app)" >&2; exit 1; }
+          if [ -f mac/VERSION ]; then
+            m=$(tr -d '[:space:]' < mac/VERSION)
+            [ "$m" = "$v" ] || { echo "mac/VERSION ($m) differs from windows/VERSION ($v)" >&2; exit 1; }
+          fi
           if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v$v" ]; then echo "tag ${GITHUB_REF_NAME} isn't v$v" >&2; exit 1; fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
   images:
     needs: version
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -48,6 +56,7 @@ jobs:
       fail-fast: false
       matrix:
         target: [egress, gateway, speech, server]
+        arch: [amd64, arm64]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Free disk space
@@ -58,19 +67,47 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and push clank-${{ matrix.target }}
+      - name: Build and push clank-${{ matrix.target }} (${{ matrix.arch }})
         run: |
           set -eu
           owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           image="ghcr.io/$owner/clank-${{ matrix.target }}"
-          docker buildx build apps/clank --target "${{ matrix.target }}" --platform linux/amd64 \
+          scope="clank-${{ matrix.target }}-${{ matrix.arch }}"
+          docker buildx build apps/clank --target "${{ matrix.target }}" --platform "linux/${{ matrix.arch }}" \
             --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
             --label "org.opencontainers.image.version=${{ needs.version.outputs.version }}" \
-            --cache-from "type=gha,scope=clank-${{ matrix.target }}" --cache-to "type=gha,mode=max,scope=clank-${{ matrix.target }}" \
-            -t "$image:${{ needs.version.outputs.version }}" -t "$image:latest" --push
+            --cache-from "type=gha,scope=$scope" --cache-to "type=gha,mode=max,scope=$scope" \
+            -t "$image:${{ needs.version.outputs.version }}-${{ matrix.arch }}" --push
+
+  # One tag for both: Docker pulls the one for the machine's architecture.
+  manifests:
+    needs: [version, images]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        target: [egress, gateway, speech, server]
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: clank-${{ matrix.target }} for amd64 and arm64
+        run: |
+          set -eu
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          image="ghcr.io/$owner/clank-${{ matrix.target }}"
+          v="${{ needs.version.outputs.version }}"
+          docker buildx imagetools create -t "$image:$v" -t "$image:latest" "$image:$v-amd64" "$image:$v-arm64"
+          docker buildx imagetools inspect "$image:$v"
 
   installer:
     needs: version
+    if: github.ref_name != 'mac'
     runs-on: windows-2025
     timeout-minutes: 20
     # The Azure federated credential trusts this environment (repo:<owner>/clank:environment:release).
