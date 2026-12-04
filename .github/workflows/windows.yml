@@ -1,0 +1,109 @@
+# clank for Windows: the four images, pushed to GHCR (what the Windows app pulls), and the installer.
+#
+# - On a push to `windows` (or a manual run): build and push ghcr.io/<owner>/clank-{server,gateway,
+#   egress,speech}:<windows/VERSION>, then build the installer as a workflow artifact.
+# - On a tag v*: the same, and the installer is attached to the GitHub release.
+#
+# The first push creates the packages as private: make each one public once (Package settings →
+# Change visibility), or the Windows app can't pull them.
+name: windows
+
+on:
+  push:
+    branches: [windows]
+    tags: ["v*"]
+    paths:
+      - "apps/clank/**"
+      - "windows/**"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: v
+        run: |
+          set -eu
+          v=$(tr -d '[:space:]' < windows/VERSION)
+          app=$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' apps/clank/umbrel/umbrel-app.yml)
+          [ "$v" = "$app" ] || { echo "windows/VERSION ($v) differs from apps/clank/umbrel/umbrel-app.yml ($app)" >&2; exit 1; }
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v$v" ]; then echo "tag ${GITHUB_REF_NAME} isn't v$v" >&2; exit 1; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+  images:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [egress, gateway, speech, server]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push clank-${{ matrix.target }}
+        run: |
+          set -eu
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          image="ghcr.io/$owner/clank-${{ matrix.target }}"
+          docker buildx build apps/clank --target "${{ matrix.target }}" --platform linux/amd64 \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            --label "org.opencontainers.image.version=${{ needs.version.outputs.version }}" \
+            --cache-from "type=gha,scope=clank-${{ matrix.target }}" --cache-to "type=gha,mode=max,scope=clank-${{ matrix.target }}" \
+            -t "$image:${{ needs.version.outputs.version }}" -t "$image:latest" --push
+
+  installer:
+    needs: version
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Scripts parse
+        shell: pwsh
+        run: |
+          foreach ($f in Get-ChildItem windows\*.ps1) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors)
+            if ($errors) { $errors | ForEach-Object { Write-Error "$($f.Name):$($_.Extent.StartLineNumber) $($_.Message)" }; exit 1 }
+            if ([IO.File]::ReadAllBytes($f.FullName) | Where-Object { $_ -gt 127 }) { Write-Error "$($f.Name) has non-ASCII bytes (Windows PowerShell reads it as ANSI)"; exit 1 }
+          }
+      - name: Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=${{ needs.version.outputs.version }}" windows\installer\clank.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-FileHash windows\installer\Output\*.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Tee-Object windows\installer\Output\SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clank-setup-${{ needs.version.outputs.version }}
+          path: windows/installer/Output/*
+      - name: Attach to the release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "${{ github.ref_name }}" *> $null
+          if ($LASTEXITCODE) { gh release create "${{ github.ref_name }}" --title "clank ${{ needs.version.outputs.version }} for Windows" --notes "Download clank-setup-${{ needs.version.outputs.version }}.exe and run it." }
+          gh release upload "${{ github.ref_name }}" (Get-ChildItem windows\installer\Output\*) --clobber

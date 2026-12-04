@@ -78,6 +78,10 @@ export type Settings = {
   personalization?: { name: string; avatar?: string; useMemories: boolean; agentMemories: boolean }
   subagents?: { enabled: boolean; max: number; model: string }
   search?: { provider: "builtin" | "searxng"; searxngURL: string; chosen?: boolean }
+  /** The Windows app (local sign-in instead of Umbrel's). */
+  desktop?: boolean
+  /** Settings → Folders is available (the Windows app's host helper is configured). */
+  folders?: boolean
   compaction?: { auto: boolean; percent: number; model: string }
   /** The summary model automatic compaction uses now (from the endpoint's models). */
   compactionModel?: string
@@ -272,8 +276,16 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return json as T
 }
 
+export type Folder = { name: string; path: string; mode: "ro" | "rw"; mount: string }
+
 export const gateway = {
   settings: () => call<Settings>("GET", "/settings"),
+  folders: () => call<{ available: boolean; folders: Folder[] }>("GET", "/folders"),
+  addFolder: (mode: "ro" | "rw") => call<{ added?: Folder; restarting: boolean }>("POST", "/folders", { mode }),
+  setFolderMode: (name: string, mode: "ro" | "rw") => call<{ restarting: boolean }>("PUT", `/folders/${encodeURIComponent(name)}`, { mode }),
+  removeFolder: (name: string) => call<{ restarting: boolean }>("DELETE", `/folders/${encodeURIComponent(name)}`),
+  /** The Windows app: ends this window's session (it needs opening from the Start menu again). */
+  signOut: () => fetch("/clank/auth/logout", { method: "POST", headers: WRITE_HEADERS, credentials: "same-origin" }),
   setInternet: (on: boolean) => call<Settings>("PUT", "/internet", { on }),
   setEgress: (mode: EgressMode) => call<Settings>("PUT", "/egress", { mode }),
   setOffline: (on: boolean) => call<Settings>("PUT", "/offline", { on }),
