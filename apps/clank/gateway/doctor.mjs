@@ -150,6 +150,13 @@ export async function runDoctor({ settings, endpointModels, shell, packs, speech
           ),
         )
       }
+    // Remote servers you signed in to (mcpoauth.mjs): a sign-in that expired or was refused.
+    const listed = await safely(() => mcp.list())
+    for (const e of listed instanceof Error ? [] : listed.servers) {
+      if (e.type !== "remote" || !e.oauth || !e.enabled) continue
+      if (e.oauth.error) rows.push(row(`mcp-oauth-${e.id}`, `Sign-in: ${e.title}`, "error", e.oauth.error, { label: "Sign in", page: "tools" }))
+      else if (!e.oauth.connected && e.auth === "oauth") rows.push(row(`mcp-oauth-${e.id}`, `Sign-in: ${e.title}`, "warn", "Not signed in: its tools ask for an account.", { label: "Sign in", page: "tools" }))
+    }
   }
 
   // Speech

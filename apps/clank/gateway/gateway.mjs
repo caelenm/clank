@@ -25,7 +25,8 @@ import { createSpeechClient, createSpeechModels } from "./speech.mjs"
 import { createPacks } from "./packs.mjs"
 import { createStorage } from "./storage.mjs"
 import { runDoctor } from "./doctor.mjs"
-import { createMcp } from "./mcp.mjs"
+import { createMcp, MCP_CATALOG } from "./mcp.mjs"
+import { createMcpOAuth, CALLBACK_HTML, CALLBACK_JS } from "./mcpoauth.mjs"
 import { redact } from "./redact.mjs"
 import { createTrust } from "./trust.mjs"
 import { createRequests } from "./requests.mjs"
@@ -110,7 +111,15 @@ const skills = createSkills({
   dir: path.join(env.CLANK_CONFIG_DIR ?? "/config", "plugins"),
   opencodeDir: path.join(env.CLANK_CONFIG_DIR ?? "/config", "opencode"),
   legacyDir: path.join(env.CLANK_CONFIG_DIR ?? "/config", "skills"),
-  baseUrl: env.CLANK_SKILLS_URL ?? "https://raw.githubusercontent.com", reload: () => serverApi.request("POST", "/api/location/reload"), log })
+  baseUrl: env.CLANK_SKILLS_URL ?? "https://raw.githubusercontent.com", reload: () => serverApi.request("POST", "/api/location/reload"),
+  // A skill that needs a connector (Linear, GitHub…) says so until it's set up in Tools.
+  connector: (id) => {
+    const base = MCP_CATALOG.find((c) => c.id === id)
+    const e = mcp.server(id)
+    const ready = Boolean(e?.enabled) && (e.auth !== "oauth" || mcpOAuth.status(id).connected)
+    return { id, title: e?.title ?? base?.title ?? id, ready }
+  },
+  log })
 const browserView = createBrowserView({ host: new URL(SERVER_URL).hostname, port: Number(env.CLANK_BROWSER_PORT ?? 9222), log })
 const ciWatch = createCiWatch({
   settings,
@@ -121,7 +130,10 @@ const ciWatch = createCiWatch({
   log,
 })
 const SANDBOX_URL = env.CLANK_SANDBOX_URL ?? "http://clank-gateway:8090"
+// Sign-in for remote MCP servers: tokens stay in /state/oauth, the sandbox port adds them.
+const mcpOAuth = createMcpOAuth({ stateDir: env.CLANK_STATE_DIR ?? "/state", server: (id) => mcp.server(id), log })
 const mcp = createMcp({
+  oauth: mcpOAuth,
   settings,
   configDir: env.CLANK_CONFIG_DIR ?? "/config",
   stateDir: env.CLANK_STATE_DIR ?? "/state",
@@ -567,6 +579,18 @@ route("GET", /^\/clank\/api\/mcp$/, () => mcp.list())
 route("POST", /^\/clank\/api\/mcp$/, async (req) => mcp.save(await readJson(req)))
 route("PUT", /^\/clank\/api\/mcp\/([a-z][a-z0-9_]*)$/, async (req, m) => mcp.save({ ...(await readJson(req)), id: m[1], update: true }))
 route("DELETE", /^\/clank\/api\/mcp\/([a-z][a-z0-9_]*)$/, (req, m) => mcp.remove(m[1]))
+// Sign in to a remote MCP server (mcpoauth.mjs). The redirect URI is the address this window opened
+// clank by, so the provider sends the popup back here.
+route("POST", /^\/clank\/api\/mcp\/([a-z][a-z0-9_]*)\/oauth$/, async (req, m) => {
+  const body = await readJson(req)
+  const origin = req.headers.origin && req.headers.origin !== "null" ? req.headers.origin : `${req.headers["x-forwarded-proto"] === "https" ? "https" : "http"}://${req.headers.host}`
+  return mcpOAuth.start(m[1], { redirectUri: `${origin}/clank/oauth/callback`, clientId: body.clientId, clientSecret: body.clientSecret })
+})
+route("POST", /^\/clank\/api\/mcp\/oauth\/complete$/, async (req) => mcpOAuth.complete(await readJson(req)))
+route("DELETE", /^\/clank\/api\/mcp\/([a-z][a-z0-9_]*)\/oauth$/, async (req, m) => {
+  mcpOAuth.forget(m[1])
+  return mcp.list()
+})
 
 // A repo's own opencode config runs only once trusted (patches/0002).
 route("GET", /^\/clank\/api\/trust$/, (req, m, url) => (url.searchParams.get("dir") ? trust.check(url.searchParams.get("dir")) : { trusted: trust.list() }))
@@ -1316,6 +1340,11 @@ const server = http.createServer(async (req, res) => {
   const refused = await refusal(req)
   if (refused) return send(res, ...refused)
   const url = new URL(req.url ?? "/", "http://gateway")
+  // The page an MCP server's sign-in sends the popup back to: it holds nothing, and completes only
+  // a sign-in this window's session started (mcpoauth.mjs).
+  if (url.pathname === "/clank/oauth/callback" && req.method === "GET")
+    return send(res, 200, CALLBACK_HTML, { "content-security-policy": CSP, "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "x-frame-options": "DENY", "cache-control": "no-store", "content-type": "text/html; charset=utf-8" })
+  if (url.pathname === "/clank/oauth/callback.js" && req.method === "GET") return send(res, 200, CALLBACK_JS, { "content-type": "text/javascript; charset=utf-8", "x-content-type-options": "nosniff" })
   if (LOCAL && (await localGate(req, res, url))) return
   // The sandboxed display page loads its own scripts with Origin "null"; they reach only noVNC.
   if ((url.pathname === "/display" || url.pathname.startsWith("/display/")) && req.headers.origin === "null" && (req.method === "GET" || req.method === "HEAD"))
@@ -1352,7 +1381,7 @@ server.keepAliveTimeout = 65_000
 
 await guard.start()
 if (env.CLANK_SANDBOX_URL !== "")
-  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, mcp, sandboxCidrs: () => guard.cidrs(), log }).start()
+  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, mcp, oauth: mcpOAuth, sandboxCidrs: () => guard.cidrs(), log }).start()
 // Installed packs decide which extra registries "Registries only" opens; the server may still be starting.
 ;(async () => {
   for (let i = 0; i < 30; i++) {

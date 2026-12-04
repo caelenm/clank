@@ -117,8 +117,8 @@ services:
       HTTPS_PROXY: http://clank-egress:3128
       http_proxy: http://clank-egress:3128
       https_proxy: http://clank-egress:3128
-      NO_PROXY: localhost,127.0.0.1,clank-gateway
-      no_proxy: localhost,127.0.0.1,clank-gateway
+      NO_PROXY: localhost,127.0.0.1,clank-gateway,clank-mcp
+      no_proxy: localhost,127.0.0.1,clank-gateway,clank-mcp
       TZ: ${TZ:-UTC}
       OPENCODE_TRUSTED_PROJECTS: /etc/clank-policy/trusted-projects.json
       OPENCODE_FLAGS: todo

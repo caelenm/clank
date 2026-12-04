@@ -113,8 +113,8 @@ services:
       HTTPS_PROXY: http://clank-egress:3128
       http_proxy: http://clank-egress:3128
       https_proxy: http://clank-egress:3128
-      NO_PROXY: localhost,127.0.0.1,clank-gateway
-      no_proxy: localhost,127.0.0.1,clank-gateway
+      NO_PROXY: localhost,127.0.0.1,clank-gateway,clank-mcp
+      no_proxy: localhost,127.0.0.1,clank-gateway,clank-mcp
       TZ: ${TZ:-UTC}
       # A repo's own opencode.json / .opencode/ is read only from folders you trusted (the gateway
       # writes this file when you do, in a folder the agent can only read; see gateway/trust.mjs).

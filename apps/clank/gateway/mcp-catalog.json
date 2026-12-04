@@ -65,5 +65,106 @@
     "agents": [
       "build"
     ]
+  },
+  {
+    "id": "github",
+    "title": "GitHub",
+    "description": "Issues, pull requests, code search and Actions on github.com, as you. GitHub doesn't let apps register themselves: create an OAuth app in GitHub → Settings → Developer settings with the redirect URI clank shows, then paste its client ID and secret.",
+    "type": "remote",
+    "url": "https://api.githubcopilot.com/mcp/",
+    "auth": "oauth",
+    "environment": {},
+    "secrets": [],
+    "packs": [],
+    "egress": [],
+    "agents": [
+      "build",
+      "plan",
+      "chat"
+    ]
+  },
+  {
+    "id": "linear",
+    "title": "Linear",
+    "description": "Find, create and update Linear issues, projects and comments, as you.",
+    "type": "remote",
+    "url": "https://mcp.linear.app/mcp",
+    "auth": "oauth",
+    "environment": {},
+    "secrets": [],
+    "packs": [],
+    "egress": [],
+    "agents": [
+      "build",
+      "plan",
+      "chat"
+    ]
+  },
+  {
+    "id": "notion",
+    "title": "Notion",
+    "description": "Search, read and edit the Notion pages and databases you share with it.",
+    "type": "remote",
+    "url": "https://mcp.notion.com/mcp",
+    "auth": "oauth",
+    "environment": {},
+    "secrets": [],
+    "packs": [],
+    "egress": [],
+    "agents": [
+      "build",
+      "plan",
+      "chat"
+    ]
+  },
+  {
+    "id": "atlassian",
+    "title": "Atlassian (Jira, Confluence)",
+    "description": "Jira issues and Confluence pages, as you.",
+    "type": "remote",
+    "url": "https://mcp.atlassian.com/v1/mcp",
+    "auth": "oauth",
+    "environment": {},
+    "secrets": [],
+    "packs": [],
+    "egress": [],
+    "agents": [
+      "build",
+      "plan",
+      "chat"
+    ]
+  },
+  {
+    "id": "sentry",
+    "title": "Sentry",
+    "description": "Sentry issues, events and releases: the stack trace behind a bug report.",
+    "type": "remote",
+    "url": "https://mcp.sentry.dev/mcp",
+    "auth": "oauth",
+    "environment": {},
+    "secrets": [],
+    "packs": [],
+    "egress": [],
+    "agents": [
+      "build",
+      "plan",
+      "chat"
+    ]
+  },
+  {
+    "id": "cloudflare",
+    "title": "Cloudflare (Workers bindings)",
+    "description": "Your Cloudflare account's Workers, KV, R2 and D1, as you.",
+    "type": "remote",
+    "url": "https://bindings.mcp.cloudflare.com/mcp",
+    "auth": "oauth",
+    "environment": {},
+    "secrets": [],
+    "packs": [],
+    "egress": [],
+    "agents": [
+      "build",
+      "plan"
+    ]
   }
 ]

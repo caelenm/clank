@@ -27,7 +27,7 @@ export function PluginsPage() {
     <>
       <h3>Plugins</h3>
       <p class="lede">
-        Plugins are sets of skills: written instructions (and their files) the agent loads when a task calls for them. Use one by typing <span class="mono">/name</span> in the message box, or from Plugins in the sidebar. The built-in ones ship with clank and are always on; each other is downloaded from its GitHub repository at a pinned commit and checked file by file, and skills that need a connector or an API key aren't included.
+        Plugins are sets of skills: written instructions (and their files) the agent loads when a task calls for them. Use one by typing <span class="mono">/name</span> in the message box, or from Plugins in the sidebar. The built-in ones ship with clank and are always on; each other is downloaded from its GitHub repository at a pinned commit and checked file by file, and skills that need a connector clank doesn't offer, or an API key, aren't included. A skill that uses a connector from Settings → Tools (GitHub, Linear…) says so until you connect it.
       </p>
       <For each={data()?.plugins}>
         {(p) => (
@@ -82,7 +82,17 @@ export function PluginsPage() {
             </div>
             <details style={{ "margin-top": "6px", "font-size": "13px" }}>
               <summary class="muted">What it adds</summary>
-              <For each={p.skills}>{(s) => <div style={{ margin: "4px 0" }}><span class="mono">/{s.name}</span> <span class="muted">{s.description}</span></div>}</For>
+              <For each={p.skills}>
+                {(s) => (
+                  <div style={{ margin: "4px 0" }}>
+                    <span class="mono">/{s.name}</span> <span class="muted">{s.description}</span>
+                    <Show when={s.needs?.length}>
+                      {" "}
+                      <button class="linkish" onClick={() => openSettings("tools")}>Needs: Connect {s.needs!.map((n) => n.title).join(", ")}</button>
+                    </Show>
+                  </div>
+                )}
+              </For>
               <For each={p.agents}>{(a) => <div style={{ margin: "4px 0" }}><span class="badge">agent</span> <span class="mono">{p.pluginName}:{a.name}</span> <span class="muted">{a.description}</span></div>}</For>
               <For each={p.commands}>{(c) => <div style={{ margin: "4px 0" }}><span class="badge">command</span> <span class="mono">/{p.pluginName}:{c.name}</span> <span class="muted">{c.description}</span></div>}</For>
               <Show when={p.readOnly}>

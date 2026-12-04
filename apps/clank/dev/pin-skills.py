@@ -8,8 +8,11 @@ indexed; the files are then fetched from raw.githubusercontent.com at that commi
 
   python3 dev/pin-skills.py [--report] [--only ID]   (run from apps/clank; needs `gh` signed in)
 
-A skill is left out when it needs a connector (an MCP server, an API key, OAuth): clank only
-ships skills that are instructions plus their files. `--report` prints why each was left out.
+A skill is left out when it needs a connector (an MCP server, an API key, OAuth) clank doesn't
+offer: clank ships skills that are instructions plus their files. One whose only need is the MCP
+tools of servers in gateway/mcp-catalog.json (mcp__linear__…, mcp__github__…) is kept, with
+`requires: [<catalog id>]`, and Settings → Plugins says "Needs: Connect Linear" until that's set up.
+`--report` prints why each was left out.
 `--only ID` pins that plugin again and keeps every other entry as it is.
 
 MULTI entries combine several plugins of one repo into one catalog plugin (Trail of Bits' audit
@@ -110,6 +113,29 @@ EXTRA = (".claude-plugin/plugin.json", "CONNECTORS.md")
 def flags(text):
     text = "\n".join(l for l in text.splitlines() if "CONNECTORS.md" not in l)
     return {why for rx, why in CONNECTOR if rx.search(text)}
+
+
+# The connectors clank offers (Settings → Tools), by the server name in their tools (mcp__<name>__x).
+MCP_IDS = {e["id"] for e in json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gateway", "mcp-catalog.json"), encoding="utf-8"))}
+MCP_ALIASES = {"jira": "atlassian", "confluence": "atlassian", "atlassian-remote": "atlassian", "github-remote": "github"}
+
+
+def connectors(text):
+    """The catalog connectors a text's MCP tool calls name, and whether it names any other server."""
+    names = {MCP_ALIASES.get(n.lower(), n.lower()) for n in re.findall(r"\bmcp__([A-Za-z0-9-]+?)__", text)}
+    return names & MCP_IDS, bool(names - MCP_IDS)
+
+
+def requires_only(why, texts):
+    """The catalog ids a piece needs, when calling their MCP tools is its only need; else None."""
+    if why != {"calls MCP tools"}:
+        return None
+    found, other = set(), False
+    for t in texts:
+        f, o = connectors(t)
+        found |= f
+        other = other or o
+    return sorted(found) if found and not other else None
 
 
 def frontmatter(text, key):
@@ -235,7 +261,7 @@ def main():
                 pieces.setdefault(("skill", parts[1]), []).append(rel)
             elif parts[0] in ("agents", "commands") and len(parts) == 2 and rel.endswith(".md"):
                 pieces.setdefault((parts[0][:-1], parts[1][:-3]), []).append(rel)
-        reasons = {}
+        reasons, requires = {}, {}
         for key, rs in pieces.items():
             if key[0] == "skill" and f"skills/{key[1]}/SKILL.md" not in rs:
                 reasons[key] = {"no SKILL.md"}
@@ -246,7 +272,10 @@ def main():
                     why |= flags(texts[r])
             if key[1] in skip:
                 why.add("left out by hand")
-            if why:
+            need = requires_only(why, [texts[r] for r in rs if r in texts]) if key[0] == "skill" else None
+            if need:
+                requires[key] = need
+            elif why:
                 reasons[key] = why
         # A piece that calls a left-out agent goes too.
         for _ in range(3):
@@ -264,7 +293,7 @@ def main():
         for l in left:
             if report:
                 print(f"LEFT OUT {pid}/{l['name']}: {l['why']}", file=sys.stderr)
-        skills = [{"name": k[1], "description": d} for k, d in sorted(kept.items()) if k[0] == "skill"]
+        skills = [{"name": k[1], "description": d, **({"requires": requires[k]} if k in requires else {})} for k, d in sorted(kept.items()) if k[0] == "skill"]
         if not skills:
             print(f"plugin {pid}: no usable skills; left out", file=sys.stderr)
             continue

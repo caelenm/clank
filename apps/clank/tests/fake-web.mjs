@@ -5,6 +5,7 @@ import http from "node:http"
 import net from "node:net"
 import fs from "node:fs"
 import path from "node:path"
+import { startOAuthMcp } from "./fixtures/mcp/oauth-mcp.mjs"
 const ROOT = new URL("./fixtures/web/", import.meta.url).pathname
 http
   .createServer((req, res) => {
@@ -19,4 +20,6 @@ http
   })
   .listen(80)
 for (const port of [443, 22]) net.createServer((s) => s.end(`fake ${port}\n`)).listen(port)
-console.log("fake web on :80, :443, :22")
+// A remote MCP server that needs OAuth sign-in (test-mcp.sh).
+startOAuthMcp(8700)
+console.log("fake web on :80, :443, :22; OAuth MCP on :8700")

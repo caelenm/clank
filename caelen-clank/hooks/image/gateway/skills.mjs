@@ -146,7 +146,11 @@ export function fillPaths(text, rel, root) {
   return text.replace(/\$\{CLAUDE_PLUGIN_ROOT\}|\$CLAUDE_PLUGIN_ROOT\b/g, root).replace(/\$\{CLAUDE_SKILL_DIR\}|\$CLAUDE_SKILL_DIR\b/g, skillDir)
 }
 
-export function createSkills({ dir, opencodeDir, legacyDir, catalog = SKILLS_CATALOG, baseUrl = "https://raw.githubusercontent.com", fetchImpl = fetch, reload = async () => {}, log = console }) {
+/**
+ * `connector(id)`: a Tools (MCP) entry a skill requires (its `requires`, from dev/pin-skills.py): its
+ * title and whether it's set up (added, on, and signed in if it signs in). Skills list what's missing.
+ */
+export function createSkills({ dir, opencodeDir, legacyDir, catalog = SKILLS_CATALOG, baseUrl = "https://raw.githubusercontent.com", fetchImpl = fetch, reload = async () => {}, connector = () => undefined, log = console }) {
   const jobs = new Map()
   const final = (id) => path.join(dir, id)
   const partial = (id) => path.join(dir, `.${id}.partial`)
@@ -185,7 +189,7 @@ export function createSkills({ dir, opencodeDir, legacyDir, catalog = SKILLS_CAT
         size: p.size,
         pluginName: p.pluginName,
         readOnly: p.readOnly === true,
-        skills: p.skills,
+        skills: p.skills.map((s) => (s.requires?.length ? { ...s, needs: s.requires.map((id) => connector(id) ?? { id, title: id, ready: false }).filter((c) => !c.ready).map((c) => ({ id: c.id ?? "", title: c.title })) } : s)),
         agents: p.agents ?? [],
         commands: p.commands ?? [],
         leftOut: p.leftOut ?? [],

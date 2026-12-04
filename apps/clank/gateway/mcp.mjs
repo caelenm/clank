@@ -2,10 +2,13 @@
 // the user's opencode.json as plain `mcp` entries. clank remembers which entries it manages (in
 // its own settings, not as a marker in opencode.json), so it updates and removes only those.
 //
-//   secrets   /config/secrets/mcp-<id>-<NAME> (0600), referenced as {file:…}: readable by the
-//             agent's shell (local MCP servers run in its container), so use scoped tokens. Model
-//             keys and git tokens aren't: the gateway holds them (sandboxproxy.mjs)
-//   remote    a remote server's host joins the egress allowlist while the entry exists
+//   secrets   never where the agent can read them. A remote server's are kept by the gateway
+//             (/state/secrets/mcp-<id>-<NAME>) and added by the sandbox port (sandboxproxy.mjs),
+//             with its OAuth token if you signed in (mcpoauth.mjs). A local server that has
+//             secrets runs in the mcp container (server/clank-mcp-host.mjs), the only one that
+//             mounts them (/mcp-secrets/<id>/<NAME>). One without secrets runs in the agent's.
+//   remote    reached through the gateway's sandbox port, so its host needn't be on the egress
+//             allowlist (without that port, in tests, it joins the allowlist instead)
 //   agents    which agents get its tools: a deny rule for the others (build and plan allow by
 //             default; chat denies by default, so it gets an allow rule)
 import fs from "node:fs"
@@ -39,6 +42,7 @@ export function normalizeEntry(input, catalog = MCP_CATALOG) {
     agents: (Array.isArray(input.agents) ? input.agents : (base?.agents ?? ["build", "plan"])).filter((a) => AGENTS.includes(a)),
     environment: {},
     secrets: [],
+    ...(base?.auth === "oauth" || input.auth === "oauth" ? { auth: "oauth" } : {}),
   }
   // The form sends "auto" when nothing was picked; for a catalog server that pins a protocol, that
   // must not undo the pin (auto falls back to initialize when a slow first start misses the probe).
@@ -280,6 +284,10 @@ export function createMcp({ settings, configDir, stateDir = "", sandboxUrl = "",
       writeHosted(entries())
       if (isolated) settings.setMcpHosts([])
       return write(entries(), Object.keys(settings.get().mcp ?? {}))
+    },
+    /** One entry as saved (mcpoauth.mjs signs in to its URL). */
+    server(id) {
+      return entries().find((x) => x.id === id)
     },
     /** For sandboxproxy.mjs: where /mcp/<id>/ goes and the headers it adds there. */
     remote(id) {

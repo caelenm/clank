@@ -61,14 +61,17 @@ browser ─▶ Umbrel app proxy (login) ─▶ gateway:8080 ─▶ server:4096 (
 | `egress` | `egress` | `sandbox` + Umbrel's | Squid, the server's only way out |
 | `gateway` | `gateway` | `sandbox` + `voice` + Umbrel's | serves the UI, adds the server password to `/api`, runs Settings and Auto mode, downloads speech models |
 | `speech` | `speech` | `voice` only | local speech-to-text and text-to-speech (sherpa-onnx, CPU); only the gateway can reach it, and it can reach nothing |
+| `mcp` | `server` | `sandbox` only | local MCP servers that need secrets (`server/clank-mcp-host.mjs`, stdio to HTTP); the only container that mounts their secrets, and it mounts nothing the agent can write |
 
 | Folder (`${APP_DATA_DIR}/data/…`) | Mounted in | Holds |
 |---|---|---|
 | `workspace` | server (rw), gateway (ro) | repos, at `/workspace/<owner>/<repo>` |
-| `config` | server, gateway | `opencode/opencode.json`, sessions (`data/`), `gitconfig`, `secrets/` (MCP servers' secrets only) |
+| `config` | server, gateway | `opencode/opencode.json`, sessions (`data/`), `gitconfig`. No secrets: `secrets/` is emptied at start (0.4.27 moved MCP secrets out) |
 | `home` | server | `/home/oc`: shell history, caches |
 | `packages` | server | `/opt/packages`: `pip install`, `uv tool install`, `npm i -g`, `cargo install`, `go install`, `micromamba install -c conda-forge …` survive updates |
-| `gateway` | gateway | clank's own settings, memories, trusted repos, and the secrets the agent must not read: model endpoint keys, git tokens, speech keys |
+| `gateway` | gateway | clank's own settings, memories, trusted repos, and the secrets the agent must not read: model endpoint keys, git tokens, speech keys, remote MCP servers' headers and sign-in tokens (`oauth/`) |
+| `mcp-secrets` | gateway (rw), mcp (ro) | local MCP servers' secrets and the list of servers the mcp container runs |
+| `mcp-home` | mcp | `/home/oc` of the mcp container: its npm and uv caches |
 | `egress` | gateway (rw), egress (ro) | Squid's rules. The server never sees this folder |
 | `speech` | gateway (rw), speech (ro) | downloaded speech models (not backed up) |
 | `memory` | gateway (rw), server (ro, `/etc/clank-memory`) | memories as the model sees them |
@@ -80,7 +83,7 @@ browser ─▶ Umbrel app proxy (login) ─▶ gateway:8080 ─▶ server:4096 (
 | Path | What |
 |---|---|
 | `Dockerfile` | One file, four targets. Clones `UPSTREAM`, checks the commit, applies `patches/`, adds `web/` as `packages/clank-web`, installs only the CLI and web workspaces with Bun |
-| `patches/` | The changes to opencode: `0001` cost source (see Cost), `0002` repo config only when trusted (see Tools) |
+| `patches/` | The changes to opencode: `0001` cost source (see Cost), `0002` repo config only when trusted (see Tools), `0003` subagent limit, `0004` compaction target, `0005` image count (see Cowork), `0006` only the gateway may use the API (see The sandbox) |
 | `web/` | The UI: Solid + Vite on upstream's generated client and Solid data layer (`@opencode/client`, `@opencode/client/solid`) |
 | `gateway/` | Node, no dependencies: proxy, static files, Settings routes, git through the server's shell API, Auto mode, sandbox detection |
 | `egress/` | Squid config and the entrypoint that reloads it when the rules change |
@@ -97,7 +100,14 @@ browser ─▶ Umbrel app proxy (login) ─▶ gateway:8080 ─▶ server:4096 (
   `cap_drop: [ALL]`, `no-new-privileges`, a read-only root, and nothing added back. No `su`,
   `sudo` or `gosu`; the server image has no setuid or setgid file (the build fails if one is
   left). No Docker socket, no host folder outside the app's data.
-- `server`: `pids_limit: 512`, `mem_limit: 4g`, `cpus: 2`, `/tmp` on tmpfs.
+- `server`: `pids_limit: 512`, `mem_limit: 4g`, `cpus: 2`, `/tmp` on tmpfs. On Windows, Mac and
+  Linux you change them in Settings → Internet & sandbox → Container (the app's helper checks them
+  against the computer, writes `CLANK_MEM_LIMIT`, `CLANK_CPUS` and `CLANK_PIDS_LIMIT` to its `.env`
+  and recreates the container). On Umbrel they're fixed by the app's `docker-compose.yml`; Settings
+  shows them and a snippet for changing them by hand.
+- Only the gateway may use opencode's API: the server answers 403 to every other address, its own
+  and loopback included (`patches/0006`, `OPENCODE_API_ALLOWED_PEERS`). So a command the agent
+  runs can't answer its own permission prompts, even though it can read the server password.
 - `sandbox` is `internal: true` with an isolated bridge, so the server has no route anywhere. A
   command that ignores `HTTP(S)_PROXY` gets nowhere.
 - **Internet off** (default): no public web. The proxy allows the model endpoints, each git
@@ -135,11 +145,13 @@ browser ─▶ Umbrel app proxy (login) ─▶ gateway:8080 ─▶ server:4096 (
   capabilities, route, direct internet). Umbrel shows them under Settings → Troubleshoot → clank.
 
 **Known limits.** opencode runs tools inside its own server process, so a command the agent runs
-could read what that process can: the git token (as the spec expects; use fine-grained tokens)
-and the server password in its environment, with which it could call opencode's API on
-localhost, for example to answer its own permission prompts. The sandbox still holds: it can't
-change the egress rules, reach the gateway, the host, the LAN or the internet beyond what the
-proxy allows. Anything that doesn't speak HTTP(S) through a proxy can't use the network at all.
+can read what that process can, including the server password; that password opens nothing,
+since the API answers only the gateway. Keys and tokens are elsewhere: model keys, git tokens and
+remote MCP servers' secrets and sign-ins in the gateway, local MCP servers' secrets in the `mcp`
+container. A tool the agent may use, it may use for anything the tool allows: a token with fewer
+rights is still the best guard. The sandbox holds: the agent can't change the egress rules, reach
+the gateway's own port, the host, the LAN or the internet beyond what the proxy allows. Anything
+that doesn't speak HTTP(S) through a proxy can't use the network at all.
 
 ## What's installed
 
@@ -197,6 +209,13 @@ at run time, no `apt` at run time.
   diff. opencode V2 runs most tools from its Code Mode `execute` tool; each call the script made
   becomes its own row. Subagents nest, reasoning folds into "Thinking", errors get a Retry.
   **View diff** shows the session's cumulative diff; **Push** runs `git push -u origin <branch>`.
+- **A worktree per session** (Settings → Git, on by default): a Code session in a repo
+  gets its own `git worktree` at `/workspace/.worktrees/<owner>/<repo>/<name>` on a new branch
+  `oc/<name>`, so two sessions in one repo never edit the same files. It starts from the repo's
+  current commit, is trusted while its config matches the repo's, and shows as "worktree <name>"
+  in the session's header. Deleting the session removes the worktree and its branch only when
+  nothing would be lost (no uncommitted changes, nothing unpushed); otherwise it stays and clank
+  says why. Settings → Storage lists worktrees, and start-up prunes ones whose folders are gone.
 - **Files the agent makes.** The agent has a `share_file` tool (and is told to use it): it copies
   the file to `/workspace/shared` and the chat shows a card with Preview, Open and Download. The
   **Files** page in the sidebar lists everything shared, newest first, and, on its second tab,
@@ -269,7 +288,7 @@ at run time, no `apt` at run time.
   forwards only git's smart HTTP and LFS requests for remotes, not the host's web pages or API. So
   the agent can use them for what they're for (a model call, a push) but can't read them or take
   them anywhere else. Keys from before 0.4.25 are moved out of `/config` on the first start.
-  Secrets for MCP servers stay in `/config/secrets`: local MCP servers run in the server and need them.
+  MCP servers' secrets are kept apart too (see Tools (MCP)).
 - **Secrets stay out of what you read.** The agent works with whatever credential it was given, so
   the model's context keeps it, but every copy a person can see is scrubbed as it is rendered: the
   transcript (your prompts, replies, tool rows and their output), the Terminal panel, the side
@@ -476,11 +495,27 @@ with internet off.
 version) or by hand (a local command, or a remote URL). clank writes them into
 `opencode.json` as ordinary `mcp` entries and remembers which ones it manages, so your own
 entries are never touched. For each entry you pick which agents get its tools (Build, Plan,
-Chat); clank turns that into permission rules. Secrets go to `/config/secrets/mcp-<id>-<NAME>`
-(0600) and the entry refers to them as `{file:…}`, so they're not in `opencode.json`, but the
-agent's shell can read them, like the git token: use scoped tokens. A remote server's host is
-reachable from the sandbox while its entry exists. The page shows each server's status from
-opencode; so does Doctor.
+Chat); clank turns that into permission rules. Secrets never go where the agent can read them:
+
+- a **remote** server is reached through the gateway's sandbox port (`/mcp/<id>/` on
+  `clank-gateway:8090`), which adds its headers from `/state/secrets` and its sign-in token, and
+  only towards that server's own host;
+- a **local** server that has secrets runs in the `mcp` container (`server/clank-mcp-host.mjs`
+  starts it on the first request and serves it over HTTP), which alone mounts them, and which
+  mounts nothing the agent can write (no workspace, packages or config), so the agent can't plant
+  code there to run with them;
+- a local server without secrets runs in the agent's container, as before.
+
+**Sign in (OAuth).** A remote server that asks for an account shows **Sign in**: the gateway
+finds its authorization server (the MCP authorization spec: protected-resource metadata, then
+the server's metadata), registers clank with it (or takes a client ID you paste, for GitHub),
+and opens the provider's page in a popup with PKCE. The provider sends it back to
+`/clank/oauth/callback` on the address you opened clank by; the gateway keeps the tokens in
+`/state/oauth/<id>.json` (0600), refreshes them before they expire, and adds them on the way out
+(`gateway/mcpoauth.mjs`). The kill switch stops sign-ins and refreshes. The catalog has GitHub,
+Linear, Notion, Atlassian, Sentry and Cloudflare, each checked for working OAuth discovery. The
+page shows each server's status from opencode, and whether you're signed in; so does Doctor. A
+plugin skill that uses one of them says **Needs: Connect …** in Settings → Plugins until it's set up.
 
 **A repo's own config needs your trust.** A cloned repo's `opencode.json` or `.opencode/` can
 start MCP servers and plugins (its code, with the agent's access) as soon as a session opens,
@@ -555,7 +590,7 @@ upstream.
 | Gateway: nginx-unprivileged, uid 101 | Node, uid 1000, no dependencies | It needs logic (Settings, git, Auto mode, sandbox checks) and writes files the server reads as uid 1000 |
 | Debian slim | Ubuntu 24.04 LTS for server and egress (Node, Bun, micromamba from their own pinned images) | Equivalent userland; it is what the build could be tested with here |
 | Compose references `clank:local` tags | `build:` with `target:`, like the store's other apps; `dev/build-local.sh` makes the `:local` tags | Umbrel builds on install and on update |
-| Memory and CPUs set from Settings | Shown in Settings, set in `docker-compose.yml` (4g, 2 CPUs) | Changing them needs the Docker socket, which clank never gets |
+| Memory and CPUs set from Settings | Set from Settings on Windows, Mac and Linux (through the app's host helper); shown read-only on Umbrel, set in `docker-compose.yml` (4g, 2 CPUs, 512 processes) | Changing them needs the Docker socket, which clank never gets; the desktop apps' helper runs on the host and does it |
 | `$0.0142 · last response` (example) | `$0.01 · last response` | The display-rules table says two decimals from a cent up |
 | Development under `clank/` | `apps/clank/` and `caelen-clank/` | This repo's layout |
 | Light theme | Not built | The spec has no sampled light palette yet |

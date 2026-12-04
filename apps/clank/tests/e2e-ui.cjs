@@ -36,7 +36,7 @@ const shell = (command) => tool(`return await tools.shell({command: ${JSON.strin
     defaultModel: "mock-priced",
     smallModel: "mock-free",
   })
-  sh("rm -rf /workspace/local/fixme")
+  sh("rm -rf /workspace/local/fixme /workspace/.worktrees/local/fixme")
   // Forget rules an earlier run saved with "Always allow" for this folder.
   for (const project of await api("GET", "/api/project")) {
     if (project.canonical !== "/workspace/local/fixme") continue
@@ -71,7 +71,13 @@ const shell = (command) => tool(`return await tools.shell({command: ${JSON.strin
   await page.waitForSelector(".cost-line", { timeout: 30000 })
   const rows = await page.locator(".tool-row").allTextContents()
   check(rows.length === 3 && /Bash.*node test\.js/.test(rows[0]) && /Edit.*add\.js.*\+1.*−1/.test(rows[1]), `tool rows: ${rows.join(" | ")}`)
-  check(sh("cd /workspace/local/fixme && node test.js").includes("tests pass"), "the fix is on disk and the tests pass")
+  // A Code session in a repo works in its own git worktree (Settings → Git, on by default).
+  const info = await api("GET", `/api/session/${sid}`)
+  const DIR = (info.data ?? info).location?.directory ?? ""
+  check(DIR.startsWith("/workspace/.worktrees/local/fixme/") && (info.data ?? info).metadata?.clankRepo === "/workspace/local/fixme", `the session has its own worktree (${DIR})`)
+  check(await page.locator(".topbar .where", { hasText: "· worktree " }).waitFor({ timeout: 5000 }).then(() => true, () => false), "the header says so")
+  check(sh(`cd ${DIR} && node test.js`).includes("tests pass"), "the fix is on disk in the worktree and the tests pass")
+  check(sh("cd /workspace/local/fixme && grep -c 'a - b' add.js").trim() === "1", "the repo itself is untouched")
   check((await page.locator(".md").last().textContent()).includes("tests pass"), "final answer reports the passing run")
   await page.locator(".tool-row").nth(1).click()
   check(await page.locator(".diff .dl.add").count() > 0, "inline diff with added lines")
@@ -123,7 +129,7 @@ const shell = (command) => tool(`return await tools.shell({command: ${JSON.strin
   const savedRules = async () => {
     const all = []
     for (const p of await api("GET", "/api/project"))
-      if (p.canonical === "/workspace/local/fixme") all.push(...(await api("GET", `/api/permission/saved?projectID=${p.id}`)).data)
+      if (p.canonical === "/workspace/local/fixme" || p.canonical === DIR) all.push(...(await api("GET", `/api/permission/saved?projectID=${p.id}`)).data)
     return JSON.stringify(all.map((r) => `${r.action} ${r.resource}`).sort())
   }
   const saved0 = await savedRules()
@@ -153,9 +159,9 @@ const shell = (command) => tool(`return await tools.shell({command: ${JSON.strin
   check(/^[\d.]+k? in · [\d.]+k? out · last response$/.test(tokensLine), `line reads "${tokensLine}"`)
 
   console.log("5. Sharing a file")
-  sh(`cd /workspace/local/fixme && printf '%s\\n' '\\documentclass{article}' '\\begin{document}' 'Report.' '\\end{document}' > report.tex`)
+  sh(`cd ${DIR} && printf '%s\\n' '\\documentclass{article}' '\\begin{document}' 'Report.' '\\end{document}' > report.tex`)
   await page.locator("textarea").fill(
-    `make a report and give it to me\n${shell("latexmk -pdf -quiet report.tex >/dev/null 2>&1; ls report.pdf")}\n#tool clank_share_file ${JSON.stringify({ path: "/workspace/local/fixme/report.pdf", title: "Weekly report" })}`,
+    `make a report and give it to me\n${shell("latexmk -pdf -quiet report.tex >/dev/null 2>&1; ls report.pdf")}\n#tool clank_share_file ${JSON.stringify({ path: `${DIR}/report.pdf`, title: "Weekly report" })}`,
   )
   await page.keyboard.press("Enter")
   const card = page.locator(".file-card", { hasText: "Weekly report" }).last()

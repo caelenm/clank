@@ -6,6 +6,8 @@
 #   - per-agent scoping: an entry not enabled for Plan is denied to Plan
 #   - a repo's own opencode.json MCP server doesn't start until the repo is trusted, and stops
 #     being trusted when that config changes
+#   - a remote server that needs OAuth: sign in through the gateway, which keeps the token and adds
+#     it; the agent's container never sees it
 set -u
 P=caelen-clank
 SERVER=${P}_server_1
@@ -26,7 +28,7 @@ ask() {
   api POST "/api/session/$sid/prompt" "$(node -e 'console.log(JSON.stringify({text: process.argv[1]}))' "$3")" >/dev/null
   for _ in $(seq 1 40); do
     out=$(api GET "/api/session/$sid/message?type=assistant&limit=20&order=asc")
-    echo "$out" | grep -q '"done: \|"echo: ' && break
+    echo "$out" | grep -q '"done: \|"echo: \|whoami: ' && break
     sleep 0.5
   done
   echo "$out"
@@ -44,7 +46,7 @@ in_server 'grep -q "clank-mcp:9000/testecho/mcp" /config/opencode/opencode.json 
 # The agent's container: no file, no environment, no process holds it.
 in_server '! grep -rqs s3cret /config /workspace /home/oc /etc/clank-memory /etc/clank-policy /proc/1/environ && ! ls /config/secrets 2>/dev/null | grep -q mcp-' && pass "the agent's container can't read the secret anywhere" || fail "the secret is readable in the server container"
 [ "$(docker exec "$MCPHOST" stat -c %a /mcp-secrets/testecho/ECHO_SECRET)" = 600 ] && pass "the mcp container holds it, 0600, read-only" || fail "secret in the mcp container"
-docker exec "$MCPHOST" sh -c '! test -e /workspace && ! test -e /opt/packages/bin && ! test -e /config' && pass "the mcp container sees nothing the agent can write" || fail "the mcp container mounts agent-writable folders"
+docker exec "$MCPHOST" sh -c '! grep -qE " (/workspace|/opt/packages|/config|/etc/clank-policy)[ /]" /proc/mounts' && pass "the mcp container sees nothing the agent can write" || fail "the mcp container mounts agent-writable folders"
 for _ in $(seq 1 30); do st=$(status_of testecho); [ "$st" = connected ] && break; sleep 1; done
 [ "$st" = connected ] && pass "connected (opencode's MCP status)" || fail "status: $st"
 out=$(ask /workspace/local/plain build '#tool testecho_echo {"text":"hi"}')
@@ -71,6 +73,31 @@ api DELETE "/clank/api/trust?dir=/workspace/local/trusty" >/dev/null
 sleep 2
 [ -z "$(mcp_at /workspace/local/trusty | grep -o 'repo_echo:connected')" ] && pass "revoked: stopped again" || fail "still running after revoke"
 in_server 'rm -rf /workspace/local/trusty'
+
+echo "3. A remote server you sign in to (OAuth; fixtures/mcp/oauth-mcp.mjs on the fake web)"
+GATEWAY=${P}_gateway_1
+WEB=${P}-web-1
+api DELETE /clank/api/mcp/oauthdemo >/dev/null
+r=$(api POST /clank/api/mcp '{"id":"oauthdemo","type":"remote","url":"http://web:8700/mcp","agents":["build"],"auth":"oauth"}')
+echo "$r" | json "j.servers.find(s=>s.id==='oauthdemo')?.oauth?.connected" | grep -qx false && pass "added, not signed in yet" || fail "add: $(echo "$r" | head -c 300)"
+start=$(curl -s -X POST "$URL/clank/api/mcp/oauthdemo/oauth" -H 'x-clank: 1' -H 'content-type: application/json' -H "Origin: $URL" -d '{}')
+auth=$(echo "$start" | json "j.url ?? ''")
+echo "$auth" | grep -q 'code_challenge_method=S256' && echo "$auth" | grep -q "redirect_uri=$(node -e 'console.log(encodeURIComponent(process.argv[1]))' "$URL/clank/oauth/callback")" && pass "sign-in starts: PKCE, back to this address" || fail "start: $start"
+# The provider says yes; the browser would follow its redirect to the callback page.
+back=$(docker exec "$WEB" node -e 'fetch(process.argv[1],{redirect:"manual"}).then(r=>console.log(r.headers.get("location")))' "$auth")
+q=$(node -e 'const u=new URL(process.argv[1]);console.log(JSON.stringify({code:u.searchParams.get("code"),state:u.searchParams.get("state")}))' "$back")
+curl -s "$URL/clank/oauth/callback" | grep -q 'callback.js' && pass "the callback page loads" || fail "callback page"
+done=$(api POST /clank/api/mcp/oauth/complete "$q")
+echo "$done" | grep -q '"connected":true' && pass "signed in" || fail "complete: $done"
+token=$(docker exec "$GATEWAY" node -e 'console.log(JSON.parse(require("fs").readFileSync("/state/oauth/oauthdemo.json","utf8")).tokens.access_token)')
+[ "$(docker exec "$GATEWAY" stat -c %a /state/oauth/oauthdemo.json)" = 600 ] && pass "its token is kept by the gateway, 0600" || fail "token file mode"
+in_server "! grep -rqs '$token' /config /workspace /home/oc /etc /opt/packages /proc/1/environ" && pass "the agent's container can't read the token anywhere" || fail "the token is readable in the server container"
+for _ in $(seq 1 30); do st=$(status_of oauthdemo); [ "$st" = connected ] && break; api POST /api/location/reload >/dev/null; sleep 1; done
+[ "$st" = connected ] && pass "connected through the gateway, which adds the token" || fail "status: $st"
+out=$(ask /workspace/local/plain build '#tool oauthdemo_whoami {}')
+echo "$out" | grep -q 'signed in as demo-user' && pass "Build calls its tool" || fail "oauth tool call: $(echo "$out" | head -c 400)"
+api DELETE /clank/api/mcp/oauthdemo/oauth | json "j.servers.find(s=>s.id==='oauthdemo')?.oauth?.connected" | grep -qx false && docker exec "$GATEWAY" sh -c '! test -e /state/oauth/oauthdemo.json' && pass "signing out forgets the token" || fail "sign out"
+api DELETE /clank/api/mcp/oauthdemo >/dev/null
 
 echo
 [ "$failures" = 0 ] && echo "All tools checks passed." || echo "$failures check(s) failed."

@@ -1758,3 +1758,19 @@ test("vision: a text-only model is declared to opencode, and a refused image tea
   config = JSON.parse(fs.readFileSync(s.files.opencodeFile, "utf8"))
   assert.deepEqual(config.provider.clank.models["llava-ish"].modalities.input, ["text"])
 })
+
+test("a skill that requires a connector says what's missing until it's set up", async () => {
+  const { createSkills } = await import("../gateway/skills.mjs")
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-skills-"))
+  const plugin = { id: "pm", title: "PM", description: "", repo: "a/b", revision: "r", root: "", pluginName: "pm", license: "MIT", size: 0, files: [],
+    skills: [{ name: "triage", description: "Triage issues", requires: ["linear", "github"] }, { name: "write", description: "Write" }] }
+  const ready = new Set()
+  const s = createSkills({ dir, catalog: [plugin], log: {}, connector: (id) => ({ id, title: { linear: "Linear", github: "GitHub" }[id], ready: ready.has(id) }) })
+  const triage = () => s.list().find((p) => p.id === "pm").skills.find((x) => x.name === "triage")
+  assert.deepEqual(triage().needs, [{ id: "linear", title: "Linear" }, { id: "github", title: "GitHub" }])
+  ready.add("linear")
+  assert.deepEqual(triage().needs, [{ id: "github", title: "GitHub" }])
+  ready.add("github")
+  assert.deepEqual(triage().needs, [])
+  assert.equal(s.list().find((p) => p.id === "pm").skills[1].needs, undefined, "a skill without requires is as it was")
+})

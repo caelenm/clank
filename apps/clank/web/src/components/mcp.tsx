@@ -72,7 +72,97 @@ function ProtocolField(props: { value: string; onChange: (v: string) => void }) 
   )
 }
 
-function ServerRow(props: { s: McpEntry; onChange: (m: Mcp) => void }) {
+/**
+ * Sign in to a remote MCP server with OAuth. The gateway does the exchange and keeps the tokens; the
+ * popup opens the provider's page and comes back to /clank/oauth/callback, which tells us here.
+ */
+function SignIn(props: { s: McpEntry; onChange: (m: Mcp) => void; reload: () => Promise<void> }) {
+  const [busy, setBusy] = createSignal(false)
+  const [needsClient, setNeedsClient] = createSignal<string>()
+  const [clientId, setClientId] = createSignal("")
+  const [clientSecret, setClientSecret] = createSignal("")
+  const o = () => props.s.oauth
+  async function signIn() {
+    // Opened at once, on the click, so the browser doesn't block it; pointed at the provider next.
+    const popup = window.open("about:blank", "clank-mcp-oauth", "popup,width=560,height=720")
+    setBusy(true)
+    try {
+      const { url } = await gateway.mcpSignIn(props.s.id, clientId() ? { clientId: clientId(), clientSecret: clientSecret() } : {})
+      setNeedsClient()
+      if (!popup) {
+        window.location.assign(url)
+        return
+      }
+      popup.location.href = url
+      const done = (e: MessageEvent) => {
+        if (e.origin !== window.location.origin || e.data?.type !== "clank-mcp-oauth") return
+        window.removeEventListener("message", done)
+        setBusy(false)
+        if (e.data.ok) app.toast(`Signed in to ${props.s.title}`)
+        else app.toast(e.data.error || "Sign-in failed", true)
+        void props.reload()
+      }
+      window.addEventListener("message", done)
+      // A popup closed without finishing: stop waiting.
+      const timer = setInterval(() => {
+        if (!popup.closed) return
+        clearInterval(timer)
+        setTimeout(() => {
+          window.removeEventListener("message", done)
+          setBusy(false)
+          void props.reload()
+        }, 500)
+      }, 700)
+    } catch (e: any) {
+      popup?.close()
+      setBusy(false)
+      // The provider doesn't let apps register themselves: a client ID is needed.
+      if (e?.status === 409) setNeedsClient(errorText(e))
+      else app.toast(errorText(e), true)
+    }
+  }
+  async function signOut() {
+    if (!(await confirm({ title: `Sign out of ${props.s.title}?`, body: "clank forgets its tokens. To revoke its access completely, also remove clank in the provider's settings.", ok: "Sign out" }))) return
+    try {
+      props.onChange(await gateway.mcpSignOut(props.s.id))
+    } catch (e) {
+      app.toast(errorText(e), true)
+    }
+  }
+  return (
+    <div style={{ "margin-top": "6px", "font-size": "13px" }}>
+      <Show
+        when={o()?.connected}
+        fallback={
+          <div class="row" style={{ gap: "8px" }}>
+            <button class="btn small primary" disabled={busy()} onClick={() => void signIn()}>{busy() ? "Waiting for sign-in…" : "Sign in"}</button>
+            <span class="muted">{o()?.error ?? (props.s.auth === "oauth" ? "Needs you to sign in." : "If the server asks for OAuth sign-in.")}</span>
+          </div>
+        }
+      >
+        <div class="row" style={{ gap: "8px" }}>
+          <span>Signed in{o()!.issuer ? ` with ${new URL(o()!.issuer!).host}` : ""}{o()!.since ? `, ${new Date(o()!.since!).toLocaleDateString()}` : ""}.</span>
+          <Show when={o()!.error}><span style={{ color: "var(--danger)" }}>{o()!.error}</span></Show>
+          <button class="btn small" onClick={() => void signOut()}>Sign out</button>
+        </div>
+      </Show>
+      <Show when={needsClient()}>
+        <div class="card" style={{ "margin-top": "6px" }}>
+          <p style={{ margin: "0 0 6px" }}>{needsClient()}</p>
+          <div class="grid2">
+            <div class="field"><label>Client ID</label><input class="mono" value={clientId()} onInput={(e) => setClientId(e.currentTarget.value)} /></div>
+            <div class="field"><label>Client secret (if it has one)</label><input type="password" autocomplete="off" value={clientSecret()} onInput={(e) => setClientSecret(e.currentTarget.value)} /></div>
+          </div>
+          <div class="row" style={{ "justify-content": "flex-end" }}>
+            <button class="btn small primary" disabled={!clientId() || busy()} onClick={() => void signIn()}>Sign in</button>
+          </div>
+        </div>
+      </Show>
+    </div>
+  )
+}
+
+function ServerRow(props: { s: McpEntry; onChange: (m: Mcp) => void; reload: () => Promise<void> }) {
   const [agents, setAgents] = createSignal(props.s.agents)
   const [secrets, setSecrets] = createSignal<Record<string, string>>({})
   const [open, setOpen] = createSignal(false)
@@ -97,7 +187,11 @@ function ServerRow(props: { s: McpEntry; onChange: (m: Mcp) => void }) {
           <div class="muted" style={{ "font-size": "12.5px" }}>
             {status()}
             {props.s.error ? `: ${props.s.error}` : ""}
+            {props.s.runsIn === "mcp" ? " · runs in its own container, with its secrets" : props.s.runsIn === "gateway" ? " · through clank's gateway, which adds its secrets" : ""}
           </div>
+          <Show when={props.s.type === "remote" && props.s.oauth}>
+            <SignIn s={props.s} onChange={props.onChange} reload={props.reload} />
+          </Show>
         </div>
         <div class="row" style={{ gap: "6px", "flex-wrap": "nowrap" }}>
           <button class="btn small" onClick={() => setOpen(!open())}>{open() ? "Close" : "Edit"}</button>
@@ -144,6 +238,7 @@ function CatalogCard(props: { c: McpCatalogItem; onChange: (m: Mcp) => void }) {
           <div class="muted" style={{ "font-size": "12px", "margin-top": "4px" }}>
             {props.c.packs.length ? `Needs the ${props.c.packs.join(", ")} pack. ` : ""}
             {props.c.needsInternet ? "Needs internet on. " : ""}
+            {props.c.auth === "oauth" ? `Sign in with your ${props.c.title} account after adding it; clank keeps the tokens, the agent never sees them. ` : ""}
             {props.c.egress.length ? `First start downloads it from ${props.c.egress.join(", ")} (Registries only is enough).` : ""}
           </div>
         </div>
@@ -231,18 +326,19 @@ function CustomForm(props: { onChange: (m: Mcp) => void; onDone: () => void }) {
 export function ToolsPage() {
   const [data, setData] = createSignal<Mcp>()
   const [custom, setCustom] = createSignal(false)
-  const load = () => gateway.mcp().then(setData, (e) => app.toast(errorText(e), true))
+  const load = () => gateway.mcp().then(setData, (e) => app.toast(errorText(e), true)) as Promise<void>
   void load()
   return (
     <>
       <h3>Tools</h3>
       <p class="lede">
-        MCP servers give the agent more tools. Local ones run in the agent's container, as the agent does; remote ones are reached through the egress proxy. Secrets you enter are kept in{" "}
-        <span class="mono">/config/secrets</span>, which the agent's shell can read like the git token: use scoped tokens.
+        MCP servers give the agent more tools. Local ones run in the agent's container, as the agent does, except those that need secrets: they run in a
+        container of their own that holds them. Remote ones are reached through clank's gateway, which adds their secrets and sign-in tokens. The agent can use
+        these tools but can't read their secrets.
       </p>
       <Show when={data()?.servers.length}>
         <b style={{ "font-size": "14px" }}>Added</b>
-        <For each={data()!.servers}>{(s) => <ServerRow s={s} onChange={setData} />}</For>
+        <For each={data()!.servers}>{(s) => <ServerRow s={s} onChange={setData} reload={load} />}</For>
         <div class="row" style={{ "justify-content": "flex-end", "margin-bottom": "10px" }}>
           <button class="btn small" onClick={() => void load()}>Refresh status</button>
         </div>

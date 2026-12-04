@@ -101,7 +101,8 @@ export type Plugin = {
   /** Its agents read and search only (gateway/skills.mjs READ_ONLY_PERMISSIONS). */
   readOnly?: boolean
   size: number
-  skills: { name: string; description: string }[]
+  /** `needs`: connectors (Tools entries) it requires that aren't set up yet. */
+  skills: { name: string; description: string; requires?: string[]; needs?: { id: string; title: string }[] }[]
   agents: { name: string; description: string }[]
   commands: { name: string; description: string }[]
   pluginName: string
@@ -229,8 +230,13 @@ export type McpEntry = {
   hasSecret?: Record<string, boolean>
   status?: string
   error?: string
+  /** Where it runs: the agent's container, the mcp container (it has secrets), or reached through the gateway. */
+  runsIn?: "agent" | "mcp" | "gateway"
+  auth?: "oauth"
+  oauth?: McpOAuthStatus
 }
-export type McpCatalogItem = { id: string; title: string; description: string; type: "local" | "remote"; command?: string[]; packs: string[]; egress: string[]; needsInternet?: boolean; agents: string[]; secrets: (string | { name: string })[]; added: boolean }
+export type McpOAuthStatus = { connected: boolean; since?: string; expiresAt?: string; issuer?: string; pastedClient?: boolean; error?: string }
+export type McpCatalogItem = { id: string; title: string; description: string; type: "local" | "remote"; url?: string; auth?: "oauth"; command?: string[]; packs: string[]; egress: string[]; needsInternet?: boolean; agents: string[]; secrets: (string | { name: string })[]; added: boolean }
 export type Mcp = { catalog: McpCatalogItem[]; servers: McpEntry[] }
 export type TrustCheck = {
   dir: string
@@ -275,7 +281,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   } catch {
     json = { error: text }
   }
-  if (!res.ok) throw new Error(json?.error ?? `${res.status} ${res.statusText}`)
+  if (!res.ok) throw Object.assign(new Error(json?.error ?? `${res.status} ${res.statusText}`), { status: res.status })
   return json as T
 }
 
@@ -314,6 +320,9 @@ export const gateway = {
   addMcp: (e: Record<string, unknown>) => call<Mcp>("POST", "/mcp", e),
   updateMcp: (id: string, e: Record<string, unknown>) => call<Mcp>("PUT", `/mcp/${id}`, e),
   removeMcp: (id: string) => call<Mcp>("DELETE", `/mcp/${id}`),
+  /** Starts signing in to a remote MCP server: the provider's page to open in a popup. */
+  mcpSignIn: (id: string, client: { clientId?: string; clientSecret?: string } = {}) => call<{ url: string }>("POST", `/mcp/${id}/oauth`, client),
+  mcpSignOut: (id: string) => call<Mcp>("DELETE", `/mcp/${id}/oauth`),
   trustCheck: (dir: string) => call<TrustCheck>("GET", `/trust?dir=${encodeURIComponent(dir)}`),
   trust: (dir: string, hash: string) => call<TrustCheck>("POST", "/trust", { dir, hash }),
   memories: () => call<Memories>("GET", "/memories"),
