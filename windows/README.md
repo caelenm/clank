@@ -70,6 +70,7 @@ websites and from the agent. It can't protect you from malware that's already on
 
 - Images: `.github/workflows/windows.yml` builds `apps/clank`'s four Dockerfile targets and pushes them
   to `ghcr.io/caelenm/clank-*:<version>` (the packages must be public).
+- Signing: releases are signed with Azure Artifact Signing; see [SIGNING.md](SIGNING.md).
 - Installer: [Inno Setup 6](https://jrsoftware.org/isinfo.php),
   `iscc /DAppVersion=<version> windows\installer\clank.iss`.
 - `windows/VERSION` must match `apps/clank/umbrel/umbrel-app.yml`.

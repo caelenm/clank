@@ -73,8 +73,14 @@ jobs:
     needs: version
     runs-on: windows-2025
     timeout-minutes: 20
+    # The Azure federated credential trusts this environment (repo:<owner>/clank:environment:release).
+    environment: release
     permissions:
       contents: write
+      id-token: write
+    env:
+      # Repository variables (Settings -> Secrets and variables -> Actions -> Variables); see windows/SIGNING.md.
+      SIGN: ${{ vars.AZURE_CLIENT_ID != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Scripts parse
@@ -86,14 +92,66 @@ jobs:
             if ($errors) { $errors | ForEach-Object { Write-Error "$($f.Name):$($_.Extent.StartLineNumber) $($_.Message)" }; exit 1 }
             if ([IO.File]::ReadAllBytes($f.FullName) | Where-Object { $_ -gt 127 }) { Write-Error "$($f.Name) has non-ASCII bytes (Windows PowerShell reads it as ANSI)"; exit 1 }
           }
+      # An unsigned installer is blocked by Smart App Control (on by default on new Windows 11 PCs).
+      - name: Releases must be signed
+        if: github.ref_type == 'tag' && env.SIGN != 'true'
+        run: |
+          echo "::error::Code signing isn't set up (windows/SIGNING.md). A release can't ship an unsigned installer."
+          exit 1
+      - name: Azure login (OIDC, no stored secret)
+        if: env.SIGN == 'true'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Signing tools (SignTool and the Artifact Signing dlib)
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+          if (-not $signtool) { throw "SignTool not found" }
+          $dir = Join-Path $env:RUNNER_TEMP "artifact-signing"
+          nuget install Microsoft.ArtifactSigning.Client -Version 1.0.128 -OutputDirectory $dir -NonInteractive | Out-Null
+          $dll = Get-ChildItem $dir -Recurse -Filter Azure.CodeSigning.Dlib.dll | Where-Object FullName -match '\x64\' | Select-Object -First 1
+          if (-not $dll) { throw "Azure.CodeSigning.Dlib.dll (x64) not found" }
+          $meta = Join-Path $dir "metadata.json"
+          @{ Endpoint = "${{ vars.SIGNING_ENDPOINT }}"; CodeSigningAccountName = "${{ vars.SIGNING_ACCOUNT }}"; CertificateProfileName = "${{ vars.SIGNING_PROFILE }}" } | ConvertTo-Json | Set-Content $meta -Encoding utf8
+          "SIGNTOOL=$($signtool.FullName)" >> $env:GITHUB_ENV
+          "SIGN_DLIB=$($dll.FullName)" >> $env:GITHUB_ENV
+          "SIGN_META=$meta" >> $env:GITHUB_ENV
+          Write-Output "SignTool $($signtool.Directory.Parent.Name), dlib $($dll.FullName)"
+      - name: Sign the scripts
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          $files = (Get-ChildItem windows\*.ps1).FullName
+          & $env:SIGNTOOL sign /v /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib $env:SIGN_DLIB /dmdf $env:SIGN_META @files
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Inno Setup
         run: choco install innosetup --no-progress -y
       - name: Build the installer
         shell: pwsh
         run: |
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=${{ needs.version.outputs.version }}" windows\installer\clank.iss
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          $common = @("/Q", "/DAppVersion=${{ needs.version.outputs.version }}")
+          if ($env:SIGN -eq 'true') {
+            # Inno replaces $q with a quote and $f with the file to sign (Setup, then the uninstaller).
+            $cmd = '$q' + $env:SIGNTOOL + '$q sign /v /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib $q' + $env:SIGN_DLIB + '$q /dmdf $q' + $env:SIGN_META + '$q $f'
+            & $iscc @common "/DSign" "/Sazsign=$cmd" windows\installer\clank.iss
+          } else {
+            & $iscc @common windows\installer\clank.iss
+          }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Get-FileHash windows\installer\Output\*.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Tee-Object windows\installer\Output\SHA256SUMS.txt
+      - name: Check the signatures
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          $bad = Get-ChildItem windows\installer\Output\*.exe, windows\*.ps1 | Get-AuthenticodeSignature | Where-Object Status -ne Valid
+          $bad | Format-Table Path, Status, StatusMessage -AutoSize
+          if ($bad) { exit 1 }
+          Get-AuthenticodeSignature windows\installer\Output\*.exe | ForEach-Object { $_.SignerCertificate.Subject }
       - uses: actions/upload-artifact@v4
         with:
           name: clank-setup-${{ needs.version.outputs.version }}

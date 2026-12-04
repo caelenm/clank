@@ -8,7 +8,7 @@
 ;
 ; The containers aren't in this file: clank downloads them (from GHCR) the first time it opens.
 ;
-; Build: iscc /DAppVersion=0.4.24 windows\installer\clank.iss  ->  windows\installer\Output\clank-setup-<version>.exe
+; Build: iscc /DAppVersion=0.4.24 windows\installer\clank.iss  (unsigned; see windows/SIGNING.md)  ->  windows\installer\Output\clank-setup-<version>.exe
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -41,6 +41,14 @@ Compression=lzma2
 SolidCompression=yes
 CloseApplications=no
 RestartIfNeededByRun=no
+;
+; Release builds are code signed (Azure Artifact Signing): Smart App Control and SmartScreen refuse
+; or warn about unsigned installers. CI passes /DSign and /Sazsign=... (.github/workflows/windows.yml);
+; it signs Setup itself and the uninstaller it writes.
+#ifdef Sign
+SignTool=azsign
+SignedUninstaller=yes
+#endif
 
 [Files]
 Source: "..\clank.ps1"; DestDir: "{app}"; Flags: ignoreversion
