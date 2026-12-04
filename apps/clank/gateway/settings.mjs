@@ -500,6 +500,9 @@ export function formatCredentials(map) {
   )
 }
 
+/** Global git excludes: clank's own chat storage at the workspace root. */
+export const GIT_IGNORE = "# Written by the clank gateway: clank's chat uploads and files (/workspace/.chats).\n/.chats/\n"
+
 const gitQuote = (v) => `"${String(v).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, " ")}"`
 
 export function gitconfig(remotes, identityDir) {
@@ -513,6 +516,10 @@ export function gitconfig(remotes, identityDir) {
     "\tdirectory = *",
     "[push]",
     "\tautoSetupRemote = true",
+    // clank keeps chat uploads and files in /workspace/.chats: never commit them, even from a repo
+    // someone made at /workspace itself.
+    "[core]",
+    `\texcludesFile = ${path.join(identityDir, "ignore")}`,
   ]
   const fallback = remotes.find((r) => r.commitName || r.commitEmail)
   if (fallback) {
@@ -645,6 +652,7 @@ export function createSettings({ stateDir, configDir, egressDir, log = console }
       if (r.commitName || r.commitEmail)
         writeFileAtomic(path.join(identityDir, `identity-${r.id}.conf`), identityConfig(r))
     }
+    writeFileAtomic(path.join(identityDir, "ignore"), GIT_IGNORE)
     writeFileAtomic(gitFile, gitconfig(state.remotes, identityDir))
     // Drop credentials for hosts no remote uses any more.
     const keep = new Set(state.remotes.map((r) => credentialKey(r.baseURL)))

@@ -8,4 +8,15 @@ A self-hosted coding agent (opencode, sandboxed in Docker, with a web UI), packa
 - `caelen-clank/` — the Umbrel app package (`docker-compose.yml`, `umbrel-app.yml`, and
   `hooks/image`, the build context Umbrel builds on the box).
 
+## Install on Windows
+
+In PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/caelenm/clank/windows/windows/get.ps1 | iex
+```
+
+It installs Docker Desktop if needed, adds clank to the Start menu and opens it. See
+[windows/README.md](https://github.com/caelenm/clank/blob/windows/windows/README.md).
+
 Branches: `umbrel` (the Umbrel app) and `windows` (Docker Desktop on Windows, the UI as an installed PWA).

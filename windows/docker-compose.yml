@@ -108,6 +108,8 @@ services:
       OPENCODE_TRUSTED_PROJECTS: /etc/clank-policy/trusted-projects.json
       OPENCODE_FLAGS: todo
       OPENCODE_SUBAGENT_LIMIT_FILE: /config/clank/subagents.json
+      # env_status and the agent's instructions name the platform.
+      CLANK_PLATFORM: windows
     volumes:
       - workspace:/workspace
       - config:/config

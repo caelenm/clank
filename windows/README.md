@@ -1,17 +1,29 @@
 # clank for Windows
 
 clank runs in Docker on Windows exactly as it does on Umbrel: the same four containers, the same
-sandbox. You use it through its own app window. Setup installs everything, Docker Desktop included.
+sandbox. You use it through its own app window. Installing sets up everything, Docker Desktop included.
 
 ## Install
 
-1. Download `clank-setup-<version>.exe` from the [releases](https://github.com/caelenm/clank/releases) and run it.
-2. If this PC doesn't have Docker Desktop yet, Setup shows Docker's terms. Once you accept, it
-   downloads Docker Desktop from docker.com, checks that it's signed by Docker Inc, and installs it.
-   Windows asks for Administrator rights once. Restart Windows when Setup asks.
+Open PowerShell (not as Administrator) and run:
+
+```powershell
+irm https://raw.githubusercontent.com/caelenm/clank/windows/windows/get.ps1 | iex
+```
+
+1. It downloads clank into `%LOCALAPPDATA%\Programs\clank` and adds it to the Start menu.
+2. If Docker Desktop is missing, it shows Docker's terms. Type `yes` to accept, and it installs
+   Docker Desktop: downloaded from docker.com and checked to be signed by Docker Inc. Windows asks
+   for Administrator once. Then restart Windows, or sign out and back in.
 3. Open **clank** from the Start menu. The first time, it downloads clank's containers (a few GB),
-   then opens clank's window. If they can't be downloaded, it builds them on the PC from this version's
-   source on GitHub instead (20-40 minutes, once). Add a model endpoint in Settings → Model endpoints.
+   or builds them on the PC if they can't be downloaded (20-40 minutes, once). Then clank's window
+   opens. Add a model endpoint in Settings → Model endpoints.
+
+Run the same command again to update.
+
+There's also an installer, `clank-setup-<version>.exe`, on the
+[releases](https://github.com/caelenm/clank/releases) page. Windows 11's Smart App Control blocks it,
+because it isn't code signed; the command above works either way.
 
 Requirements: Windows 10 22H2 or Windows 11, x64, virtualization turned on in the BIOS (WSL 2),
 about 15 GB free. Docker Desktop is free for personal use, education, and small businesses

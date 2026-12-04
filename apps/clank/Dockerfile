@@ -139,7 +139,7 @@ ARG PRETTIER_VERSION=3.10.1
 COPY build/apt-install.sh /usr/local/sbin/apt-install
 RUN --mount=type=secret,id=extra_ca,required=false set -eu; \
     pkgs="ca-certificates curl git git-lfs ripgrep fd-find build-essential pkg-config libssl-dev \
-          xz-utils unzip zip procps jq tini less file patch \
+          xz-utils unzip zip procps jq tini less file patch sqlite3 iproute2 lsof \
           python3 python3-venv python3-dev python3-pip \
           python3-pil python3-matplotlib graphviz librsvg2-bin fonts-dejavu-core \
           latexmk texlive-latex-base texlive-latex-recommended texlive-fonts-recommended"; \

@@ -343,6 +343,9 @@ switch ($Command) {
     }
     Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" | Where-Object { $_.CommandLine -like "*clank-host.ps1*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
     if ($RemoveData) { Remove-Item -Recurse -Force $DataDir -ErrorAction SilentlyContinue }
+    # Installed with get.ps1: its Start menu entry (the installer removes its own).
+    $lnk = Join-Path ([Environment]::GetFolderPath("Programs")) "clank.lnk"
+    if (Test-Path $lnk) { Remove-Item $lnk -Force }
   }
   "install-docker" { Install-Docker }
   "shortcut" {
