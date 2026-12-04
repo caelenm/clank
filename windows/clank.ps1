@@ -283,8 +283,12 @@ function Install-Docker {
     # Docker Desktop lets members of docker-users use it; the one who ran the installer may not be
     # the one elevated here. Group membership takes effect at the next sign-in.
     if ($ForUser) {
-      & net.exe localgroup docker-users $ForUser /add *> $null
+      # "System error 1378" (already a member: Docker's installer added the user) is fine.
+      $ErrorActionPreference = "Continue"
+      $out = & net.exe localgroup docker-users $ForUser /add 2>&1 | Out-String
+      $ErrorActionPreference = "Stop"
       if ($LASTEXITCODE -eq 0) { $reboot = $true }
+      elseif ($out -notmatch "1378") { throw "Couldn't add $ForUser to docker-users: $out" }
     }
   } catch {
     Write-Host "ERROR: $($_.Exception.Message)"
