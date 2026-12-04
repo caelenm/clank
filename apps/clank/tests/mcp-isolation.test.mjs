@@ -156,6 +156,10 @@ test("mcp host: a stdio server behind HTTP, with its secret from a file the agen
     fs.writeFileSync(path.join(dir, "servers.json"), "[]")
     host.refresh()
     assert.equal((await post({ jsonrpc: "2.0", id: 3, method: "ping" })).status, 404)
+    // Added again: opencode connects as soon as the gateway writes the list, before the host's poll
+    // has seen it; the first request finds it anyway (opencode wouldn't retry a 404).
+    fs.writeFileSync(path.join(dir, "servers.json"), JSON.stringify([{ id: "echo", command: [process.execPath, ECHO], environment: {}, secrets: ["ECHO_SECRET"] }]))
+    assert.equal((await post({ jsonrpc: "2.0", id: 4, method: "initialize", params: {} })).status, 200)
   } finally {
     host.close()
   }

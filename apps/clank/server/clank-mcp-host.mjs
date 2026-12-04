@@ -193,6 +193,10 @@ export function createHost({ dir = DIR, spawnImpl = spawn } = {}) {
   }
 
   function child(id) {
+    // The gateway writes servers.json and reloads opencode at once, which connects before the 2 s
+    // poll sees the file: a server it doesn't know yet means reading the list again, not a 404
+    // (opencode doesn't retry a failed server).
+    if (!servers.has(id)) refresh()
     const s = servers.get(id)
     if (!s) return undefined
     let c = children.get(id)
