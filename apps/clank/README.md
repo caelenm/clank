@@ -9,9 +9,9 @@ Built from **opencode v2.4.1** (`UPSTREAM`), plus two small patches.
 
 | New session | Session | Phone |
 |---|---|---|
-| ![New session](docs/new-session.png) | ![Session with tool rows and a diff](docs/session.png) | ![Phone layout](docs/phone.png) |
+| ![New session](docs/new-session.png) | ![Session with tool rows and a diff](../../docs/screenshots/session.png) | ![Phone layout](../../docs/screenshots/phone.png) |
 
-(Screenshots from the test stack, with the scripted mock model.)
+(Screenshots from the test stack, with a scripted demo model. More in the [repository README](../../README.md).)
 
 ## Install
 

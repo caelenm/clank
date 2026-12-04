@@ -143,6 +143,11 @@ svg.icon { width: 18px; height: 18px; flex: none; }
   color: var(--text-secondary);
 }
 .topbar .title { color: var(--text-primary); font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* With the side panel open the column is narrow: the title and the repo · worktree · branch line
+   give way (ellipsis), the buttons never do. */
+.topbar .title, .topbar .where { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar .title { flex-shrink: 2; min-width: 4em; }
+.topbar > button, .topbar > a, .topbar > .icon-btn { flex: none; }
 .topbar .spacer { flex: 1; }
 .btn {
   display: inline-flex; align-items: center; gap: 6px;
