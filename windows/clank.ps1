@@ -140,20 +140,55 @@ function Test-ImagesPresent($config) {
   return $true
 }
 
+# Runs a script block as a job while the status window counts the minutes. Returns its output.
+function Invoke-WithProgress([string]$text, [scriptblock]$block, [object[]]$arguments) {
+  $job = Start-Job -ScriptBlock $block -ArgumentList $arguments
+  $start = [DateTime]::Now
+  while ($job.State -eq "Running") {
+    Show-Status ("$text {0} min" -f [int]([DateTime]::Now - $start).TotalMinutes)
+    Wait-Tick 1000
+  }
+  $out = Receive-Job $job -ErrorAction SilentlyContinue 2>&1 | Out-String
+  Remove-Job $job -Force
+  return $out
+}
+
+# When the images can't be pulled (offline registry, private packages): build them here from this
+# version's source on GitHub. Slow (20-40 minutes), but needs no account anywhere.
+function Build-Images($config) {
+  $reg = if ($config["CLANK_REGISTRY"]) { $config["CLANK_REGISTRY"] } else { "ghcr.io/caelenm" }
+  $src = Join-Path $DataDir "source"
+  $log = Join-Path $DataDir "build.log"
+  $out = Invoke-WithProgress "Building clank $Version on this PC (first run only, 20-40 minutes)..." {
+    param($docker, $version, $reg, $src, $log)
+    $ErrorActionPreference = "Continue"
+    Remove-Item -Recurse -Force $src -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Path $src | Out-Null
+    $tgz = Join-Path $src "clank.tar.gz"
+    Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/caelenm/clank/archive/refs/tags/v$version.tar.gz" -OutFile $tgz
+    & tar.exe -xzf $tgz -C $src --strip-components=1
+    if ($LASTEXITCODE) { "unpacking the source failed"; return }
+    foreach ($t in "egress", "gateway", "speech", "server") {
+      & $docker image inspect "$reg/clank-${t}:$version" *> $null
+      if ($LASTEXITCODE -eq 0) { continue }
+      & $docker build --target $t -t "$reg/clank-${t}:$version" (Join-Path $src "apps\clank") *>> $log
+      if ($LASTEXITCODE) { "building $t failed (see $log)"; return }
+    }
+    Remove-Item -Recurse -Force $src -ErrorAction SilentlyContinue
+  } @($Docker, $Version, $reg, $src, $log)
+  return $out
+}
+
 function Start-Clank {
   $config = Initialize-Clank
   if (-not (Test-ImagesPresent $config)) {
-    Show-Status "Downloading clank $Version (a few GB the first time)..."
-    $job = Start-Job -ScriptBlock { param($d, $e, $f) & $d compose -p clank --env-file $e -f $f pull --quiet 2>&1 } -ArgumentList $Docker, $EnvFile, $ComposeFile
-    $start = [DateTime]::Now
-    while ($job.State -eq "Running") {
-      $m = [int]([DateTime]::Now - $start).TotalMinutes
-      Show-Status ("Downloading clank $Version (a few GB the first time)... {0} min" -f $m)
-      Wait-Tick 1000
+    $out = Invoke-WithProgress "Downloading clank $Version (a few GB the first time)..." {
+      param($d, $e, $f) & $d compose -p clank --env-file $e -f $f pull --quiet --ignore-pull-failures 2>&1
+    } @($Docker, $EnvFile, $ComposeFile)
+    if (-not (Test-ImagesPresent $config)) {
+      $out += Build-Images $config
+      if (-not (Test-ImagesPresent $config)) { Fail "Couldn't download or build clank:`n`n$out" }
     }
-    $out = Receive-Job $job -ErrorAction SilentlyContinue | Out-String
-    Remove-Job $job -Force
-    if (-not (Test-ImagesPresent $config)) { Fail "Couldn't download clank:`n`n$out" }
   }
   Show-Status "Starting clank..."
   $r = Invoke-Compose up -d --remove-orphans

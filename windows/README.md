@@ -10,7 +10,8 @@ sandbox. You use it through its own app window. Setup installs everything, Docke
    downloads Docker Desktop from docker.com, checks that it's signed by Docker Inc, and installs it.
    Windows asks for Administrator rights once. Restart Windows when Setup asks.
 3. Open **clank** from the Start menu. The first time, it downloads clank's containers (a few GB),
-   then opens clank's window. Add a model endpoint in Settings → Model endpoints.
+   then opens clank's window. If they can't be downloaded, it builds them on the PC from this version's
+   source on GitHub instead (20-40 minutes, once). Add a model endpoint in Settings → Model endpoints.
 
 Requirements: Windows 10 22H2 or Windows 11, x64, virtualization turned on in the BIOS (WSL 2),
 about 15 GB free. Docker Desktop is free for personal use, education, and small businesses
