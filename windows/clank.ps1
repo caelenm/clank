@@ -99,7 +99,12 @@ function Start-DockerDesktop {
   $deadline = [DateTime]::Now.AddMinutes(5)
   while ([DateTime]::Now -lt $deadline) {
     if (-not $script:Docker) { $script:Docker = Find-Docker }
-    if (Test-DockerUp) { return }
+    # Up for 15 seconds in a row: on its first start Docker Desktop answers, then restarts itself.
+    if (Test-DockerUp) {
+      $steady = $true
+      for ($i = 0; $i -lt 5; $i++) { Wait-Tick 3000; if (-not (Test-DockerUp)) { $steady = $false; break } }
+      if ($steady) { return }
+    }
     Wait-Tick 2000
   }
   Fail "Docker Desktop didn't start within 5 minutes. Open Docker Desktop, finish anything it asks (accepting its terms, a WSL update, a restart), then open clank again."
@@ -179,8 +184,13 @@ function Build-Images($config) {
     foreach ($t in "egress", "gateway", "speech", "server") {
       & $docker image inspect "$reg/clank-${t}:$version" *> $null
       if ($LASTEXITCODE -eq 0) { continue }
-      & $docker build --target $t -t "$reg/clank-${t}:$version" $context *>> $log
-      if ($LASTEXITCODE) { "building $t failed (see $log)"; return }
+      # Twice: a build that dies because Docker Desktop restarted under it gets one more go.
+      for ($try = 1; $try -le 2; $try++) {
+        & $docker build --target $t -t "$reg/clank-${t}:$version" $context *>> $log
+        if ($LASTEXITCODE -eq 0) { break }
+        if ($try -eq 2) { "building $t failed (see $log)"; return }
+        for ($w = 0; $w -lt 60; $w++) { Start-Sleep 5; & $docker info *> $null; if ($LASTEXITCODE -eq 0) { break } }
+      }
     }
     if (-not $checkout) { Remove-Item -Recurse -Force $src -ErrorAction SilentlyContinue }
   } @($Docker, $Version, $reg, $src, $log, $checkout)
