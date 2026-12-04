@@ -1,0 +1,31 @@
+# clank on Linux: layered over mac/docker-compose.yml, which defines the same four containers and
+# the same sandbox for both systems (and matches windows/docker-compose.yml and Umbrel's). Run by
+# mac/clank.sh with linux/clank-linux.sh:
+#
+#   docker compose -p clank --env-file ~/.local/share/clank/.env -f mac/docker-compose.yml \
+#     -f linux/docker-compose.linux.yml [-f linux/docker-compose.gpu.yml] [-f folders.json]
+#
+# Only what differs from Docker Desktop:
+# - host.docker.internal isn't provided. Here it is this machine's address on clank's own network
+#   (CLANK_HOST_IP on bridge clank0, chosen by clank.sh so nothing else routes it), where the host
+#   helper listens. Not 127.0.0.1: containers can't reach that. Not the LAN: clank0 isn't on it.
+# - The platform's name, for Settings → Folders and the agent's env_status.
+
+services:
+  gateway:
+    environment:
+      CLANK_PLATFORM: linux
+    extra_hosts:
+      - "host.docker.internal:${CLANK_HOST_IP:?}"
+  server:
+    environment:
+      CLANK_PLATFORM: linux
+
+networks:
+  default:
+    driver_opts:
+      com.docker.network.bridge.name: clank0
+    ipam:
+      config:
+        - subnet: ${CLANK_SUBNET:?}
+          gateway: ${CLANK_HOST_IP:?}

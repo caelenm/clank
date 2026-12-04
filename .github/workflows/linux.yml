@@ -1,0 +1,136 @@
+# clank on Linux: the scripts (shared with the Mac app), then a real install on a fresh Ubuntu
+# runner, as a user would do it: linux/get.sh, with Docker Engine, a systemd user session and no
+# desktop. The images are pulled from GHCR when windows.yml has pushed this version, else built
+# here (the fallback users get too).
+name: linux
+
+on:
+  push:
+    branches: [linux]
+    paths:
+      - "linux/**"
+      - "mac/**"
+      - "apps/clank/**"
+      - ".github/workflows/linux.yml"
+  pull_request:
+    paths:
+      - "linux/**"
+      - "mac/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: shellcheck -x -s bash -S warning mac/*.sh linux/*.sh
+      - name: Host helper, Linux rules
+        run: bash linux/test-host.sh
+      - name: Host helper, Mac rules (the shared helper still works for the Mac)
+        run: bash mac/test-host.sh
+      - name: Compose files merge
+        run: |
+          CLANK_VERSION=0 APP_PASSWORD=x CLANK_HOST_TOKEN=x CLANK_HOST_IP=172.30.85.1 CLANK_SUBNET=172.30.85.0/24 \
+            docker compose -p clank -f mac/docker-compose.yml -f linux/docker-compose.linux.yml -f linux/docker-compose.gpu.yml config -q
+
+  install:
+    needs: scripts
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h /
+      - name: A systemd user session, as on a desktop
+        run: |
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          for i in $(seq 30); do [ -S "/run/user/$(id -u)/systemd/private" ] && break; sleep 1; done
+          XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user is-system-running || true
+          docker version --format 'Docker {{.Server.Version}}'
+          sudo apt-get install -y -qq desktop-file-utils >/dev/null
+      - name: Install with get.sh (this branch)
+        env:
+          CLANK_BRANCH: ${{ github.ref_name }}
+        run: bash linux/get.sh
+      - name: Check the install
+        run: |
+          set -eu
+          data=~/.local/share/clank
+          env=$data/.env
+          get() { sed -n "s/^$1=//p" "$env" | tail -n 1; }
+          port=$(get CLANK_PORT); hport=$(get CLANK_HOST_PORT); hip=$(get CLANK_HOST_IP); tok=$(get CLANK_HOST_TOKEN)
+          # need CONDITION DESCRIPTION: fails the step when the condition doesn't hold.
+          need() { if eval "$1"; then echo "PASS  $2"; else echo "FAIL  $2"; exit 1; fi; }
+          # reach CONTAINER URL [AUTH]: prints the HTTP status, from inside the container, directly (node's
+          # fetch ignores the proxy variables); fails when nothing answers.
+          reach() { docker exec "$1" node -e "fetch('$2',{headers:{authorization:'${3:-}'},signal:AbortSignal.timeout(5000)}).then(r=>console.log(r.status)).catch(e=>{console.error(e.cause?.code||e.name);process.exit(1)})"; }
+
+          need '[ "$(stat -c %a "$data")" = 700 ] && [ "$(stat -c %a "$env")" = 600 ]' "data folder and .env are private"
+          need 'desktop-file-validate ~/.local/share/applications/clank.desktop' "the launcher is a valid desktop entry"
+          need '[ -x ~/.local/bin/clank ] && ~/.local/bin/clank status' "clank status"
+          need 'curl -fsS -o /dev/null "http://127.0.0.1:$port/manifest.webmanifest"' "UI on 127.0.0.1:$port"
+          need '! ss -ltnH | grep -qE "(0\.0\.0\.0|\*|\[::\]):$port "' "not listening on any other address"
+          need '[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: localhost:$port" "http://127.0.0.1:$port/clank/api/settings")" = 401 ]' "the API needs a signed-in window"
+          need '[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: evil.example" "http://127.0.0.1:$port/")" != 200 ]' "other Host names are refused (DNS rebinding)"
+
+          # Sign a window in the way the launcher does, then read Settings.
+          t=$(docker exec clank-gateway node /app/pair.mjs | tail -n 1)
+          curl -fsS -c "$RUNNER_TEMP/jar" -H "Host: localhost:$port" -H "Origin: http://localhost:$port" -H 'x-clank: 1' \
+            -H 'content-type: application/json' -d "{\"token\":\"$t\"}" "http://127.0.0.1:$port/clank/auth/pair" >/dev/null
+          settings=$(curl -fsS -b "$RUNNER_TEMP/jar" -H "Host: localhost:$port" "http://127.0.0.1:$port/clank/api/settings")
+          need 'echo "$settings" | grep -q "\"hostOS\":\"linux\""' "the gateway knows it's the Linux app"
+          need 'echo "$settings" | grep -q "\"folders\":true"' "Settings -> Folders is available"
+
+          # Networks: the sandbox has no address on this machine; clank0 has the host helper's.
+          id=$(docker network inspect -f '{{.Id}}' clank_sandbox)
+          need '! ip -4 addr show "br-${id:0:12}" | grep -q inet' "the sandbox network has no address on this machine"
+          need 'ip -4 addr show clank0 | grep -q "inet $hip/"' "clank0 is $hip"
+
+          # The host helper.
+          need 'systemctl --user is-active --quiet clank-host.socket' "host helper socket is listening"
+          need '[ "$(reach clank-gateway "http://host.docker.internal:$hport/folders" "Bearer $tok")" = 200 ]' "the gateway reaches the host helper with its token"
+          need '[ "$(reach clank-gateway "http://host.docker.internal:$hport/folders")" = 401 ]' "the host helper refuses a request without the token"
+          need '! reach clank-server "http://$hip:$hport/folders" "Bearer $tok"' "the agent's container can't reach the host helper"
+          need '! reach clank-server "http://$hip:$port/"' "the agent's container can't reach this machine"
+
+          # Settings -> Folders end to end: a grant (as the helper writes it) is mounted after apply.
+          mkdir -p ~/shared-test && echo hello > ~/shared-test/hi.txt
+          printf 'shared-test\tro\t%s\n' "$HOME/shared-test" > "$data/folders-granted.tsv"
+          bash -c ". '$data/src/mac/clank-common.sh'; clank_write_override"
+          ~/.local/bin/clank apply
+          for i in $(seq 60); do docker exec clank-server cat /workspace/folders/shared-test/hi.txt 2>/dev/null && break; sleep 2; done
+          need '[ "$(docker exec clank-server cat /workspace/folders/shared-test/hi.txt)" = hello ]' "a shared folder reaches the agent"
+          need '! docker exec clank-server sh -c "echo x > /workspace/folders/shared-test/x" 2>/dev/null' "read-only stays read-only"
+      - name: Update (run get.sh again) keeps the data
+        env:
+          CLANK_BRANCH: ${{ github.ref_name }}
+        run: |
+          set -eu
+          before=$(sed -n 's/^APP_PASSWORD=//p' ~/.local/share/clank/.env)
+          bash linux/get.sh
+          [ "$(sed -n 's/^APP_PASSWORD=//p' ~/.local/share/clank/.env)" = "$before" ] || { echo "FAIL  secrets changed"; exit 1; }
+          docker volume inspect clank_workspace >/dev/null
+          curl -fsS -o /dev/null "http://127.0.0.1:$(sed -n 's/^CLANK_PORT=//p' ~/.local/share/clank/.env)/manifest.webmanifest"
+          echo "PASS  updated in place: secrets and volumes kept, answering"
+      - name: Uninstall
+        run: |
+          set -eu
+          ~/.local/bin/clank uninstall --remove-data
+          [ -z "$(docker ps -aq --filter name=clank-)" ] || { echo "FAIL  containers left"; exit 1; }
+          [ ! -e ~/.local/share/applications/clank.desktop ] && [ ! -e ~/.local/bin/clank ] || { echo "FAIL  launcher left"; exit 1; }
+          if systemctl --user is-enabled clank-host.socket 2>/dev/null; then echo "FAIL  host helper left"; exit 1; fi
+          [ ! -d ~/.local/share/clank ] || { echo "FAIL  data left"; exit 1; }
+          echo "PASS  everything removed"
+      - name: Logs
+        if: failure()
+        run: |
+          cat ~/.local/share/clank/build.log 2>/dev/null | tail -n 80 || true
+          cat ~/.local/share/clank/host.log 2>/dev/null || true
+          docker compose -p clank logs --tail 100 2>/dev/null || docker logs clank-gateway 2>&1 | tail -n 100 || true

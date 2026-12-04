@@ -154,6 +154,14 @@ pick() {
     -e 'return POSIX path of (choose folder with prompt (item 1 of argv))' -e 'end run' "$prompt" 2>/dev/null
 }
 
+# On Linux (systemd runs this script, see linux/clank-linux.sh), linux/clank-host-linux.sh replaces
+# the two Mac-only parts above: the folder picker and which folders may be shared.
+# CLANK_HOST_OS lets the tests pick either set on any system.
+if [ "${CLANK_HOST_OS:-$(uname -s)}" = Linux ]; then
+  # shellcheck source=../linux/clank-host-linux.sh
+  . "$HERE/../linux/clank-host-linux.sh"
+fi
+
 # ---------------------------------------------------------------------------------------------
 # One request
 

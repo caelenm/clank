@@ -1,8 +1,8 @@
-// Settings → Folders, on Windows and on a Mac: the folders on your computer the agent may use.
+// Settings → Folders, on Windows, a Mac and Linux: the folders on your computer the agent may use.
 // Nothing else on the disk is visible to it.
 //
 // The gateway can't grant a folder by itself. It asks the host helper (windows/clank-host.ps1 or
-// mac/clank-host.sh, a small program running as you on the computer, reached at CLANK_HOST_URL with
+// mac/clank-host.sh (also on Linux), a small program running as you on the computer, reached at CLANK_HOST_URL with
 // CLANK_HOST_TOKEN), and the helper opens the system's own folder picker. The path comes from what you pick there, never from
 // the gateway or the agent. The helper then mounts the folder at /workspace/folders/<name> and
 // restarts the agent's container. The agent's container has no route to the helper.
@@ -12,10 +12,12 @@ export const FOLDERS_ROOT = "/workspace/folders"
 
 export function createFolders({ url, token, hostOS = "windows", log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
   const available = Boolean(url && token)
-  const app = hostOS === "mac" ? "the Mac app" : "the Windows app"
-  const reopen = hostOS === "mac" ? "Open clank from Applications" : "Open clank from the Start menu"
+  const { app, reopen } = {
+    mac: { app: "the Mac app", reopen: "Open clank from Applications" },
+    linux: { app: "the Linux app", reopen: "Open clank from your app menu" },
+  }[hostOS] ?? { app: "the Windows app", reopen: "Open clank from the Start menu" }
   async function call(method, path, body, timeoutMs = 10_000) {
-    if (!available) throw new UserError("Folders are managed by the Windows and Mac apps; this clank has none.", 404)
+    if (!available) throw new UserError("Folders are managed by the Windows, Mac and Linux apps; this clank has none.", 404)
     let res
     try {
       res = await fetchImpl(new URL(path, url), {

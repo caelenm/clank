@@ -1,4 +1,4 @@
-// Settings → Folders (the Windows and Mac apps): the folders on this computer the agent may use.
+// Settings → Folders (the Windows, Mac and Linux apps): the folders on this computer the agent may use.
 // Nothing else on the disk is visible to it. Adding one opens the system's own folder picker, so only you choose
 // the path; clank mounts it at /workspace/folders/<name> and restarts the agent.
 import { createResource, createSignal, For, Show } from "solid-js"
@@ -19,9 +19,15 @@ async function waitAndReload() {
   location.reload()
 }
 
-const onMac = () => app.settings()?.hostOS === "mac"
-const system = () => (onMac() ? "macOS" : "Windows")
-const reopen = () => (onMac() ? "from Applications" : "from the Start menu")
+const HOSTS = {
+  windows: { system: "Windows", computer: "PC", reopen: "from the Start menu" },
+  mac: { system: "macOS", computer: "Mac", reopen: "from Applications" },
+  // The helper opens the desktop's own folder chooser (zenity, kdialog or yad).
+  linux: { system: "Your desktop", computer: "computer", reopen: "from your app menu" },
+}
+const host = () => HOSTS[app.settings()?.hostOS ?? "windows"] ?? HOSTS.windows
+const system = () => host().system
+const reopen = () => host().reopen
 
 export function FoldersPage() {
   const [list, { refetch }] = createResource(() => gateway.folders())
@@ -76,7 +82,7 @@ export function FoldersPage() {
     <>
       <h3>Folders</h3>
       <p class="lede">
-        The folders on this {onMac() ? "Mac" : "PC"} that the agent may use. It sees nothing else on your disk. Each one appears to the agent as{" "}
+        The folders on this {host().computer} that the agent may use. It sees nothing else on your disk. Each one appears to the agent as{" "}
         <span class="mono">/workspace/folders/&lt;name&gt;</span>. Read-only folders can be read but not changed.
       </p>
       <Show when={msg()}>{(m) => <div class="notice err">{m()}</div>}</Show>

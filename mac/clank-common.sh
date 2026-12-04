@@ -1,6 +1,10 @@
-# Shared by clank.sh and clank-host.sh (sourced). Written for macOS's own /bin/bash (3.2).
+# Shared by clank.sh and clank-host.sh (sourced), on a Mac and on Linux (linux/ adds the Linux
+# parts). Written for macOS's own /bin/bash (3.2).
 
-CLANK_DATA="${CLANK_DATA:-$HOME/Library/Application Support/Clank}"
+if [ -z "${CLANK_DATA:-}" ]; then
+  if [ "$(uname -s)" = Linux ]; then CLANK_DATA="${XDG_DATA_HOME:-$HOME/.local/share}/clank"
+  else CLANK_DATA="$HOME/Library/Application Support/Clank"; fi
+fi
 CLANK_ENV="$CLANK_DATA/.env"
 # The Compose override that mounts the folders you shared (written from the grants below).
 CLANK_FOLDERS="$CLANK_DATA/folders.json"

@@ -1,4 +1,4 @@
-// Local mode (the Windows and Mac apps): node --test apps/clank/tests/localauth.test.mjs
+// Local mode (the Windows, Mac and Linux apps): node --test apps/clank/tests/localauth.test.mjs
 import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
@@ -78,7 +78,13 @@ test("cookie is HttpOnly and SameSite=Strict", () => {
 test("folders: unavailable without a host helper; the helper's answers are cleaned", async () => {
   const none = createFolders({ url: "", token: "" })
   assert.deepEqual(await none.list(), { available: false, folders: [] })
-  await assert.rejects(none.add("rw"), /Windows and Mac apps/)
+  await assert.rejects(none.add("rw"), /Windows, Mac and Linux apps/)
+  // Each desktop app names itself when its helper is down.
+  const down = async () => { throw new Error("ECONNREFUSED") }
+  const linux = createFolders({ url: "http://host.docker.internal:8518", token: "t", hostOS: "linux", fetchImpl: down, log: {} })
+  await assert.rejects(linux.list(), /the Linux app isn't answering\. Open clank from your app menu/)
+  const mac = createFolders({ url: "http://host.docker.internal:8518", token: "t", hostOS: "mac", fetchImpl: down, log: {} })
+  await assert.rejects(mac.list(), /the Mac app isn't answering\. Open clank from Applications/)
 
   const calls = []
   const fetchImpl = async (url, init) => {

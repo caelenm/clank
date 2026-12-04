@@ -81,7 +81,7 @@ export type Settings = {
   /** The Windows or Mac app (local sign-in instead of Umbrel's). */
   desktop?: boolean
   /** Which one (names the computer in Settings → Folders). */
-  hostOS?: "windows" | "mac"
+  hostOS?: "windows" | "mac" | "linux"
   /** Settings → Folders is available (the desktop app's host helper is configured). */
   folders?: boolean
   compaction?: { auto: boolean; percent: number; model: string }

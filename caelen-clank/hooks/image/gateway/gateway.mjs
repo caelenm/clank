@@ -56,7 +56,7 @@ const LOCAL = env.CLANK_AUTH === "local"
 const ALLOWED_HOSTS = parseAllowedHosts(env.CLANK_ALLOWED_HOSTS)
 const HOST_URL = env.CLANK_HOST_URL ?? ""
 // Which desktop app runs this gateway (CLANK_PLATFORM): names it in Settings → Folders.
-const HOST_OS = env.CLANK_PLATFORM === "mac" ? "mac" : "windows"
+const HOST_OS = ["mac", "linux"].includes(env.CLANK_PLATFORM) ? env.CLANK_PLATFORM : "windows"
 
 const log = {
   info: (...a) => console.log(new Date().toISOString(), ...a),

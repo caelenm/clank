@@ -1,7 +1,7 @@
-# clank for Windows and Mac: the four images, pushed to GHCR (what the apps pull), and the Windows
+# clank for Windows, Mac and Linux: the four images, pushed to GHCR (what the apps pull), and the Windows
 # installer.
 #
-# - On a push to `windows` or `mac` (or a manual run): build and push ghcr.io/<owner>/clank-{server,
+# - On a push to `windows`, `mac` or `linux` (or a manual run): build and push ghcr.io/<owner>/clank-{server,
 #   gateway,egress,speech}:<windows/VERSION> for linux/amd64 (Windows, Intel Macs) and linux/arm64
 #   (Apple silicon), each on a native runner, as one multi-arch tag. On `windows`, also build the
 #   installer as a workflow artifact.
@@ -13,12 +13,13 @@ name: windows
 
 on:
   push:
-    branches: [windows, mac]
+    branches: [windows, mac, linux]
     tags: ["v*"]
     paths:
       - "apps/clank/**"
       - "windows/**"
       - "mac/**"
+      - "linux/**"
       - ".github/workflows/windows.yml"
   workflow_dispatch:
 
@@ -107,7 +108,8 @@ jobs:
 
   installer:
     needs: version
-    if: github.ref_name != 'mac'
+    # The Windows installer: not for the Mac and Linux branches, which only need the images.
+    if: github.ref_name != 'mac' && github.ref_name != 'linux'
     runs-on: windows-2025
     timeout-minutes: 20
     # The Azure federated credential trusts this environment (repo:<owner>/clank:environment:release).

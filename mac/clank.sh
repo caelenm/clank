@@ -19,6 +19,9 @@
 # Your data: Docker volumes clank_* and ~/Library/Application Support/Clank (settings, shared
 # folders, the .env with the server password and the host helper's token, readable only by you).
 # Written for macOS's own /bin/bash (3.2).
+#
+# On Linux this same script runs clank, with linux/clank-linux.sh in place of the Mac-only parts
+# (Docker Desktop, launchd, Clank.app, the window): see linux/README.md.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 . "$HERE/clank-common.sh"
@@ -30,6 +33,9 @@ LOG="$CLANK_DATA/build.log"
 LABEL=io.github.caelenm.clank.host
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 APP="$HOME/Applications/Clank.app"
+# Wording that names the computer and where clank is opened from.
+COMPUTER="this Mac"
+REOPEN="from Applications"
 # Clank.app and launchd start this with a bare PATH; these are where Docker Desktop puts its CLI.
 PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.docker/bin:/Applications/Docker.app/Contents/Resources/bin"
 export PATH
@@ -157,7 +163,7 @@ start_clank() {
     with_progress "Downloading clank $VERSION (a few GB the first time)..." \
       compose pull --quiet --ignore-pull-failures || true
     if ! images_present; then
-      with_progress "Building clank $VERSION on this Mac (first run only, 20-40 minutes)..." build_images \
+      with_progress "Building clank $VERSION on $COMPUTER (first run only, 20-40 minutes)..." build_images \
         || fail "Couldn't download or build clank. See $LOG"
       images_present || fail "Couldn't download or build clank. See $LOG"
     fi
@@ -236,13 +242,19 @@ find_browser() {
 }
 
 open_window() {
-  local out token url browser
+  local out token url
   say "Opening clank..."
   # A one-time sign-in for this window (good for a minute). It goes in the URL's fragment, which the
   # browser never sends to the server.
   out=$(docker exec clank-gateway node /app/pair.mjs 2>&1) || fail "Couldn't sign the window in: $out"
   token=$(printf '%s\n' "$out" | tail -n 1)
   url="http://localhost:$(clank_env_get CLANK_PORT)/clank/pair#t=$token"
+  launch_window "$url"
+  say "done"
+}
+
+launch_window() {
+  local url=$1 browser
   if browser=$(find_browser); then
     # clank's own browser profile: its sign-in cookie lives only there, away from the sites you browse.
     open -na "$browser" --args --user-data-dir="$CLANK_DATA/Window" --app="$url" \
@@ -251,7 +263,6 @@ open_window() {
     # Safari keeps its cookies where other apps can't read them (macOS privacy protection).
     open -a Safari "$url"
   fi
-  say "done"
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -341,6 +352,17 @@ install_docker() {
   rm -rf "$tmp"
 }
 
+remove_app() { rm -rf "$APP"; }
+
+# ---------------------------------------------------------------------------------------------
+# Linux: the same clank, with these Mac-only parts replaced (Docker Engine, systemd, a launcher in
+# the app menu, the window). Anything a platform adds as cmd_<name> is a command too.
+
+if [ "$(uname -s)" = Linux ]; then
+  # shellcheck source=../linux/clank-linux.sh
+  . "$HERE/../linux/clank-linux.sh"
+fi
+
 # ---------------------------------------------------------------------------------------------
 
 cmd=${1:-open}
@@ -365,17 +387,19 @@ case $cmd in
   logs) if [ -n "${2:-}" ]; then compose logs --tail 200 "$2"; else compose logs --tail 200; fi ;;
   signout-all)
     docker exec clank-gateway node /app/pair.mjs --reset >/dev/null
-    echo "Every clank window is signed out. Open clank from Applications to sign in again."
+    echo "Every clank window is signed out. Open clank $REOPEN to sign in again."
     ;;
   uninstall)
     if docker_up && [ -f "$CLANK_ENV" ]; then
       if [ "${2:-}" = --remove-data ]; then compose down -v --remove-orphans; else compose down --remove-orphans; fi
     fi
     remove_helper
-    rm -rf "$APP"
+    remove_app
     if [ "${2:-}" = --remove-data ]; then rm -rf "$CLANK_DATA"; echo "Removed clank and its data."; else echo "Removed clank. Your data is still in Docker (volumes clank_*) and $CLANK_DATA."; fi
     ;;
   app) make_app ;;
   install-docker) install_docker ;;
-  *) echo "usage: clank.sh [open|stop|status|logs [service]|apply|signout-all|uninstall [--remove-data]|app|install-docker]" >&2; exit 2 ;;
+  *)
+    if [ "$(type -t "cmd_$cmd" 2>/dev/null)" = function ]; then shift; "cmd_$cmd" "$@"; exit $?; fi
+    echo "usage: clank.sh [open|stop|status|logs [service]|apply|signout-all|uninstall [--remove-data]|app|install-docker]" >&2; exit 2 ;;
 esac
