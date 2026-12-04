@@ -1,4 +1,4 @@
-// Local mode (the Windows app): node --test apps/clank/tests/localauth.test.mjs
+// Local mode (the Windows and Mac apps): node --test apps/clank/tests/localauth.test.mjs
 import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
@@ -78,7 +78,7 @@ test("cookie is HttpOnly and SameSite=Strict", () => {
 test("folders: unavailable without a host helper; the helper's answers are cleaned", async () => {
   const none = createFolders({ url: "", token: "" })
   assert.deepEqual(await none.list(), { available: false, folders: [] })
-  await assert.rejects(none.add("rw"), /Windows app/)
+  await assert.rejects(none.add("rw"), /Windows and Mac apps/)
 
   const calls = []
   const fetchImpl = async (url, init) => {

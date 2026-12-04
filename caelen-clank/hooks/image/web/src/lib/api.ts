@@ -78,9 +78,11 @@ export type Settings = {
   personalization?: { name: string; avatar?: string; useMemories: boolean; agentMemories: boolean }
   subagents?: { enabled: boolean; max: number; model: string }
   search?: { provider: "builtin" | "searxng"; searxngURL: string; chosen?: boolean }
-  /** The Windows app (local sign-in instead of Umbrel's). */
+  /** The Windows or Mac app (local sign-in instead of Umbrel's). */
   desktop?: boolean
-  /** Settings → Folders is available (the Windows app's host helper is configured). */
+  /** Which one (names the computer in Settings → Folders). */
+  hostOS?: "windows" | "mac"
+  /** Settings → Folders is available (the desktop app's host helper is configured). */
   folders?: boolean
   compaction?: { auto: boolean; percent: number; model: string }
   /** The summary model automatic compaction uses now (from the endpoint's models). */
@@ -284,7 +286,7 @@ export const gateway = {
   addFolder: (mode: "ro" | "rw") => call<{ added?: Folder; restarting: boolean }>("POST", "/folders", { mode }),
   setFolderMode: (name: string, mode: "ro" | "rw") => call<{ restarting: boolean }>("PUT", `/folders/${encodeURIComponent(name)}`, { mode }),
   removeFolder: (name: string) => call<{ restarting: boolean }>("DELETE", `/folders/${encodeURIComponent(name)}`),
-  /** The Windows app: ends this window's session (it needs opening from the Start menu again). */
+  /** The Windows and Mac apps: ends this window's session (it needs opening from the app again). */
   signOut: () => fetch("/clank/auth/logout", { method: "POST", headers: WRITE_HEADERS, credentials: "same-origin" }),
   setInternet: (on: boolean) => call<Settings>("PUT", "/internet", { on }),
   setEgress: (mode: EgressMode) => call<Settings>("PUT", "/egress", { mode }),
