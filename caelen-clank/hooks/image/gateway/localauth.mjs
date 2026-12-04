@@ -12,7 +12,7 @@
 //   request line or a log. It works once and expires after a minute.
 // - The cookie is HttpOnly and SameSite=Strict, so no other site's page can send it.
 // - The web UI itself (HTML, scripts, icons, manifest) is public: it's the same for everyone and
-//   holds no data. Without a session, a page load gets a short "open clank from the Start menu" page.
+//   holds no data. Without a session, a page load gets a short "open the clank app again" page.
 //
 // Tokens and sessions are kept only as SHA-256 hashes, in the gateway's state folder, which no
 // other container mounts.
@@ -153,7 +153,7 @@ export const PAIR_JS = `(async () => {
   history.replaceState(null, "", "/clank/pair")
   const r = await fetch("/clank/auth/pair", { method: "POST", headers: { "content-type": "application/json", "x-clank": "1" }, body: JSON.stringify({ token: t }), credentials: "same-origin" }).catch(() => undefined)
   if (r && r.ok) return location.replace("/")
-  document.getElementById("m").textContent = "This link has expired. Open clank again from the Start menu."
+  document.getElementById("m").textContent = "This link has expired. Open the clank app again to sign in."
 })()`
 
 /** What a page load without a session gets. */
@@ -161,4 +161,4 @@ export const LOCKED_HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>clank</title><link rel="icon" href="/icon.svg"><link rel="manifest" href="/manifest.webmanifest">
 <style>body{background:#1f1f1f;color:#ddd;font:15px/1.5 system-ui,sans-serif;display:grid;place-items:center;height:100vh;margin:0;text-align:center}</style>
-</head><body><div><h1 style="font-weight:600">clank</h1><p>Open clank from the Start menu to sign in on this window.</p></div></body></html>`
+</head><body><div><h1 style="font-weight:600">clank</h1><p>This window isn't signed in. Open the clank app again to sign in.</p></div></body></html>`

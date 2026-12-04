@@ -50,11 +50,13 @@ const SPEECH_DIR = env.CLANK_SPEECH_DIR ?? "/speech"
 const PACKAGES_DIR = env.CLANK_PACKAGES ?? "/opt/packages"
 const CACHE_DIR = env.XDG_CACHE_HOME ?? "/home/oc/.cache"
 const RESOURCES = { memory: env.CLANK_MEM_LIMIT ?? "4g", cpus: env.CLANK_CPUS ?? "2" }
-// Local mode (the Windows app): no Umbrel login in front, so the gateway signs browsers in itself
+// Local mode (the Windows and Mac apps): no Umbrel login in front, so the gateway signs browsers in itself
 // (localauth.mjs) and serves only the Host names it was published under.
 const LOCAL = env.CLANK_AUTH === "local"
 const ALLOWED_HOSTS = parseAllowedHosts(env.CLANK_ALLOWED_HOSTS)
 const HOST_URL = env.CLANK_HOST_URL ?? ""
+// Which desktop app runs this gateway (CLANK_PLATFORM): names it in Settings → Folders.
+const HOST_OS = env.CLANK_PLATFORM === "mac" ? "mac" : "windows"
 
 const log = {
   info: (...a) => console.log(new Date().toISOString(), ...a),
@@ -64,7 +66,7 @@ const log = {
 if (!PASSWORD) log.warn("OPENCODE_SERVER_PASSWORD is empty; the server will refuse the gateway")
 if (LOCAL && !ALLOWED_HOSTS.length) log.warn("CLANK_AUTH=local without CLANK_ALLOWED_HOSTS: every request will be refused")
 const localAuth = LOCAL ? createLocalAuth({ stateDir: env.CLANK_STATE_DIR ?? "/state", log }) : undefined
-const folders = createFolders({ url: LOCAL ? HOST_URL : "", token: env.CLANK_HOST_TOKEN ?? "", log })
+const folders = createFolders({ url: LOCAL ? HOST_URL : "", token: env.CLANK_HOST_TOKEN ?? "", hostOS: HOST_OS, log })
 
 const settings = createSettings({
   stateDir: env.CLANK_STATE_DIR ?? "/state",
@@ -261,8 +263,9 @@ function publicSettings() {
     ciWatch: s.ciWatch,
     sandbox: guard.cidrs(),
     resources: RESOURCES,
-    // The Windows app: Settings → Folders instead of Umbrel's login and app data.
+    // The Windows and Mac apps: Settings → Folders instead of Umbrel's login and app data.
     desktop: LOCAL,
+    hostOS: LOCAL ? HOST_OS : undefined,
     folders: folders.available,
     workspace: WORKSPACE,
   }
@@ -970,7 +973,7 @@ route("GET", /^\/clank\/api\/files$/, async (req, m, url) =>
 route("GET", /^\/clank\/api\/browser$/, () => browserView.status())
 route("GET", /^\/clank\/api\/display$/, async () => ({ running: await displayUp() }))
 
-// Settings → Folders (the Windows app): the folders on the PC the agent may use.
+// Settings → Folders (the Windows and Mac apps): the folders on the computer the agent may use.
 route("GET", /^\/clank\/api\/folders$/, () => folders.list())
 route("POST", /^\/clank\/api\/folders$/, async (req) => folders.add((await readJson(req)).mode))
 route("PUT", /^\/clank\/api\/folders\/([\w.-]{1,64})$/, async (req, m) => folders.setMode(m[1], (await readJson(req)).mode))
@@ -1255,7 +1258,7 @@ async function localGate(req, res, url) {
       body = await readJson(req)
     } catch {}
     const value = localAuth.pair(body.token)
-    if (!value) return send(res, 401, { error: "This link has expired. Open clank again from the Start menu." }), true
+    if (!value) return send(res, 401, { error: "This link has expired. Open the clank app again to sign in." }), true
     log.info("paired a window")
     return send(res, 200, { ok: true }, { "set-cookie": localAuth.cookie(value) }), true
   }
@@ -1267,7 +1270,7 @@ async function localGate(req, res, url) {
   if (localAuth.authenticated(req.headers)) return false
   const protectedPath =
     url.pathname.startsWith("/clank/") || url.pathname === "/api" || url.pathname.startsWith("/api/") || url.pathname === "/openapi.json" || url.pathname === "/display" || url.pathname.startsWith("/display/")
-  if (protectedPath) return send(res, 401, { error: "Not signed in. Open clank from the Start menu." }), true
+  if (protectedPath) return send(res, 401, { error: "Not signed in. Open the clank app again to sign in." }), true
   // A page load (not a file): the SPA would only fail without a session.
   const isPage = req.headers["sec-fetch-mode"] === "navigate" || (!path.extname(url.pathname) && String(req.headers.accept ?? "").includes("text/html"))
   if (isPage && (req.method === "GET" || req.method === "HEAD")) return send(res, 200, LOCKED_HTML, { ...page, "content-type": "text/html; charset=utf-8" }), true

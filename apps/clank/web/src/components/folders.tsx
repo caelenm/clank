@@ -1,5 +1,5 @@
-// Settings → Folders (the Windows app): the folders on this PC the agent may use. Nothing else on
-// the disk is visible to it. Adding one opens Windows' own folder picker, so only you choose
+// Settings → Folders (the Windows and Mac apps): the folders on this computer the agent may use.
+// Nothing else on the disk is visible to it. Adding one opens the system's own folder picker, so only you choose
 // the path; clank mounts it at /workspace/folders/<name> and restarts the agent.
 import { createResource, createSignal, For, Show } from "solid-js"
 import { app, errorText } from "../lib/state"
@@ -19,6 +19,10 @@ async function waitAndReload() {
   location.reload()
 }
 
+const onMac = () => app.settings()?.hostOS === "mac"
+const system = () => (onMac() ? "macOS" : "Windows")
+const reopen = () => (onMac() ? "from Applications" : "from the Start menu")
+
 export function FoldersPage() {
   const [list, { refetch }] = createResource(() => gateway.folders())
   const [busy, setBusy] = createSignal<string>()
@@ -27,7 +31,7 @@ export function FoldersPage() {
   const restartWarning = "The agent restarts to pick up the change: running chats stop, and you can continue them after."
 
   async function add(mode: "ro" | "rw") {
-    if (!(await confirm({ title: "Add a folder", body: `Windows will ask which folder to share. ${restartWarning}`, ok: "Choose folder…" }))) return
+    if (!(await confirm({ title: "Add a folder", body: `${system()} will ask which folder to share. ${restartWarning}`, ok: "Choose folder…" }))) return
     setMsg(undefined)
     setBusy("add")
     try {
@@ -72,7 +76,7 @@ export function FoldersPage() {
     <>
       <h3>Folders</h3>
       <p class="lede">
-        The folders on this PC that the agent may use. It sees nothing else on your disk. Each one appears to the agent as{" "}
+        The folders on this {onMac() ? "Mac" : "PC"} that the agent may use. It sees nothing else on your disk. Each one appears to the agent as{" "}
         <span class="mono">/workspace/folders/&lt;name&gt;</span>. Read-only folders can be read but not changed.
       </p>
       <Show when={msg()}>{(m) => <div class="notice err">{m()}</div>}</Show>
@@ -103,12 +107,12 @@ export function FoldersPage() {
       </Show>
       <div class="row" style={{ gap: "8px" }}>
         <button class="btn primary" disabled={Boolean(busy())} onClick={() => void add("rw")}>
-          <Icon name="plus" size={16} /> {busy() === "add" ? "Waiting for Windows…" : "Add folder"}
+          <Icon name="plus" size={16} /> {busy() === "add" ? `Waiting for ${system()}…` : "Add folder"}
         </button>
         <button class="btn" disabled={Boolean(busy())} onClick={() => void add("ro")}>Add read-only folder</button>
       </div>
       <h3 style={{ "margin-top": "28px" }}>This window</h3>
-      <p class="lede">Signed in because it was opened from the Start menu. Signing out locks it until you open clank again.</p>
+      <p class="lede">Signed in because it was opened {reopen()}. Signing out locks it until you open clank again.</p>
       <button class="btn small" onClick={() => void gateway.signOut().then(() => location.reload())}>Sign out</button>
     </>
   )

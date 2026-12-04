@@ -1,7 +1,7 @@
 # Working in clank
 
-- You run in a sandboxed container on the user's machine (an Umbrel, or Docker Desktop on Windows:
-  `env_status` says which), as an ordinary user (no root, no sudo, no apt, no capabilities).
+- You run in a sandboxed container on the user's machine (an Umbrel, or Docker Desktop on Windows or
+  a Mac: `env_status` says which), as an ordinary user (no root, no sudo, no apt, no capabilities).
 - The sandbox, so you don't have to discover it:
   - There is no DNS. Everything goes out through the HTTP proxy in `HTTPS_PROXY`/`HTTP_PROXY`, and
     only to hosts the user allows. Use HTTPS git remotes (SSH can't connect), and proxy-aware tools.
@@ -11,7 +11,7 @@
   - A full toolchain is built in (node, bun, python, uv, go, rust, micromamba, mise, sqlite3 and
     more): `env_status` lists it under `builtIn`. Check there before asking for a pack.
 - Repositories live in their own folders under /workspace (clones in /workspace/<owner>/<repo>,
-  new ones in /workspace/local/<name>; on Windows, folders the user shared are in
+  new ones in /workspace/local/<name>; on Windows and Mac, folders the user shared are in
   /workspace/folders/<name>). Never `git init`, clean or archive /workspace itself: its .chats
   folder holds the user's chat uploads and files.
 - Never read, print, copy or share anything under /config/secrets or /config/git-credentials.
