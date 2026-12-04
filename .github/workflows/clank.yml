@@ -3,21 +3,55 @@
 name: clank
 
 on:
+  # Every push to main runs: main is the trunk, and the platform branches inherit from it only when
+  # this workflow passes (downstream.yml). The image and stack jobs skip when nothing under
+  # apps/clank or caelen-clank changed.
   push:
-    paths:
-      - "apps/clank/**"
-      - "caelen-clank/**"
-      - ".github/workflows/clank.yml"
+    branches: [main]
   pull_request:
     paths:
       - "apps/clank/**"
       - "caelen-clank/**"
+      - "mac/**"
+      - "windows/**"
       - ".github/workflows/clank.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  # Generated copies (caelen-clank/, mac/ and windows/ compose files and VERSION) must be exactly
+  # what apps/clank/dev/sync-store.sh makes, so every variation inherits the same source.
+  generated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.changes.outputs.app }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Regenerate and compare
+        run: |
+          sh apps/clank/dev/sync-store.sh
+          if ! git diff --exit-code --stat || [ -n "$(git status --porcelain)" ]; then
+            git status --porcelain
+            echo "::error::Generated files differ from their source. Edit apps/clank (or apps/clank/desktop), run apps/clank/dev/sync-store.sh, and commit the result."
+            exit 1
+          fi
+      - name: Did the app change?
+        id: changes
+        env:
+          BEFORE: ${{ github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          from=${BASE:-$BEFORE}
+          if [ -z "$from" ] || ! git cat-file -e "$from^{commit}" 2>/dev/null || [ "$from" = 0000000000000000000000000000000000000000 ]; then
+            echo app=true >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if git diff --quiet "$from" HEAD -- apps/clank caelen-clank; then echo app=false; else echo app=true; fi >> "$GITHUB_OUTPUT"
+
   unit:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -35,6 +69,8 @@ jobs:
             bun test src
 
   stack:
+    needs: generated
+    if: needs.generated.outputs.app == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

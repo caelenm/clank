@@ -1,0 +1,204 @@
+# Template for mac/docker-compose.yml and windows/docker-compose.yml (Linux layers over the Mac one).
+# apps/clank/dev/sync-store.sh writes both: a line starting `#@mac ` is kept only in the Mac file and
+# `#@windows ` only in the Windows file (the prefix removed); everything else goes to both.
+# Edit this, not the generated files: CI fails when they differ from what this makes.
+
+#@mac # clank on a Mac (Docker Desktop). The same four containers and the same sandbox as on Umbrel
+#@mac # (caelen-clank/docker-compose.yml) and Windows (windows/docker-compose.yml); what Umbrel did for us
+#@mac # is done here:
+#@windows # clank on Windows (Docker Desktop). The same four containers and the same sandbox as on Umbrel
+#@windows # (caelen-clank/docker-compose.yml); what Umbrel did for us is done here:
+#
+# - No Umbrel login: the gateway signs windows in itself (CLANK_AUTH=local, gateway/localauth.mjs),
+#   and is published on 127.0.0.1 only, so nothing else on the network can reach it.
+# - No app data folder: named Docker volumes (clank_config, clank_workspace, …), owned by uid 1000
+#   (the `init` service). Your own folders are mounted only when you add them in Settings → Folders
+#   (folders.json, written by the host helper next to this file's .env).
+#@mac # - Images are pulled prebuilt from GHCR (arm64 on Apple silicon, amd64 on Intel), or built here.
+#@mac # - No GPU: Docker on a Mac can't use it, so speech runs on the CPU.
+#@windows # - Images are pulled prebuilt from GHCR, not built on the machine.
+#
+#@mac # Run by clank.sh with: docker compose -p clank --env-file ~/Library/Application\ Support/Clank/.env -f docker-compose.yml [-f folders.json]
+#@windows # Run by clank.ps1 with: docker compose -p clank --env-file %LOCALAPPDATA%\Clank\.env -f docker-compose.yml [-f folders.json]
+#
+#   server   opencode and every command the agent runs. Only on `sandbox` (internal: no route to
+#@mac #            the internet, the LAN, the Mac or the host helper). Its one way out is egress.
+#@windows #            the internet, the LAN, Windows or the host helper). Its one way out is egress.
+#   egress   Squid. The model endpoint and your git hosts; with internet on, public hosts on 80/443.
+#@mac #            Never a private address (so never the Mac, unless you add a local model endpoint).
+#@windows #            Never a private address (so never Windows, unless you add a local model endpoint).
+#   gateway  the web UI and Settings, on 127.0.0.1:${CLANK_PORT}. Refuses the sandbox and egress.
+#   speech   local speech-to-text and text-to-speech, on `voice` with the gateway only.
+
+name: clank
+
+x-hardening: &hardening
+  restart: unless-stopped
+  user: "1000:1000"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  # Named volumes start out owned by root; the services run as uid 1000. Top level only: what's
+  # inside was written by uid 1000 already.
+  init:
+    image: ${CLANK_REGISTRY:-ghcr.io/caelenm}/clank-egress:${CLANK_VERSION:?}
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    command: ["chown", "1000:1000", "/v/config", "/v/gateway", "/v/egress", "/v/egress-log", "/v/workspace", "/v/speech", "/v/memory", "/v/policy", "/v/home", "/v/packages"]
+    volumes:
+      - config:/v/config
+      - gateway:/v/gateway
+      - egress:/v/egress
+      - egress-log:/v/egress-log
+      - workspace:/v/workspace
+      - speech:/v/speech
+      - memory:/v/memory
+      - policy:/v/policy
+      - home:/v/home
+      - packages:/v/packages
+
+  gateway:
+    <<: *hardening
+    image: ${CLANK_REGISTRY:-ghcr.io/caelenm}/clank-gateway:${CLANK_VERSION:?}
+    container_name: clank-gateway
+    init: true
+    tmpfs: [/tmp]
+    mem_limit: 384m
+    depends_on:
+      init: { condition: service_completed_successfully }
+      server: { condition: service_started }
+      egress: { condition: service_started }
+    ports:
+      - "127.0.0.1:${CLANK_PORT:-8517}:8080"
+    environment:
+      OPENCODE_SERVER_PASSWORD: ${APP_PASSWORD:?}
+      CLANK_AUTH: local
+      CLANK_ALLOWED_HOSTS: localhost:${CLANK_PORT:-8517},127.0.0.1:${CLANK_PORT:-8517}
+#@mac       # The host helper (clank-host.sh, a launchd socket on the Mac's 127.0.0.1): Settings → Folders.
+#@mac       # Only the gateway gets its token.
+#@windows       # The host helper (clank-host.ps1): Settings → Folders. Only the gateway gets its token.
+      CLANK_HOST_URL: http://host.docker.internal:${CLANK_HOST_PORT:-8518}
+      CLANK_HOST_TOKEN: ${CLANK_HOST_TOKEN:?}
+#@mac       CLANK_PLATFORM: mac
+#@windows       CLANK_PLATFORM: windows
+      CLANK_SERVER_URL: http://clank-server:4096
+      CLANK_EGRESS_HOST: clank-egress
+      CLANK_PROXY_HOST: ""
+      CLANK_SPEECH_URL: http://clank-speech:8000
+      CLANK_MEM_LIMIT: ${CLANK_MEM_LIMIT:-4g}
+      CLANK_CPUS: "${CLANK_CPUS:-2}"
+    volumes:
+      - config:/config
+      - gateway:/state
+      - egress:/egress
+      - workspace:/workspace:ro
+      - speech:/speech
+      - egress-log:/egress-log:ro
+      - memory:/memory
+      - policy:/policy
+    networks:
+      default:
+      voice:
+      # The server reaches the model endpoints and git through it here (port 8090, keys added).
+      sandbox:
+        aliases: [clank-gateway]
+
+  server:
+    <<: *hardening
+    image: ${CLANK_REGISTRY:-ghcr.io/caelenm}/clank-server:${CLANK_VERSION:?}
+    container_name: clank-server
+    depends_on:
+      init: { condition: service_completed_successfully }
+    command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
+    stop_grace_period: 20s
+    environment:
+      OPENCODE_SERVER_PASSWORD: ${APP_PASSWORD:?}
+      HTTP_PROXY: http://clank-egress:3128
+      HTTPS_PROXY: http://clank-egress:3128
+      http_proxy: http://clank-egress:3128
+      https_proxy: http://clank-egress:3128
+      NO_PROXY: localhost,127.0.0.1,clank-gateway
+      no_proxy: localhost,127.0.0.1,clank-gateway
+      TZ: ${TZ:-UTC}
+      OPENCODE_TRUSTED_PROJECTS: /etc/clank-policy/trusted-projects.json
+      OPENCODE_FLAGS: todo
+      OPENCODE_SUBAGENT_LIMIT_FILE: /config/clank/subagents.json
+      # env_status and the agent's instructions name the platform.
+#@mac       CLANK_PLATFORM: mac
+#@windows       CLANK_PLATFORM: windows
+    volumes:
+      - workspace:/workspace
+      - config:/config
+      - home:/home/oc
+      - packages:/opt/packages
+      - memory:/etc/clank-memory:ro
+      - policy:/etc/clank-policy:ro
+    pids_limit: 512
+    tmpfs: ["/tmp:exec"]
+    mem_limit: ${CLANK_MEM_LIMIT:-4g}
+    cpus: ${CLANK_CPUS:-2}
+    networks: [sandbox]
+
+  egress:
+    <<: *hardening
+    image: ${CLANK_REGISTRY:-ghcr.io/caelenm}/clank-egress:${CLANK_VERSION:?}
+    container_name: clank-egress
+    init: true
+    tmpfs: [/tmp]
+    mem_limit: 256m
+    depends_on:
+      init: { condition: service_completed_successfully }
+    volumes:
+      - egress:/etc/clank-egress:ro
+      - egress-log:/var/log/clank-egress
+    networks:
+      default:
+      sandbox:
+        aliases: [clank-egress]
+
+  speech:
+    <<: *hardening
+    image: ${CLANK_REGISTRY:-ghcr.io/caelenm}/clank-speech:${CLANK_VERSION:?}
+    container_name: clank-speech
+    init: true
+    tmpfs: [/tmp]
+    mem_limit: 6g
+    cpus: 2
+    pids_limit: 128
+    depends_on:
+      init: { condition: service_completed_successfully }
+    environment:
+      CLANK_SPEECH_IDLE_MIN: "10"
+    volumes:
+      - speech:/models:ro
+    networks: [voice]
+
+volumes:
+  config:
+  gateway:
+  egress:
+  egress-log:
+  workspace:
+  speech:
+  memory:
+  policy:
+  home:
+  packages:
+
+networks:
+  default:
+  sandbox:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  voice:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated

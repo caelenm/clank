@@ -1,0 +1,49 @@
+# The platform branches (umbrel, windows, mac, linux) inherit from main (downstream.yml). Shared
+# code changed on one of them would never reach the others, and would conflict the next time main
+# flows down, so it is refused here: edit main instead.
+#
+# Allowed on a platform branch: merges from main, and changes under that platform's own folder or
+# workflow. Anything else must already be on main.
+name: platform-guard
+
+on:
+  push:
+    branches: [umbrel, windows, mac, linux]
+  pull_request:
+    branches: [umbrel, windows, mac, linux]
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    # The pull requests downstream.yml opens (main -> branch) are what this guard wants.
+    if: github.event_name == 'push' || github.head_ref != 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Only main changes shared files
+        env:
+          BRANCH: ${{ github.base_ref || github.ref_name }}
+        run: |
+          git fetch -q origin main
+          # What this branch has that main doesn't, file by file, in the version being checked.
+          changed=$(git diff --name-only origin/main...HEAD)
+          case "$BRANCH" in
+            windows) own='^(windows/|\.github/workflows/windows\.yml$)' ;;
+            mac) own='^(mac/|\.github/workflows/mac\.yml$)' ;;
+            linux) own='^(linux/|\.github/workflows/linux\.yml$)' ;;
+            *) own='^$' ;;
+          esac
+          # Generated from apps/clank by sync-store.sh: never the platform's own, even in its folder.
+          generated='^(mac|windows)/(docker-compose\.yml|VERSION)$'
+          shared=$(printf '%s\n' "$changed" | grep -v '^$' | { grep -Ev "$own" || true; printf '%s\n' "$changed" | grep -E "$generated" || true; } | sort -u)
+          if [ -n "$shared" ]; then
+            echo "::error::These files differ from main on $BRANCH. Make the change on main; it flows down to every platform:"
+            printf '%s\n' "$shared"
+            exit 1
+          fi
+          echo "$BRANCH adds nothing shared beyond main."

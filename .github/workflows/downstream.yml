@@ -1,0 +1,97 @@
+# main is the trunk. umbrel, windows, mac and linux are its downstreams: when the `clank` workflow
+# passes on main, main is merged into each of them, so a fix made once reaches every variation.
+#
+# - A clean merge is pushed straight to the platform branch.
+# - A conflict (someone changed the platform branch by hand) opens or updates a pull request
+#   main -> <branch> instead, for a person to resolve.
+# - Pushes made with GITHUB_TOKEN don't start other workflows, so the platform builds are started
+#   here by name afterwards: windows.yml once (images for every desktop and the installer), and the
+#   Mac and Linux install tests.
+name: downstream
+
+on:
+  workflow_run:
+    workflows: [clank]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: downstream
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        branch: [umbrel, windows, mac, linux]
+    outputs:
+      umbrel: ${{ steps.merge.outputs.umbrel }}
+      windows: ${{ steps.merge.outputs.windows }}
+      mac: ${{ steps.merge.outputs.mac }}
+      linux: ${{ steps.merge.outputs.linux }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ matrix.branch }}
+      - name: Merge main
+        id: merge
+        env:
+          BRANCH: ${{ matrix.branch }}
+          # The commit the clank workflow tested, not whatever main is now.
+          TESTED: ${{ github.event.workflow_run.head_sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898341+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git merge-base --is-ancestor "$TESTED" origin/main || { echo "::error::$TESTED is not on main"; exit 1; }
+          if git merge-base --is-ancestor "$TESTED" HEAD; then
+            echo "$BRANCH already has $TESTED"; echo "$BRANCH=unchanged" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if git merge --no-edit -m "Inherit main ($(git rev-parse --short "$TESTED")) into $BRANCH" "$TESTED"; then
+            git push origin "HEAD:$BRANCH"
+            echo "$BRANCH=pushed" >> "$GITHUB_OUTPUT"
+          else
+            git merge --abort
+            title="Inherit main into $BRANCH (conflict)"
+            body="main could not be merged into \`$BRANCH\` automatically. Resolve the conflict here, keeping main's version of shared files (apps/clank, caelen-clank and the generated mac/windows files): platform branches only add, they never change what main has."
+            if [ -z "$(gh pr list --base "$BRANCH" --head main --state open --json number --jq '.[].number')" ]; then
+              gh pr create --base "$BRANCH" --head main --title "$title" --body "$body"
+            fi
+            echo "$BRANCH=conflict" >> "$GITHUB_OUTPUT"
+            echo "::warning::$BRANCH has a conflict with main; a pull request is open."
+          fi
+
+  builds:
+    needs: merge
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Start the platform builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          WINDOWS: ${{ needs.merge.outputs.windows }}
+          MAC: ${{ needs.merge.outputs.mac }}
+          LINUX: ${{ needs.merge.outputs.linux }}
+        run: |
+          # Images for every desktop come from one run of windows.yml (on windows, so the installer
+          # is built too).
+          if [ "$WINDOWS" = pushed ] || [ "$MAC" = pushed ] || [ "$LINUX" = pushed ]; then
+            gh workflow run windows.yml -R "$REPO" --ref windows
+          fi
+          [ "$MAC" = pushed ] && gh workflow run mac.yml -R "$REPO" --ref mac
+          [ "$LINUX" = pushed ] && gh workflow run linux.yml -R "$REPO" --ref linux
+          true
