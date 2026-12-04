@@ -308,7 +308,7 @@ function gpus() {
 
 // Built into the image (Dockerfile, server target): not packs, so pack_list doesn't show them.
 const BUILT_IN = ["node + npm", "bun", "python3 + pip (pip install --user)", "uv", "ruff", "go", "rust (cargo, rustfmt, clippy)", "micromamba", "mise", "typescript", "prettier", "git", "git-lfs", "ripgrep", "fd", "jq", "sqlite3", "build-essential (gcc, make)", "latexmk + TeX Live (base)", "ss", "lsof"]
-const PLATFORM = process.env.CLANK_PLATFORM === "windows" ? "Windows (Docker Desktop, WSL 2)" : "Umbrel"
+const PLATFORM = { windows: "Windows (Docker Desktop, WSL 2)", mac: "macOS (Docker Desktop)" }[process.env.CLANK_PLATFORM] ?? "Umbrel"
 
 function envStatus() {
   let status = {}

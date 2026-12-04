@@ -24,7 +24,7 @@ export const openSettings = (p: Page) => {
 }
 
 const PAGES: { id: Page; label: string; icon: string }[] = [
-  // The Windows app only (hidden elsewhere): which folders on the PC the agent may use.
+  // The Windows and Mac apps only (hidden elsewhere): which folders on the computer the agent may use.
   { id: "folders", label: "Folders", icon: "folder" },
   { id: "endpoint", label: "Model endpoints", icon: "bolt" },
   { id: "git", label: "Git", icon: "branch" },
