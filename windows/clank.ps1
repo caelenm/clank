@@ -11,6 +11,7 @@
     clank.ps1 signout-all     Sign every clank window out
     clank.ps1 uninstall [-RemoveData]
                               Remove clank's containers (and with -RemoveData, its volumes and settings)
+    clank.ps1 shortcut        Add clank to the Start menu (when running from a clone, without the installer)
     clank.ps1 install-docker  (Administrator) Install WSL and Docker Desktop. Run by the installer.
 
   Your data: Docker volumes clank_* and %LOCALAPPDATA%\Clank (settings, shared folders, the .env with
@@ -159,23 +160,30 @@ function Build-Images($config) {
   $reg = if ($config["CLANK_REGISTRY"]) { $config["CLANK_REGISTRY"] } else { "ghcr.io/caelenm" }
   $src = Join-Path $DataDir "source"
   $log = Join-Path $DataDir "build.log"
+  # Run from a clone of the repo (windows\clank.ps1 next to apps\clank): build that checkout.
+  $checkout = Join-Path (Split-Path $PSScriptRoot -Parent) "apps\clank"
+  if (-not (Test-Path (Join-Path $checkout "Dockerfile"))) { $checkout = "" }
   $out = Invoke-WithProgress "Building clank $Version on this PC (first run only, 20-40 minutes)..." {
-    param($docker, $version, $reg, $src, $log)
+    param($docker, $version, $reg, $src, $log, $checkout)
     $ErrorActionPreference = "Continue"
-    Remove-Item -Recurse -Force $src -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory -Path $src | Out-Null
-    $tgz = Join-Path $src "clank.tar.gz"
-    Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/caelenm/clank/archive/refs/tags/v$version.tar.gz" -OutFile $tgz
-    & tar.exe -xzf $tgz -C $src --strip-components=1
-    if ($LASTEXITCODE) { "unpacking the source failed"; return }
+    $context = $checkout
+    if (-not $context) {
+      Remove-Item -Recurse -Force $src -ErrorAction SilentlyContinue
+      New-Item -ItemType Directory -Path $src | Out-Null
+      $tgz = Join-Path $src "clank.tar.gz"
+      Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/caelenm/clank/archive/refs/tags/v$version.tar.gz" -OutFile $tgz
+      & tar.exe -xzf $tgz -C $src --strip-components=1
+      if ($LASTEXITCODE) { "unpacking the source failed"; return }
+      $context = Join-Path $src "apps\clank"
+    }
     foreach ($t in "egress", "gateway", "speech", "server") {
       & $docker image inspect "$reg/clank-${t}:$version" *> $null
       if ($LASTEXITCODE -eq 0) { continue }
-      & $docker build --target $t -t "$reg/clank-${t}:$version" (Join-Path $src "apps\clank") *>> $log
+      & $docker build --target $t -t "$reg/clank-${t}:$version" $context *>> $log
       if ($LASTEXITCODE) { "building $t failed (see $log)"; return }
     }
-    Remove-Item -Recurse -Force $src -ErrorAction SilentlyContinue
-  } @($Docker, $Version, $reg, $src, $log)
+    if (-not $checkout) { Remove-Item -Recurse -Force $src -ErrorAction SilentlyContinue }
+  } @($Docker, $Version, $reg, $src, $log, $checkout)
   return $out
 }
 
@@ -323,5 +331,17 @@ switch ($Command) {
     if ($RemoveData) { Remove-Item -Recurse -Force $DataDir -ErrorAction SilentlyContinue }
   }
   "install-docker" { Install-Docker }
-  default { Write-Output "usage: clank.ps1 [open|stop|status|logs [service]|apply|signout-all|uninstall [-RemoveData]]"; exit 2 }
+  "shortcut" {
+    # Without the installer (running from a clone): a Start menu entry that opens clank from here.
+    $lnk = Join-Path ([Environment]::GetFolderPath("Programs")) "clank.lnk"
+    $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+    $s.TargetPath = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
+    $s.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File `"$PSCommandPath`" open"
+    $s.WorkingDirectory = $PSScriptRoot
+    $s.IconLocation = Join-Path $PSScriptRoot "clank.ico"
+    $s.Description = "A coding agent, sandboxed in Docker"
+    $s.Save()
+    Write-Output "Start menu: $lnk"
+  }
+  default { Write-Output "usage: clank.ps1 [open|shortcut|stop|status|logs [service]|apply|signout-all|uninstall [-RemoveData]]"; exit 2 }
 }
