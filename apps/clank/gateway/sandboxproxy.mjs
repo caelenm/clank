@@ -1,0 +1,121 @@
+// The gateway's sandbox-side port: how the agent's container uses the model endpoints and git
+// remotes without ever holding their keys and tokens.
+//
+//   /llm/<providerID>/<path>   -> that endpoint's URL + <path>, with its API key and headers
+//   /git/<remoteID>/<path>     -> that remote's URL + <path>, with its token; git's smart HTTP
+//                                 and Git LFS only (info/refs, git-upload-pack, git-receive-pack,
+//                                 info/lfs/...), not the host's web pages or API
+//
+// opencode's provider blocks point at /llm/ (settings.mjs providerBlock), and git reaches
+// remotes through /git/ (gitconfig url.insteadOf), so the keys stay in the gateway's state volume,
+// which the agent's container doesn't mount. The agent can still use them, through this port, for
+// what they're for (a model call, a push); it can't read them, so it can't take them anywhere else.
+//
+// Only the sandbox network may connect. Requests go out with the gateway's own fetch, so the network
+// kill switch (killswitch.mjs) applies.
+import http from "node:http"
+import { Readable } from "node:stream"
+import { inCidr, normalizeAddress } from "./netguard.mjs"
+import { parseUrl } from "./settings.mjs"
+
+const HOP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authorization", "transfer-encoding", "upgrade", "te", "trailer", "host", "content-length"])
+// Never forwarded from the sandbox: credentials are the gateway's to add.
+const DROP = new Set([...HOP, "authorization", "cookie", "x-api-key", "api-key"])
+
+/** git's smart HTTP and Git LFS, relative to the remote's URL (owner/repo(.git)/...). */
+export function gitPathAllowed(rest, search) {
+  if (/(^|\/)info\/refs$/.test(rest)) return /^\?service=git-(upload|receive)-pack$/.test(search)
+  if (/(^|\/)git-(upload|receive)-pack$/.test(rest)) return search === ""
+  return /(^|\/)info\/lfs\/(objects\/batch|locks(\/.*)?)$/.test(rest)
+}
+
+/**
+ * Where a sandbox request goes, or a [status, message] refusal. `endpoints` are settings'
+ * public endpoints, `remote(id)` a saved git remote.
+ */
+export function route(url, { endpoints, remote }) {
+  const m = /^\/(llm|git)\/([\w.-]{1,100})\/(.*)$/.exec(url.pathname)
+  if (!m) return [404, "not found"]
+  const [, kind, id, rest] = m
+  // URL parsing already resolved ./ and ../, so `rest` stays under the base path.
+  if (rest.split("/").some((seg) => seg === ".." || seg === "." || /%2e/i.test(seg) || /%2f/i.test(seg))) return [400, "bad path"]
+  if (kind === "llm") {
+    const e = endpoints.find((x) => x.providerID === id)
+    const base = e && parseUrl(e.baseURL)
+    if (!base) return [404, `no model endpoint ${id}`]
+    return { kind, target: new URL(`${base.href.replace(/\/+$/, "")}/${rest}${url.search}`), endpoint: e }
+  }
+  const r = remote(id)
+  const base = r && parseUrl(r.baseURL)
+  if (!base) return [404, `no git remote ${id}`]
+  if (!gitPathAllowed(rest, url.search)) return [403, "only git's own requests go through here"]
+  return { kind, target: new URL(`${base.href.replace(/\/+$/, "")}/${rest}${url.search}`), remote: r }
+}
+
+export function createSandboxProxy({ port = 8090, settings, sandboxCidrs, log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
+  const fromSandbox = (address) => {
+    const a = normalizeAddress(address)
+    return sandboxCidrs().some((cidr) => inCidr(a, cidr))
+  }
+  const server = http.createServer(async (req, res) => {
+    const fail = (status, message) => {
+      if (!res.headersSent) res.writeHead(status, { "content-type": "text/plain; charset=utf-8" })
+      res.end(message)
+    }
+    if (!fromSandbox(req.socket.remoteAddress)) {
+      log.warn?.(`sandbox port: refused ${req.method} from ${normalizeAddress(req.socket.remoteAddress)}`)
+      return fail(403, "forbidden")
+    }
+    let url
+    try {
+      url = new URL(req.url ?? "/", "http://sandbox")
+    } catch {
+      return fail(400, "bad request")
+    }
+    const r = route(url, { endpoints: settings.endpoints(), remote: settings.remote })
+    if (Array.isArray(r)) return fail(...r)
+
+    const headers = {}
+    for (const [k, v] of Object.entries(req.headers)) if (!DROP.has(k) && v !== undefined) headers[k] = Array.isArray(v) ? v.join(", ") : v
+    if (r.kind === "llm") {
+      for (const [k, v] of Object.entries(r.endpoint.headers ?? {})) headers[k.toLowerCase()] = v
+      const key = settings.apiKey(r.endpoint.id)
+      if (key) headers.authorization = `Bearer ${key}`
+    } else {
+      const token = settings.token(r.remote)
+      if (token) headers.authorization = "Basic " + Buffer.from(`${r.remote.username || "git"}:${token}`).toString("base64")
+    }
+
+    const controller = new AbortController()
+    res.on("close", () => controller.abort())
+    let up
+    try {
+      const hasBody = req.method !== "GET" && req.method !== "HEAD"
+      up = await fetchImpl(r.target, {
+        method: req.method,
+        headers,
+        body: hasBody ? Readable.toWeb(req) : undefined,
+        duplex: hasBody ? "half" : undefined,
+        redirect: "manual",
+        signal: controller.signal,
+      })
+    } catch (error) {
+      log.warn?.(`sandbox port: ${r.kind} ${r.target.host}: ${error.message}`)
+      return fail(502, `${r.target.host} can't be reached: ${error.message}`)
+    }
+    const out = {}
+    up.headers.forEach((v, k) => {
+      if (!HOP.has(k) && k !== "set-cookie" && k !== "content-encoding") out[k] = v
+    })
+    // A redirect must not carry the key to wherever it points: the client sees it as is.
+    res.writeHead(up.status, out)
+    if (!up.body) return res.end()
+    Readable.fromWeb(up.body).on("error", () => res.destroy()).pipe(res)
+  })
+  server.requestTimeout = 0
+  server.headersTimeout = 60_000
+  return {
+    start: () => new Promise((resolve) => server.listen(port, "0.0.0.0", () => (log.info?.(`sandbox port :${server.address().port} (model endpoints and git, keys added here)`), resolve(server.address().port)))),
+    close: () => server.close(),
+  }
+}

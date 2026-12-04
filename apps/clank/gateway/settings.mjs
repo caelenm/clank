@@ -370,7 +370,12 @@ export function modelFacts(m) {
   return out
 }
 
-export function providerBlock(endpoint, keyFile) {
+/**
+ * opencode's provider block for one endpoint. With `proxied` (the gateway's sandbox-side address
+ * for it, see sandboxproxy.mjs), opencode talks to the gateway, which adds the key and headers:
+ * the agent's container never holds them. Without it (tests), the key is a {file:} reference.
+ */
+export function providerBlock(endpoint, keyFile, proxied) {
   const models = {}
   for (const m of endpoint.models) {
     if (!m.id) continue
@@ -399,6 +404,7 @@ export function providerBlock(endpoint, keyFile) {
     }
     models[m.id] = entry
   }
+  if (proxied) return { npm: "@ai-sdk/openai-compatible", name: endpoint.name || "Model endpoint", options: { baseURL: proxied, apiKey: "clank" }, models }
   const options = { baseURL: endpoint.baseURL.replace(/\/+$/, "") }
   if (endpoint.hasKey) options.apiKey = `{file:${keyFile}}`
   if (endpoint.headers && Object.keys(endpoint.headers).length) options.headers = { ...endpoint.headers }
@@ -432,13 +438,13 @@ export function modelIDFor(ref, providerID) {
  * Writes one provider block per endpoint (the first as "clank", the rest "clank-<id>") and the
  * global model and small_model. `providers` is [{ providerID, endpoint, keyFile }].
  */
-export function mergeProviders(current, providers, defaultModel = "", smallModel = "") {
+export function mergeProviders(current, providers, defaultModel = "", smallModel = "", sandboxUrl = "") {
   const next = { ...current }
   next.$schema ??= "https://opencode.ai/config.json"
   next.provider = { ...(current.provider ?? {}) }
   const ids = new Set()
   for (const { providerID, endpoint, keyFile } of providers) {
-    if (endpoint.baseURL) next.provider[providerID] = providerBlock(endpoint, keyFile)
+    if (endpoint.baseURL) next.provider[providerID] = providerBlock(endpoint, keyFile, sandboxUrl ? llmProxyUrl(sandboxUrl, providerID) : undefined)
     else delete next.provider[providerID]
     for (const m of endpoint.models ?? []) if (m.id) ids.add(`${providerID}/${m.id}`)
   }
@@ -454,6 +460,11 @@ export function mergeProviders(current, providers, defaultModel = "", smallModel
   else if (String(next.small_model ?? "").startsWith(`${PROVIDER_ID}/`) || providers.some((p) => String(next.small_model ?? "").startsWith(`${p.providerID}/`))) delete next.small_model
   return next
 }
+
+/** Where the agent's container reaches an endpoint through the gateway. */
+export const llmProxyUrl = (sandboxUrl, providerID) => `${sandboxUrl.replace(/\/+$/, "")}/llm/${providerID}`
+/** Where the agent's container reaches a git remote through the gateway (git `insteadOf`). */
+export const gitProxyUrl = (sandboxUrl, remoteID) => `${sandboxUrl.replace(/\/+$/, "")}/git/${remoteID}/`
 
 /** The original single-endpoint version, kept for callers and tests. */
 export function mergeOpencodeConfig(current, endpoint, keyFile) {
@@ -505,11 +516,12 @@ export const GIT_IGNORE = "# Written by the clank gateway: clank's chat uploads 
 
 const gitQuote = (v) => `"${String(v).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, " ")}"`
 
-export function gitconfig(remotes, identityDir) {
+export function gitconfig(remotes, identityDir, sandboxUrl = "") {
   const lines = [
     "# Written by the clank gateway (Settings -> Git). Edits here are overwritten.",
-    "[credential]",
-    "\thelper = store --file=/config/git-credentials",
+    // With sandboxUrl, tokens stay in the gateway: git reaches each remote's host through it
+    // (url.insteadOf below) and the gateway adds the token. Otherwise (tests) git's credential store.
+    ...(sandboxUrl ? [] : ["[credential]", "\thelper = store --file=/config/git-credentials"]),
     "[init]",
     "\tdefaultBranch = main",
     "[safe]",
@@ -526,6 +538,13 @@ export function gitconfig(remotes, identityDir) {
     lines.push("[user]")
     if (fallback.commitName) lines.push(`\tname = ${gitQuote(fallback.commitName)}`)
     if (fallback.commitEmail) lines.push(`\temail = ${gitQuote(fallback.commitEmail)}`)
+  }
+  if (sandboxUrl) {
+    for (const r of remotes) {
+      const url = parseUrl(r.baseURL)
+      if (!url) continue
+      lines.push(`[url ${gitQuote(gitProxyUrl(sandboxUrl, r.id))}]`, `\tinsteadOf = ${gitQuote(url.href.replace(/\/*$/, "/"))}`)
+    }
   }
   for (const r of remotes) {
     const url = parseUrl(r.baseURL)
@@ -548,13 +567,42 @@ export function identityConfig(remote) {
 // ---------------------------------------------------------------------------------------------
 // The store
 
-export function createSettings({ stateDir, configDir, egressDir, log = console }) {
+/**
+ * Before clank 0.4.25 the model keys and git tokens sat in /config, which the agent's container
+ * mounts. Moves them to the gateway's state volume (once; a key already there wins).
+ */
+export function moveSecrets(configDir, stateDir, log = console) {
+  const moves = [[path.join(configDir, "git-credentials"), path.join(stateDir, "git-credentials")]]
+  const oldDir = path.join(configDir, "secrets")
+  try {
+    for (const name of fs.readdirSync(oldDir)) if (name.startsWith("llm-api-key")) moves.push([path.join(oldDir, name), path.join(stateDir, "secrets", name)])
+  } catch {}
+  for (const [from, to] of moves) {
+    try {
+      if (!fs.existsSync(from)) continue
+      if (!fs.existsSync(to) && fs.statSync(from).size > 0) {
+        fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 })
+        fs.writeFileSync(to, fs.readFileSync(from), { mode: 0o600 })
+      }
+      fs.rmSync(from, { force: true })
+      log.info?.(`moved ${path.basename(from)} out of the agent's reach`)
+    } catch (error) {
+      log.warn?.(`moving ${from}: ${error.message}`)
+    }
+  }
+}
+
+export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = "", log = console }) {
   const file = path.join(stateDir, "settings.json")
-  const keyFile = path.join(configDir, "secrets", "llm-api-key")
-  const keyFileFor = (id) => (!id || id === PROVIDER_ID ? keyFile : path.join(configDir, "secrets", `llm-api-key-${id}`))
+  // With sandboxUrl, the model keys and git tokens live in the gateway's own volume, which the
+  // agent's container doesn't mount (sandboxproxy.mjs adds them to its requests).
+  const secretDir = sandboxUrl ? path.join(stateDir, "secrets") : path.join(configDir, "secrets")
+  const keyFile = path.join(secretDir, "llm-api-key")
+  const keyFileFor = (id) => (!id || id === PROVIDER_ID ? keyFile : path.join(secretDir, `llm-api-key-${id}`))
   const sttKeyFile = path.join(stateDir, "stt-api-key")
   const ttsKeyFile = path.join(stateDir, "tts-api-key")
-  const credFile = path.join(configDir, "git-credentials")
+  const credFile = sandboxUrl ? path.join(stateDir, "git-credentials") : path.join(configDir, "git-credentials")
+  if (sandboxUrl) moveSecrets(configDir, stateDir, log)
   const gitFile = path.join(configDir, "gitconfig")
   const identityDir = path.join(configDir, "git")
   const opencodeFile = path.join(configDir, "opencode", "opencode.json")
@@ -653,7 +701,7 @@ export function createSettings({ stateDir, configDir, egressDir, log = console }
         writeFileAtomic(path.join(identityDir, `identity-${r.id}.conf`), identityConfig(r))
     }
     writeFileAtomic(path.join(identityDir, "ignore"), GIT_IGNORE)
-    writeFileAtomic(gitFile, gitconfig(state.remotes, identityDir))
+    writeFileAtomic(gitFile, gitconfig(state.remotes, identityDir, sandboxUrl))
     // Drop credentials for hosts no remote uses any more.
     const keep = new Set(state.remotes.map((r) => credentialKey(r.baseURL)))
     for (const key of [...creds.keys()]) if (!keep.has(key)) creds.delete(key)
@@ -689,7 +737,7 @@ export function createSettings({ stateDir, configDir, egressDir, log = console }
     const current = readJson(opencodeFile, {})
     const p = state.personalization
     const providers = allEndpoints().map(({ providerID, endpoint, keyFile }) => ({ providerID, endpoint, keyFile }))
-    const merged = rememberRule(mergeProviders(current, providers, state.defaultModel, state.smallModel), p.useMemories && p.agentMemories)
+    const merged = rememberRule(mergeProviders(current, providers, state.defaultModel, state.smallModel, sandboxUrl), p.useMemories && p.agentMemories)
     const withFeatures = featureConfig(merged, {
       subagents: state.subagents,
       search: state.search,

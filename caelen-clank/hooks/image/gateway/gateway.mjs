@@ -36,6 +36,7 @@ import { installKillSwitch } from "./killswitch.mjs"
 import { createIncognito, isIncognito } from "./incognito.mjs"
 import { createLocalAuth, hostAllowed, parseAllowedHosts, LOCKED_HTML, PAIR_HTML, PAIR_JS } from "./localauth.mjs"
 import { createFolders } from "./folders.mjs"
+import { createSandboxProxy } from "./sandboxproxy.mjs"
 
 const env = process.env
 const PORT = Number(env.PORT ?? 8080)
@@ -69,6 +70,9 @@ const settings = createSettings({
   stateDir: env.CLANK_STATE_DIR ?? "/state",
   configDir: env.CLANK_CONFIG_DIR ?? "/config",
   egressDir: env.CLANK_EGRESS_DIR ?? "/egress",
+  // The agent's container reaches model endpoints and git remotes through the gateway, which adds
+  // the keys (sandboxproxy.mjs): its name on the sandbox network. Empty turns that off (tests).
+  sandboxUrl: env.CLANK_SANDBOX_URL ?? "http://clank-gateway:8090",
   log,
 })
 settings.writeAll()
@@ -1309,6 +1313,8 @@ server.headersTimeout = 60_000
 server.keepAliveTimeout = 65_000
 
 await guard.start()
+if (env.CLANK_SANDBOX_URL !== "")
+  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, sandboxCidrs: () => guard.cidrs(), log }).start()
 // Installed packs decide which extra registries "Registries only" opens; the server may still be starting.
 ;(async () => {
   for (let i = 0; i < 30; i++) {

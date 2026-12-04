@@ -37,8 +37,8 @@ api GET /clank/api/settings | grep -q "$TOKEN" && fail "settings API leaks the t
 who=$(api POST "/clank/api/remotes/$RID/test" | json "d.get('login','')")
 [ "$who" = "$GUSER" ] && pass "Test connection: signed in as $who" || fail "Test connection: '$who'"
 api GET "/clank/api/remotes/$RID/repos" | grep -q '"clank/hello"' && pass "repo picker lists clank/hello" || fail "repo not listed"
-mode=$(docker exec "$SERVER" stat -c %a /config/git-credentials)
-[ "$mode" = 600 ] && pass "/config/git-credentials is mode 600" || fail "credentials mode $mode"
+docker exec "$SERVER" test -e /config/git-credentials && fail "/config/git-credentials exists in the server" || pass "no git-credentials in the server"
+docker exec "$SERVER" grep -rqs "$TOKEN" /config /home/oc /workspace /etc /opt/packages 2>/dev/null && fail "the token is readable in the server" || pass "the token is nowhere the agent can read"
 
 echo "2. Clone and branch (internet off)"
 docker exec "$SERVER" rm -rf /workspace/clank/hello

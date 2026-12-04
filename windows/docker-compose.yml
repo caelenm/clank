@@ -86,7 +86,12 @@ services:
       - egress-log:/egress-log:ro
       - memory:/memory
       - policy:/policy
-    networks: [default, sandbox, voice]
+    networks:
+      default:
+      voice:
+      # The server reaches the model endpoints and git through it here (port 8090, keys added).
+      sandbox:
+        aliases: [clank-gateway]
 
   server:
     <<: *hardening
@@ -102,8 +107,8 @@ services:
       HTTPS_PROXY: http://clank-egress:3128
       http_proxy: http://clank-egress:3128
       https_proxy: http://clank-egress:3128
-      NO_PROXY: localhost,127.0.0.1
-      no_proxy: localhost,127.0.0.1
+      NO_PROXY: localhost,127.0.0.1,clank-gateway
+      no_proxy: localhost,127.0.0.1,clank-gateway
       TZ: ${TZ:-UTC}
       OPENCODE_TRUSTED_PROJECTS: /etc/clank-policy/trusted-projects.json
       OPENCODE_FLAGS: todo

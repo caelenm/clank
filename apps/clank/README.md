@@ -65,10 +65,10 @@ browser ─▶ Umbrel app proxy (login) ─▶ gateway:8080 ─▶ server:4096 (
 | Folder (`${APP_DATA_DIR}/data/…`) | Mounted in | Holds |
 |---|---|---|
 | `workspace` | server (rw), gateway (ro) | repos, at `/workspace/<owner>/<repo>` |
-| `config` | server, gateway | `opencode/opencode.json`, sessions (`data/`), `gitconfig`, `git-credentials`, `secrets/` |
+| `config` | server, gateway | `opencode/opencode.json`, sessions (`data/`), `gitconfig`, `secrets/` (MCP servers' secrets only) |
 | `home` | server | `/home/oc`: shell history, caches |
 | `packages` | server | `/opt/packages`: `pip install`, `uv tool install`, `npm i -g`, `cargo install`, `go install`, `micromamba install -c conda-forge …` survive updates |
-| `gateway` | gateway | clank's own settings, memories, trusted repos (no secrets except the speech keys) |
+| `gateway` | gateway | clank's own settings, memories, trusted repos, and the secrets the agent must not read: model endpoint keys, git tokens, speech keys |
 | `egress` | gateway (rw), egress (ro) | Squid's rules. The server never sees this folder |
 | `speech` | gateway (rw), speech (ro) | downloaded speech models (not backed up) |
 | `memory` | gateway (rw), server (ro, `/etc/clank-memory`) | memories as the model sees them |
@@ -261,6 +261,15 @@ at run time, no `apt` at run time.
   Gitea's and GitHub's text is labelled untrusted. If a push isn't watched, the toast says why. A
   badge in the session's top bar shows the state, and a failure to poll it (a token that can't read
   Actions, a host that's down) rather than staying quiet.
+- **Keys and tokens stay out of the sandbox.** Model endpoint keys and git tokens live in the
+  gateway's own volume, which the server doesn't mount. opencode's provider blocks point at the
+  gateway's sandbox-side port (`http://clank-gateway:8090/llm/<provider>`), and git reaches each
+  saved remote through it (`url.insteadOf` in the gitconfig, `/git/<remote>/`). The gateway adds the
+  key or token on the way out (`gateway/sandboxproxy.mjs`), accepts only the sandbox network, and
+  forwards only git's smart HTTP and LFS requests for remotes, not the host's web pages or API. So
+  the agent can use them for what they're for (a model call, a push) but can't read them or take
+  them anywhere else. Keys from before 0.4.25 are moved out of `/config` on the first start.
+  Secrets for MCP servers stay in `/config/secrets`: local MCP servers run in the server and need them.
 - **Secrets stay out of what you read.** The agent works with whatever credential it was given, so
   the model's context keeps it, but every copy a person can see is scrubbed as it is rendered: the
   transcript (your prompts, replies, tool rows and their output), the Terminal panel, the side

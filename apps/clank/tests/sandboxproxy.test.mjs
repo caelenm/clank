@@ -1,0 +1,135 @@
+// The gateway's sandbox port (keys added there, never in the agent's container):
+// node --test apps/clank/tests/sandboxproxy.test.mjs
+import test from "node:test"
+import assert from "node:assert/strict"
+import fs from "node:fs"
+import http from "node:http"
+import os from "node:os"
+import path from "node:path"
+import { createSandboxProxy, gitPathAllowed, route } from "../gateway/sandboxproxy.mjs"
+import { createSettings, gitconfig, mergeProviders, moveSecrets, providerBlock } from "../gateway/settings.mjs"
+
+const endpoints = [{ id: "clank", providerID: "clank", baseURL: "https://api.example/v1", headers: { "X-Org": "o" } }]
+const remotes = { gh: { id: "gh", baseURL: "https://github.com", username: "me" }, sub: { id: "sub", baseURL: "https://git.example/gitea" } }
+const remote = (id) => remotes[id]
+const r = (p) => route(new URL(p, "http://sandbox"), { endpoints, remote })
+
+test("routes: model endpoints and git, nothing else", () => {
+  assert.equal(r("/llm/clank/chat/completions").target.href, "https://api.example/v1/chat/completions")
+  assert.equal(r("/llm/clank/models?x=1").target.href, "https://api.example/v1/models?x=1")
+  assert.equal(r("/llm/nope/models")[0], 404)
+  assert.equal(r("/git/gh/me/repo.git/info/refs?service=git-upload-pack").target.href, "https://github.com/me/repo.git/info/refs?service=git-upload-pack")
+  assert.equal(r("/git/sub/o/r.git/git-receive-pack").target.href, "https://git.example/gitea/o/r.git/git-receive-pack")
+  assert.equal(r("/git/gh/me/repo.git/info/lfs/objects/batch").kind, "git")
+  assert.equal(r("/git/gh/api/user")[0], 403, "not the host's API")
+  assert.equal(r("/git/gh/me/repo/info/refs?service=evil")[0], 403)
+  assert.equal(r("/git/gh/settings/tokens")[0], 403)
+  assert.equal(r("/other")[0], 404)
+  // ../ is resolved by URL parsing before routing: it can't leave a base path, and what it lands on
+  // is checked like any other request.
+  assert.equal(r("/llm/clank/../../git/gh/x")[0], 403)
+  // Encoded dots are decoded and resolved the same way (here to /llm/admin: no such route).
+  assert.equal(r("/llm/clank/%2e%2e/admin")[0], 404)
+  // An encoded slash would reach the endpoint as a different path than the one checked.
+  assert.equal(r("/llm/clank/a%2fb")[0], 400)
+})
+
+test("git paths: smart HTTP and LFS only", () => {
+  assert.ok(gitPathAllowed("o/r.git/info/refs", "?service=git-receive-pack"))
+  assert.ok(gitPathAllowed("o/r/git-upload-pack", ""))
+  assert.ok(!gitPathAllowed("o/r/git-upload-pack", "?x=1"))
+  assert.ok(!gitPathAllowed("o/r/info/refs", ""))
+  assert.ok(gitPathAllowed("o/r.git/info/lfs/locks/verify", ""))
+  assert.ok(!gitPathAllowed("o/r/raw/main/secret", ""))
+})
+
+test("opencode config and git config carry no secrets when proxied", () => {
+  const e = { name: "E", baseURL: "https://api.example/v1", hasKey: true, headers: { "x-key": "s" }, models: [{ id: "m" }] }
+  const block = providerBlock(e, "/config/secrets/k", "http://clank-gateway:8090/llm/clank")
+  assert.deepEqual(block.options, { baseURL: "http://clank-gateway:8090/llm/clank", apiKey: "clank" })
+  const merged = mergeProviders({}, [{ providerID: "clank", endpoint: e, keyFile: "/x" }], "", "", "http://clank-gateway:8090")
+  assert.doesNotMatch(JSON.stringify(merged), /secrets|x-key/)
+  const cfg = gitconfig([{ id: "gh", baseURL: "https://github.com" }], "/config/git", "http://clank-gateway:8090")
+  assert.doesNotMatch(cfg, /credential|git-credentials/)
+  assert.match(cfg, /\[url "http:\/\/clank-gateway:8090\/git\/gh\/"\]\n\tinsteadOf = "https:\/\/github\.com\/"/)
+  assert.match(cfg, /excludesFile = [\\/]config[\\/]git[\\/]ignore/)
+})
+
+test("settings with a sandbox URL keep keys and tokens out of /config, and move old ones", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-sp-"))
+  fs.mkdirSync(`${dir}/config/secrets`, { recursive: true })
+  fs.writeFileSync(`${dir}/config/secrets/llm-api-key`, "sk-old")
+  fs.writeFileSync(`${dir}/config/secrets/mcp-x-TOKEN`, "mcp")
+  fs.writeFileSync(`${dir}/config/git-credentials`, "https://me:ghp_old@github.com\n")
+  const s = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, sandboxUrl: "http://clank-gateway:8090", log: {} })
+  assert.ok(!fs.existsSync(`${dir}/config/secrets/llm-api-key`))
+  assert.ok(!fs.existsSync(`${dir}/config/git-credentials`))
+  assert.ok(fs.existsSync(`${dir}/config/secrets/mcp-x-TOKEN`), "MCP secrets stay (local MCP servers need them)")
+  assert.equal(s.apiKey("clank"), "sk-old")
+  s.setClients(["10.1.0.0/24"])
+  s.setEndpoint({ baseURL: "https://api.example/v1", apiKey: "sk-new", models: [{ id: "m" }], defaultModel: "m" })
+  const r = s.saveRemote({ type: "github", username: "me", token: "ghp_new" })
+  s.writeAll()
+  const everything = (d) => fs.readdirSync(d, { recursive: true }).filter((f) => fs.statSync(path.join(d, f)).isFile()).map((f) => fs.readFileSync(path.join(d, f), "utf8")).join("\n")
+  const config = everything(`${dir}/config`)
+  assert.doesNotMatch(config, /sk-new|sk-old|ghp_new|ghp_old/)
+  assert.equal(s.apiKey("clank"), "sk-new")
+  assert.equal(s.token(r), "ghp_new")
+  // Run twice: nothing left to move, nothing lost.
+  moveSecrets(`${dir}/config`, `${dir}/state`, {})
+  assert.equal(s.apiKey("clank"), "sk-new")
+})
+
+async function listen(handler) {
+  const srv = http.createServer(handler)
+  await new Promise((ok) => srv.listen(0, "127.0.0.1", ok))
+  return srv
+}
+
+test("the proxy adds the key, drops the sandbox's own, streams, and refuses other networks", async () => {
+  const seen = []
+  const upstream = await listen((req, res) => {
+    let body = ""
+    req.on("data", (c) => (body += c))
+    req.on("end", () => {
+      seen.push({ url: req.url, auth: req.headers.authorization, org: req.headers["x-org"], body })
+      res.writeHead(200, { "content-type": "text/event-stream", "set-cookie": "a=b" })
+      res.write("data: 1\n\n")
+      res.end("data: [DONE]\n\n")
+    })
+  })
+  const base = `http://127.0.0.1:${upstream.address().port}/v1`
+  const settings = {
+    endpoints: () => [{ id: "clank", providerID: "clank", baseURL: base, headers: { "X-Org": "o" } }],
+    remote: (id) => (id === "gh" ? { id, baseURL: `http://127.0.0.1:${upstream.address().port}`, username: "me" } : undefined),
+    apiKey: () => "sk-secret",
+    token: () => "ghp_secret",
+  }
+  let cidrs = ["127.0.0.0/8"]
+  const proxy = createSandboxProxy({ port: 0, settings, sandboxCidrs: () => cidrs, log: {} })
+  const at = `http://127.0.0.1:${await proxy.start()}`
+  try {
+    const res = await fetch(`${at}/llm/clank/chat/completions`, {
+      method: "POST",
+      headers: { authorization: "Bearer agent-made-up", "content-type": "application/json" },
+      body: JSON.stringify({ stream: true }),
+    })
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get("set-cookie"), null)
+    assert.equal(await res.text(), "data: 1\n\ndata: [DONE]\n\n")
+    assert.deepEqual(seen.at(-1), { url: "/v1/chat/completions", auth: "Bearer sk-secret", org: "o", body: '{"stream":true}' })
+
+    const git = await fetch(`${at}/git/gh/me/r.git/info/refs?service=git-upload-pack`)
+    assert.equal(git.status, 200)
+    assert.equal(seen.at(-1).auth, "Basic " + Buffer.from("me:ghp_secret").toString("base64"))
+    assert.equal((await fetch(`${at}/git/gh/api/user`)).status, 403)
+
+    cidrs = ["10.9.0.0/24"]
+    assert.equal((await fetch(`${at}/llm/clank/models`)).status, 403, "not from the sandbox")
+    cidrs = []
+    assert.equal((await fetch(`${at}/llm/clank/models`)).status, 403, "sandbox not known yet: closed")
+  } finally {
+    proxy.close()
+    upstream.close()
+  }
+})

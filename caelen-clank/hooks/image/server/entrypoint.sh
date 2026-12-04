@@ -13,9 +13,9 @@ mkdir -p /workspace/.chats/uploads /workspace/.chats/files
 [ -f /config/opencode/opencode.json ] || cp /opt/clank/opencode.default.json /config/opencode/opencode.json
 
 if [ ! -f /config/gitconfig ]; then
+  # The gateway rewrites this at its start, with each remote reached through it (tokens added
+  # there, never stored here: gateway/sandboxproxy.mjs).
   cat > /config/gitconfig <<'CFG'
-[credential]
-	helper = store --file=/config/git-credentials
 [init]
 	defaultBranch = main
 [safe]
