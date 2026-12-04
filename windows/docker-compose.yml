@@ -71,6 +71,7 @@ services:
       # The host helper (clank-host.ps1): Settings → Folders. Only the gateway gets its token.
       CLANK_HOST_URL: http://host.docker.internal:${CLANK_HOST_PORT:-8518}
       CLANK_HOST_TOKEN: ${CLANK_HOST_TOKEN:?}
+      CLANK_PLATFORM: windows
       CLANK_SERVER_URL: http://clank-server:4096
       CLANK_EGRESS_HOST: clank-egress
       CLANK_PROXY_HOST: ""
