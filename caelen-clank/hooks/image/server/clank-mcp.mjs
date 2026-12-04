@@ -120,7 +120,7 @@ const TOOLS = [
   {
     name: "kiwix_search",
     description:
-      "Look up facts in the offline English Wikipedia on this Umbrel (Kiwix), for people, places, organisations, history, " +
+      "Look up facts in the offline English Wikipedia on this machine (Kiwix), for people, places, organisations, history, " +
       "science, animals and definitions. It finds the article, reads it, and returns the intro and the sections that answer " +
       "the question; if the first match is weak it returns the top 3 matches. Use it for facts instead of guessing, especially " +
       "in fully offline mode. query is ONLY the subject's name, like a Wikipedia article title: 'Canada', 'Nova Scotia', " +
@@ -306,6 +306,10 @@ function gpus() {
   return found.length ? found : "none"
 }
 
+// Built into the image (Dockerfile, server target): not packs, so pack_list doesn't show them.
+const BUILT_IN = ["node + npm", "bun", "python3 + pip (pip install --user)", "uv", "ruff", "go", "rust (cargo, rustfmt, clippy)", "micromamba", "mise", "typescript", "prettier", "git", "git-lfs", "ripgrep", "fd", "jq", "sqlite3", "build-essential (gcc, make)", "latexmk + TeX Live (base)", "ss", "lsof"]
+const PLATFORM = process.env.CLANK_PLATFORM === "windows" ? "Windows (Docker Desktop, WSL 2)" : "Umbrel"
+
 function envStatus() {
   let status = {}
   try {
@@ -313,18 +317,23 @@ function envStatus() {
   } catch {}
   const list = packs()
   return {
+    platform: PLATFORM,
     internet: status.internet ?? "unknown",
     meaning:
       { off: "Only the model endpoint, git hosts and the hosts below are reachable.", registries: "Package registries (listed) and the hosts below are reachable; the rest of the web isn't.", on: "Any public host on ports 80 and 443." }[status.internet] ??
       "Unknown (the gateway hasn't written its status yet).",
     alwaysReachable: status.alwaysReachable ?? [],
     registries: status.registries ?? [],
+    builtIn: BUILT_IN,
     packs: {
       installed: list.packs.filter((p) => p.installed).map((p) => ({ id: p.id, version: p.installed.version, commands: p.installed.bin })),
       available: list.packs.filter((p) => !p.installed).map((p) => p.id),
     },
     freeDiskGB: { "/opt/packages": freeGB("/opt/packages"), "/workspace": freeGB(WORKSPACE) },
     gpu: gpus(),
+    sandbox:
+      "No DNS: every connection goes through the HTTP proxy in HTTPS_PROXY (git over SSH, raw sockets and tools that ignore the proxy can't connect; use HTTPS remotes). " +
+      "Read-only system: write only under /workspace, /tmp, /home/oc, /config and /opt/packages. No root, no capabilities (no strace, ptrace or low ports).",
     howTo: "Missing toolchain: pack_request. Host refused with 403: egress_request, or ask the user to change Internet in Settings. Language versions pinned by the repo: mise is installed (mise install).",
   }
 }

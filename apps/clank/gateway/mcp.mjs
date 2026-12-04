@@ -2,8 +2,9 @@
 // the user's opencode.json as plain `mcp` entries. clank remembers which entries it manages (in
 // its own settings, not as a marker in opencode.json), so it updates and removes only those.
 //
-//   secrets   /config/secrets/mcp-<id>-<NAME> (0600), referenced as {file:…}: as readable to
-//             the agent's shell as the git token is, so use scoped tokens
+//   secrets   /config/secrets/mcp-<id>-<NAME> (0600), referenced as {file:…}: readable by the
+//             agent's shell (local MCP servers run in its container), so use scoped tokens. Model
+//             keys and git tokens aren't: the gateway holds them (sandboxproxy.mjs)
 //   remote    a remote server's host joins the egress allowlist while the entry exists
 //   agents    which agents get its tools: a deny rule for the others (build and plan allow by
 //             default; chat denies by default, so it gets an allow rule)

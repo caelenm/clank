@@ -12,10 +12,11 @@ import { ToolsPage } from "./mcp"
 import { PersonalizationPage } from "./personalization"
 import { AgentsPage, SearchPage } from "./agents"
 import { PluginsPage } from "./plugins"
+import { FoldersPage } from "./folders"
 import type { EgressMode } from "../lib/api"
 import { guessHosting, hostingMark } from "../lib/hosting"
 
-type Page = "endpoint" | "git" | "personalization" | "agents" | "plugins" | "search" | "internet" | "permissions" | "usage" | "voice" | "tools" | "packs" | "doctor"
+type Page = "folders" | "endpoint" | "git" | "personalization" | "agents" | "plugins" | "search" | "internet" | "permissions" | "usage" | "voice" | "tools" | "packs" | "doctor"
 const [page, setPage] = createSignal<Page>()
 export const openSettings = (p: Page) => {
   setPage(p)
@@ -23,6 +24,8 @@ export const openSettings = (p: Page) => {
 }
 
 const PAGES: { id: Page; label: string; icon: string }[] = [
+  // The Windows app only (hidden elsewhere): which folders on the PC the agent may use.
+  { id: "folders", label: "Folders", icon: "folder" },
   { id: "endpoint", label: "Model endpoints", icon: "bolt" },
   { id: "git", label: "Git", icon: "branch" },
   { id: "personalization", label: "Personalization", icon: "user" },
@@ -45,7 +48,7 @@ export function SettingsHost() {
         <Modal label="Settings" onClose={() => setPage(undefined)}>
           <nav class="modal-nav">
             <h2>Settings</h2>
-            <For each={PAGES}>
+            <For each={PAGES.filter((x) => x.id !== "folders" || app.settings()?.folders)}>
               {(x) => (
                 <button class={`sb-item ${p() === x.id ? "primary" : ""}`} style={{ "font-size": "14px" }} onClick={() => setPage(x.id)}>
                   <Icon name={x.icon} size={16} /> {x.label}
@@ -58,6 +61,7 @@ export function SettingsHost() {
               <button class="icon-btn" title="Close" onClick={() => setPage(undefined)}><Icon name="x" /></button>
             </div>
             <SwitchCase>
+              <Match when={p() === "folders"}><FoldersPage /></Match>
               <Match when={p() === "endpoint"}><EndpointPage /></Match>
               <Match when={p() === "git"}><GitPage /></Match>
               <Match when={p() === "agents"}><AgentsPage /></Match>

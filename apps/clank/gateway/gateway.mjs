@@ -34,6 +34,9 @@ import { createMemories } from "./memories.mjs"
 import { sq } from "./server-api.mjs"
 import { installKillSwitch } from "./killswitch.mjs"
 import { createIncognito, isIncognito } from "./incognito.mjs"
+import { createLocalAuth, hostAllowed, parseAllowedHosts, LOCKED_HTML, PAIR_HTML, PAIR_JS } from "./localauth.mjs"
+import { createFolders } from "./folders.mjs"
+import { createSandboxProxy } from "./sandboxproxy.mjs"
 
 const env = process.env
 const PORT = Number(env.PORT ?? 8080)
@@ -47,6 +50,11 @@ const SPEECH_DIR = env.CLANK_SPEECH_DIR ?? "/speech"
 const PACKAGES_DIR = env.CLANK_PACKAGES ?? "/opt/packages"
 const CACHE_DIR = env.XDG_CACHE_HOME ?? "/home/oc/.cache"
 const RESOURCES = { memory: env.CLANK_MEM_LIMIT ?? "4g", cpus: env.CLANK_CPUS ?? "2" }
+// Local mode (the Windows app): no Umbrel login in front, so the gateway signs browsers in itself
+// (localauth.mjs) and serves only the Host names it was published under.
+const LOCAL = env.CLANK_AUTH === "local"
+const ALLOWED_HOSTS = parseAllowedHosts(env.CLANK_ALLOWED_HOSTS)
+const HOST_URL = env.CLANK_HOST_URL ?? ""
 
 const log = {
   info: (...a) => console.log(new Date().toISOString(), ...a),
@@ -54,11 +62,17 @@ const log = {
 }
 
 if (!PASSWORD) log.warn("OPENCODE_SERVER_PASSWORD is empty; the server will refuse the gateway")
+if (LOCAL && !ALLOWED_HOSTS.length) log.warn("CLANK_AUTH=local without CLANK_ALLOWED_HOSTS: every request will be refused")
+const localAuth = LOCAL ? createLocalAuth({ stateDir: env.CLANK_STATE_DIR ?? "/state", log }) : undefined
+const folders = createFolders({ url: LOCAL ? HOST_URL : "", token: env.CLANK_HOST_TOKEN ?? "", log })
 
 const settings = createSettings({
   stateDir: env.CLANK_STATE_DIR ?? "/state",
   configDir: env.CLANK_CONFIG_DIR ?? "/config",
   egressDir: env.CLANK_EGRESS_DIR ?? "/egress",
+  // The agent's container reaches model endpoints and git remotes through the gateway, which adds
+  // the keys (sandboxproxy.mjs): its name on the sandbox network. Empty turns that off (tests).
+  sandboxUrl: env.CLANK_SANDBOX_URL ?? "http://clank-gateway:8090",
   log,
 })
 settings.writeAll()
@@ -67,7 +81,7 @@ settings.writeAll()
 installKillSwitch({
   isOffline: () => settings.get().offline,
   internal: () =>
-    [SERVER_URL, env.CLANK_SPEECH_URL ?? "http://caelen-clank_speech_1:8000", "http://localhost", "http://127.0.0.1"]
+    [SERVER_URL, env.CLANK_SPEECH_URL ?? "http://caelen-clank_speech_1:8000", "http://localhost", "http://127.0.0.1", ...(HOST_URL ? [HOST_URL] : [])]
       .map((u) => new URL(u).hostname.toLowerCase())
       .concat(new URL(SERVER_URL).hostname),
   selfHosted: () => allowlist(settings.get()).map((e) => e.host),
@@ -247,6 +261,9 @@ function publicSettings() {
     ciWatch: s.ciWatch,
     sandbox: guard.cidrs(),
     resources: RESOURCES,
+    // The Windows app: Settings → Folders instead of Umbrel's login and app data.
+    desktop: LOCAL,
+    folders: folders.available,
     workspace: WORKSPACE,
   }
 }
@@ -953,6 +970,12 @@ route("GET", /^\/clank\/api\/files$/, async (req, m, url) =>
 route("GET", /^\/clank\/api\/browser$/, () => browserView.status())
 route("GET", /^\/clank\/api\/display$/, async () => ({ running: await displayUp() }))
 
+// Settings → Folders (the Windows app): the folders on the PC the agent may use.
+route("GET", /^\/clank\/api\/folders$/, () => folders.list())
+route("POST", /^\/clank\/api\/folders$/, async (req) => folders.add((await readJson(req)).mode))
+route("PUT", /^\/clank\/api\/folders\/([\w.-]{1,64})$/, async (req, m) => folders.setMode(m[1], (await readJson(req)).mode))
+route("DELETE", /^\/clank\/api\/folders\/([\w.-]{1,64})$/, (req, m) => folders.remove(m[1]))
+
 route("GET", /^\/clank\/api\/health$/, () => ({ ok: true, sandbox: guard.cidrs() }))
 
 
@@ -1201,7 +1224,9 @@ async function refusal(req) {
     log.warn(`refused ${req.method} ${redact(req.url)} from the sandbox (${from})`)
     return [403, "forbidden"]
   }
-  if (!(await guard.fromProxy(from))) {
+  // Local mode has no app proxy: Docker publishes the port on 127.0.0.1 only, and a session
+  // cookie (localAuth) stands in for Umbrel's login.
+  if (!LOCAL && !(await guard.fromProxy(from))) {
     log.warn(`refused ${req.method} ${redact(req.url)} from ${from}: not Umbrel's app proxy (${guard.proxyAddresses().join(", ") || "not found yet"})`)
     if (!guard.proxyKnown()) return [503, "clank is starting (waiting for Umbrel's app proxy)"]
     return [403, "forbidden"]
@@ -1209,10 +1234,51 @@ async function refusal(req) {
   return undefined
 }
 
+/**
+ * Local mode's sign-in. Returns true when it has answered the request itself. Public: the web UI's
+ * files and the pairing page. Everything else needs a session; a page load without one gets
+ * LOCKED_HTML, anything else 401.
+ */
+async function localGate(req, res, url) {
+  if (!hostAllowed(req.headers, ALLOWED_HOSTS)) {
+    log.warn(`refused ${req.method} ${url.pathname}: Host ${redact(String(req.headers.host ?? ""))} is not clank's`)
+    send(res, 403, "forbidden")
+    return true
+  }
+  const page = { "content-security-policy": CSP, "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "x-frame-options": "DENY" }
+  if (url.pathname === "/clank/pair" && req.method === "GET") return send(res, 200, PAIR_HTML, { ...page, "content-type": "text/html; charset=utf-8" }), true
+  if (url.pathname === "/clank/pair.js" && req.method === "GET") return send(res, 200, PAIR_JS, { "content-type": "text/javascript; charset=utf-8", "x-content-type-options": "nosniff" }), true
+  if (url.pathname === "/clank/auth/pair" && req.method === "POST") {
+    if (!originAllowed(req.headers) || !writeAllowed(req.headers, req.method)) return send(res, 403, "cross-origin request refused"), true
+    let body = {}
+    try {
+      body = await readJson(req)
+    } catch {}
+    const value = localAuth.pair(body.token)
+    if (!value) return send(res, 401, { error: "This link has expired. Open clank again from the Start menu." }), true
+    log.info("paired a window")
+    return send(res, 200, { ok: true }, { "set-cookie": localAuth.cookie(value) }), true
+  }
+  if (url.pathname === "/clank/auth/logout" && req.method === "POST") {
+    if (!originAllowed(req.headers) || !writeAllowed(req.headers, req.method)) return send(res, 403, "cross-origin request refused"), true
+    localAuth.revoke(req.headers)
+    return send(res, 200, { ok: true }, { "set-cookie": localAuth.clearCookie() }), true
+  }
+  if (localAuth.authenticated(req.headers)) return false
+  const protectedPath =
+    url.pathname.startsWith("/clank/") || url.pathname === "/api" || url.pathname.startsWith("/api/") || url.pathname === "/openapi.json" || url.pathname === "/display" || url.pathname.startsWith("/display/")
+  if (protectedPath) return send(res, 401, { error: "Not signed in. Open clank from the Start menu." }), true
+  // A page load (not a file): the SPA would only fail without a session.
+  const isPage = req.headers["sec-fetch-mode"] === "navigate" || (!path.extname(url.pathname) && String(req.headers.accept ?? "").includes("text/html"))
+  if (isPage && (req.method === "GET" || req.method === "HEAD")) return send(res, 200, LOCKED_HTML, { ...page, "content-type": "text/html; charset=utf-8" }), true
+  return false
+}
+
 const server = http.createServer(async (req, res) => {
   const refused = await refusal(req)
   if (refused) return send(res, ...refused)
   const url = new URL(req.url ?? "/", "http://gateway")
+  if (LOCAL && (await localGate(req, res, url))) return
   // The sandboxed display page loads its own scripts with Origin "null"; they reach only noVNC.
   if ((url.pathname === "/display" || url.pathname.startsWith("/display/")) && req.headers.origin === "null" && (req.method === "GET" || req.method === "HEAD"))
     return proxyDisplay(req, res)
@@ -1234,6 +1300,8 @@ const server = http.createServer(async (req, res) => {
 server.on("upgrade", async (req, socket, head) => {
   const url = new URL(req.url ?? "/", "http://gateway")
   if (await refusal(req)) return socket.destroy()
+  // Local mode: sockets (the event stream's WebSocket, the display) need a session too.
+  if (LOCAL && (!hostAllowed(req.headers, ALLOWED_HOSTS) || !localAuth.authenticated(req.headers))) return socket.destroy()
   // The display page runs sandboxed, so its socket comes with Origin "null"; it reaches only VNC.
   if (url.pathname.startsWith("/display/") && (req.headers.origin === "null" || originAllowed(req.headers))) return displayUpgrade(req, socket, head)
   if (!originAllowed(req.headers)) return socket.destroy()
@@ -1245,6 +1313,8 @@ server.headersTimeout = 60_000
 server.keepAliveTimeout = 65_000
 
 await guard.start()
+if (env.CLANK_SANDBOX_URL !== "")
+  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, sandboxCidrs: () => guard.cidrs(), log }).start()
 // Installed packs decide which extra registries "Registries only" opens; the server may still be starting.
 ;(async () => {
   for (let i = 0; i < 30; i++) {

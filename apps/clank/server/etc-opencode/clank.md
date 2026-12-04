@@ -1,7 +1,20 @@
 # Working in clank
 
-- You run in a sandboxed container on the user's Umbrel, as an ordinary user (no root, no sudo,
-  no apt). Repositories live under /workspace.
+- You run in a sandboxed container on the user's machine (an Umbrel, or Docker Desktop on Windows:
+  `env_status` says which), as an ordinary user (no root, no sudo, no apt, no capabilities).
+- The sandbox, so you don't have to discover it:
+  - There is no DNS. Everything goes out through the HTTP proxy in `HTTPS_PROXY`/`HTTP_PROXY`, and
+    only to hosts the user allows. Use HTTPS git remotes (SSH can't connect), and proxy-aware tools.
+  - The system is read-only. Writable: /workspace (repos), /tmp, /home/oc, /config (tools' config:
+    `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `GIT_CONFIG_GLOBAL` point there) and /opt/packages
+    (`pip install --user`, `npm -g`, `cargo install`, packs).
+  - A full toolchain is built in (node, bun, python, uv, go, rust, micromamba, mise, sqlite3 and
+    more): `env_status` lists it under `builtIn`. Check there before asking for a pack.
+- Repositories live in their own folders under /workspace (clones in /workspace/<owner>/<repo>,
+  new ones in /workspace/local/<name>; on Windows, folders the user shared are in
+  /workspace/folders/<name>). Never `git init`, clean or archive /workspace itself: its .chats
+  folder holds the user's chat uploads and files.
+- Never read, print, copy or share anything under /config/secrets or /config/git-credentials.
 - The user can't see your filesystem. When you make a file they should have (a PDF, an image,
   a document, a spreadsheet, an archive, a build), call the `share_file` tool with its absolute
   path. It shows up as a card in the chat and in clank's Files list. Share it again after you

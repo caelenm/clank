@@ -80,9 +80,13 @@ services:
       # here, read-only in the server
       - ${APP_DATA_DIR}/data/policy:/policy
     networks:
-      - default
-      - sandbox
-      - voice
+      default:
+      voice:
+      # The server reaches the model endpoints and git through the gateway here (port 8090), and
+      # the gateway adds the keys: they never enter the server (gateway/sandboxproxy.mjs).
+      # clank's own network, so the alias is unique.
+      sandbox:
+        aliases: [clank-gateway]
 
   server:
     build:
@@ -106,8 +110,8 @@ services:
       HTTPS_PROXY: http://clank-egress:3128
       http_proxy: http://clank-egress:3128
       https_proxy: http://clank-egress:3128
-      NO_PROXY: localhost,127.0.0.1
-      no_proxy: localhost,127.0.0.1
+      NO_PROXY: localhost,127.0.0.1,clank-gateway
+      no_proxy: localhost,127.0.0.1,clank-gateway
       TZ: ${TZ:-UTC}
       # A repo's own opencode.json / .opencode/ is read only from folders you trusted (the gateway
       # writes this file when you do, in a folder the agent can only read; see gateway/trust.mjs).
