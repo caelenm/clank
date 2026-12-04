@@ -221,8 +221,16 @@ function Start-Clank {
   Fail "clank started but isn't answering. See: clank.ps1 logs gateway"
 }
 
+function Stop-HostHelper {
+  Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" | Where-Object { $_.CommandLine -like "*clank-host.ps1*" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
 function Start-HostHelper {
   $script = Join-Path $PSScriptRoot "clank-host.ps1"
+  # A fresh one each time: one left from before (an older copy of clank, or another .env's port and
+  # token) would hold the mutex below while the gateway calls a port nobody answers.
+  Stop-HostHelper
   # One instance per user (it holds a named mutex); a second simply exits.
   Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-STA", "-File", "`"$script`"") | Out-Null
 }
@@ -328,7 +336,7 @@ switch ($Command) {
   }
   "stop" {
     if (Test-DockerUp) { $r = Invoke-Compose stop; Write-Output $r.Out }
-    Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" | Where-Object { $_.CommandLine -like "*clank-host.ps1*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+    Stop-HostHelper
   }
   "status" { $r = Invoke-Compose ps; Write-Output $r.Out }
   "logs" { if ($Arg) { $r = Invoke-Compose logs --tail 200 $Arg } else { $r = Invoke-Compose logs --tail 200 }; Write-Output $r.Out }
@@ -341,7 +349,7 @@ switch ($Command) {
       $r = if ($RemoveData) { Invoke-Compose down -v --remove-orphans } else { Invoke-Compose down --remove-orphans }
       Write-Output $r.Out
     }
-    Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" | Where-Object { $_.CommandLine -like "*clank-host.ps1*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+    Stop-HostHelper
     if ($RemoveData) { Remove-Item -Recurse -Force $DataDir -ErrorAction SilentlyContinue }
     # Installed with get.ps1: its Start menu entry (the installer removes its own).
     $lnk = Join-Path ([Environment]::GetFolderPath("Programs")) "clank.lnk"
