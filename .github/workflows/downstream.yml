@@ -4,6 +4,8 @@
 # - A clean merge is pushed straight to the platform branch.
 # - A conflict (someone changed the platform branch by hand) opens or updates a pull request
 #   main -> <branch> instead, for a person to resolve.
+# - GITHUB_TOKEN can't push a commit that changes .github/workflows; such a merge also becomes a
+#   pull request.
 # - Pushes made with GITHUB_TOKEN don't start other workflows, so the platform builds are started
 #   here by name afterwards: windows.yml once (images for every desktop and the installer), and the
 #   Mac and Linux install tests.
@@ -60,16 +62,25 @@ jobs:
           if git merge-base --is-ancestor "$TESTED" HEAD; then
             echo "$BRANCH already has $TESTED"; echo "$BRANCH=unchanged" >> "$GITHUB_OUTPUT"; exit 0
           fi
+          pr() {
+            if [ -z "$(gh pr list --base "$BRANCH" --head main --state open --json number --jq '.[].number')" ]; then
+              gh pr create --base "$BRANCH" --head main --title "$1" --body "$2"
+            fi
+          }
           if git merge --no-edit -m "Inherit main ($(git rev-parse --short "$TESTED")) into $BRANCH" "$TESTED"; then
-            git push origin "HEAD:$BRANCH"
-            echo "$BRANCH=pushed" >> "$GITHUB_OUTPUT"
+            if git push origin "HEAD:$BRANCH"; then
+              echo "$BRANCH=pushed" >> "$GITHUB_OUTPUT"
+            else
+              # GITHUB_TOKEN may not push a commit that changes .github/workflows: a person merges it.
+              pr "Inherit main into $BRANCH" "main merges into \`$BRANCH\` cleanly, but this workflow's token can't push it (it changes .github/workflows). Merge this pull request."
+              echo "$BRANCH=pr" >> "$GITHUB_OUTPUT"
+              echo "::warning::$BRANCH needs its pull request merged (workflow files changed)."
+            fi
           else
             git merge --abort
             title="Inherit main into $BRANCH (conflict)"
             body="main could not be merged into \`$BRANCH\` automatically. Resolve the conflict here, keeping main's version of shared files (apps/clank, caelen-clank and the generated mac/windows files): platform branches only add, they never change what main has."
-            if [ -z "$(gh pr list --base "$BRANCH" --head main --state open --json number --jq '.[].number')" ]; then
-              gh pr create --base "$BRANCH" --head main --title "$title" --body "$body"
-            fi
+            pr "$title" "$body"
             echo "$BRANCH=conflict" >> "$GITHUB_OUTPUT"
             echo "::warning::$BRANCH has a conflict with main; a pull request is open."
           fi
