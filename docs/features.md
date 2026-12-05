@@ -1,0 +1,58 @@
+# clank features
+
+A tour of clank, one screenshot per feature. The screenshots are from clank's test stack, driven by a scripted demo model.
+
+## Code sessions
+
+Each session gets its own git worktree and branch, so two sessions on one repo never collide. Tool calls fold into rows, edits show as diffs, and **View diff** / **Push** sit in the header.
+
+![A Code session: the agent runs the tests, finds the bug, fixes it and shows the diff](screenshots/session.png)
+
+## Work alongside the agent
+
+Open the side panel to watch the agent's terminal, browse files, or follow the browser it drives.
+
+![The side panel with the agent's terminal next to the conversation](screenshots/panel.png)
+
+## Asks before it pushes
+
+![A permission card for git commit and push, with Allow once, Always allow and Deny](screenshots/permission.png)
+
+## Chat, without a repo
+
+Chat is for questions that don't need a repo, with web search when you set one up.
+
+![A chat answer comparing merge and rebase in a table](screenshots/chat.png)
+
+## Tools and connectors
+
+Remote MCP servers are reached through clank's gateway, which adds their secrets and sign-in tokens
+on the way out. Local servers that need a secret run in a container of their own.
+
+| Signed in to a remote server | Connector catalog |
+|---|---|
+| ![Tools settings with a signed-in remote MCP server](screenshots/tools.png) | ![The connector catalog: GitHub, Linear, Notion, Atlassian, Sentry](screenshots/connectors.png) |
+
+## Sandbox and limits
+
+The kill switch cuts everything but your self-hosted models. In the Windows, Mac and Linux apps,
+the agent's memory, CPU and process limits are set from Settings; on Umbrel, Settings gives you the
+snippet to add to the app's compose file.
+
+| Internet & sandbox | Container limits |
+|---|---|
+| ![Network kill switch, internet modes and local services](screenshots/sandbox.png) | ![Editing the container's memory, CPU and process limits](screenshots/limits.png) |
+
+## Doctor
+
+One page that says what clank can reach and run right now, with a fix next to anything that isn't.
+
+![Doctor: model endpoint, internet, disk, GPU, packs, tool servers and speech](screenshots/doctor.png)
+
+## On your phone
+
+<img src="screenshots/phone.png" alt="A session on a phone" width="300">
+
+clank is a PWA: install it from the browser menu on Android and desktop, or Share → *Add to Home
+Screen* on iOS.
+
