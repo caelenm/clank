@@ -63,6 +63,19 @@ educational project, not a supported product.
 The desktop installers set up Docker if needed and add clank to your apps. See
 [windows/](windows/README.md), [mac/](mac/README.md) and [linux/](linux/README.md).
 
+## Update and uninstall
+
+**Update:** run the install command again. On Umbrel, use the **Update** button in the app store.
+Your data stays.
+
+**Uninstall:**
+- **Windows**: Settings → Apps → clank. It asks whether to delete your data too.
+- **macOS**: `~/Library/Application\ Support/Clank/src/mac/clank.sh uninstall` (add `--remove-data` to delete your data too)
+- **Linux**: `clank uninstall` (add `--remove-data` to delete your data too)
+- **Umbrel**: right-click clank on the home screen → Uninstall.
+
+Folders you shared are never touched, and Docker stays installed.
+
 ## Contributing
 
 Edit `main`. The `umbrel`, `windows`, `mac` and `linux` branches are downstreams: when CI passes on

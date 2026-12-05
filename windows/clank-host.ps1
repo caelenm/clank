@@ -162,7 +162,7 @@ function Invoke-Request($req) {
     Write-Log "shared $full as $($grant.name) ($mode)"
     return 200, @{ added = $grant; restarting = $true }
   }
-  # Settings → Internet & sandbox → Resources: the agent's container's memory, CPUs and processes.
+  # Settings > Internet & sandbox > Resources: the agent's container's memory, CPUs and processes.
   # Kept in the .env (CLANK_MEM_LIMIT, CLANK_CPUS, CLANK_PIDS_LIMIT); clank.ps1 apply recreates it.
   if ($req.Path -eq "/resources") {
     $memGB = [int][Math]::Floor((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
