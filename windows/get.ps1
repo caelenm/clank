@@ -27,9 +27,21 @@ function Install-Clank {
     Expand-Archive -Path $zip -DestinationPath $tmp
     $unpacked = Get-ChildItem $tmp -Directory | Select-Object -First 1
     if (-not (Test-Path (Join-Path $unpacked.FullName "windows\clank.ps1"))) { throw "The download doesn't look like clank." }
-    if (Test-Path $src) { Remove-Item -Recurse -Force $src }
     New-Item -ItemType Directory -Path $root -Force | Out-Null
+    if (Test-Path $src) {
+      # A running clank (its folder helper, the progress window) runs scripts from $src and keeps it
+      # locked; stop those first. Its containers keep running and are updated on the next open.
+      Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' OR Name = 'pwsh.exe'" |
+        Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($src) } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+      Start-Sleep -Milliseconds 500
+      # Move the old copy aside rather than delete it in place, so a file still in use can't leave a
+      # half-deleted install; what's left of it is removed on the next run.
+      $old = Join-Path $root ("old-" + [guid]::NewGuid().ToString("N"))
+      try { Move-Item $src $old } catch { throw "clank is still running from $src. Close clank (and its window), then run this command again." }
+    }
     Move-Item $unpacked.FullName $src
+    Get-ChildItem $root -Directory -Filter "old-*" | ForEach-Object { Remove-Item -Recurse -Force $_.FullName -ErrorAction SilentlyContinue }
   } finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
   $clank = Join-Path $src "windows\clank.ps1"
   Write-Host "clank $((Get-Content (Join-Path $src 'windows\VERSION') -Raw).Trim()) is in $root"
