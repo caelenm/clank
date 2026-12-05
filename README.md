@@ -1,40 +1,57 @@
 # clank
 
-A self-hosted coding agent. clank is [opencode](https://github.com/anomalyco/opencode), the
-open-source coding agent, packaged with a browser UI and a sandbox, for
+**Everything you love about your favorite AI tools, without the lock-in.**
+
+clank is a full AI workspace you run yourself: an agent that writes and ships code, answers
+questions, searches your own knowledge and makes real documents. It runs on hardware you own, with
+whichever models you choose, and nothing leaves home unless you say so. It runs on
 [Umbrel](https://umbrel.com), Windows, macOS and Linux.
 
-![A clank session: the agent finds a bug, fixes it and shows the diff](docs/screenshots/session.png)
+![clank fixing a bug: it runs the tests, finds the cause, edits the code and shows the diff](docs/screenshots/session.png)
 
 ## What it does
 
-You give it a repo and describe a task. It reads the code, runs commands and tests, edits files and
-pushes a branch, asking before anything you've marked as risky. There is also a Chat mode for
-questions that don't need a repo. It works with any OpenAI-compatible model: Ollama on your own
-hardware, a hosted API, or both. It can also use tools over MCP, such as GitHub, Linear or Notion.
+- **Ships code.** Give it a repo and a task. It reads the code, runs the tests, makes the fix and
+  pushes a branch. Every session gets its own git worktree, so you can run several at once on the
+  same repo.
+- **Knows what you know.** Connect your own knowledge base: folders of notes and documents, offline
+  Wikipedia, your own private search engine, and services like Notion, Linear and GitHub. It
+  remembers what matters about you and your projects, and you can see and delete every memory.
+- **Makes real documents.** Cowork creates and edits documents, slide decks and spreadsheets in free,
+  open formats (OpenDocument `.odt`, `.odp` and `.ods`, plus PDF and LaTeX). It renders each page
+  and checks it before handing the file over. No subscription is needed to open what it makes.
+- **Answers questions.** Chat mode is for everything else, with web search when you want it.
+- **Listens and talks.** Speech-to-text and text-to-speech run locally. Your voice never leaves the
+  box.
+- **Goes where you go.** Install it on your phone as an app and pick up any session where you left it.
+
+## Why clank
+
+- **Your models.** Use Ollama on your own GPU, any hosted OpenAI-compatible API, or both side by side.
+  Switch per conversation. clank shows what each response cost.
+- **Your data.** Code, documents, chats, memories and credentials stay on your machine.
+- **Your rules.** The agent works in a locked-down sandbox: no root, no access to the rest of your
+  system, and no internet unless you allow it. A kill switch takes it fully offline. It asks before
+  pushing, and you decide what else needs your OK.
+- **Open all the way down.** It's built on [opencode](https://github.com/anomalyco/opencode), with
+  open formats and open-source tools, so you can always see how it works.
 
 ## How it works
 
-clank runs as a few Docker containers:
-- **server** runs opencode, and every command the agent runs, as an unprivileged user with no
-  Docker socket and no host folders.
-- **gateway** serves the web UI, holds your settings, keys and sign-in tokens, and is the only
-  thing that talks to opencode.
-- **egress** is the agent's only way out. Its internet access is off, registries only, or on, and a
-  kill switch cuts everything but your self-hosted models.
-- **mcp** runs tools that need secrets, away from the agent.
-- **speech** handles voice input.
-
-Each Code session works in its own git worktree, so sessions on the same repo don't interfere.
+clank is a set of Docker containers. **server** runs opencode and every command the agent runs, as
+an unprivileged user. **gateway** serves the web UI and holds your settings, keys and sign-in
+tokens; it's the only thing that can talk to the agent's API. **egress** is the agent's only way to
+the network. **mcp** runs tools that need secrets, out of the agent's reach. **speech** does local
+voice. The agent can use every tool you connect, but it can never read the keys behind them.
 
 ## Who it's for
 
-People who want an agent like Claude Code or Codex but on their own machine: running the models they
-choose, keeping code and credentials at home, and sandboxed so a bad command can't reach the rest of
-the system. It's a personal, educational build, not a supported product.
+Anyone who wants a capable AI assistant without renting their workflow from someone else:
+developers, self-hosters, researchers and writers. If you'd like Claude-style coding and coworking
+but on your own terms, with your own models, files and privacy, clank is for you. It's a personal,
+educational project, not a supported product.
 
-See [docs/features.md](docs/features.md) for a tour with screenshots, and
-[apps/clank/README.md](apps/clank/README.md) for setup and details.
+**[See it in action →](docs/features.md)** · [Setup and details](apps/clank/README.md)
 
 ## Install
 
