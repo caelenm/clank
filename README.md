@@ -12,7 +12,7 @@
 clank is a full AI workspace you run yourself: an agent that writes and ships code, answers
 questions, searches your own knowledge and makes real documents. It runs on hardware you own, with
 whichever models you choose, and nothing leaves home unless you say so. It runs on
-[Umbrel](https://umbrel.com), Windows, macOS and Linux.
+any docker machine, Windows, macOS and Linux.
 
 ![clank fixing a bug: it runs the tests, finds the cause, edits the code and shows the diff](docs/screenshots/session.png)
 
