@@ -5,13 +5,12 @@ name: clank
 on:
   # Every push to main runs: main is the trunk, and the platform branches inherit from it only when
   # this workflow passes (downstream.yml). The image and stack jobs skip when nothing under
-  # apps/clank or caelen-clank changed.
+  # apps/clank changed.
   push:
     branches: [main]
   pull_request:
     paths:
       - "apps/clank/**"
-      - "caelen-clank/**"
       - "mac/**"
       - "windows/**"
       - ".github/workflows/clank.yml"
@@ -21,7 +20,7 @@ permissions:
   contents: read
 
 jobs:
-  # Generated copies (caelen-clank/, mac/ and windows/ compose files and VERSION) must be exactly
+  # Generated copies (mac/ and windows/ compose files and VERSION) must be exactly
   # what apps/clank/dev/sync-store.sh makes, so every variation inherits the same source.
   generated:
     runs-on: ubuntu-24.04
@@ -50,7 +49,7 @@ jobs:
           if [ -z "$from" ] || ! git cat-file -e "$from^{commit}" 2>/dev/null || [ "$from" = 0000000000000000000000000000000000000000 ]; then
             echo app=true >> "$GITHUB_OUTPUT"; exit 0
           fi
-          if git diff --quiet "$from" HEAD -- apps/clank caelen-clank; then echo app=false; else echo app=true; fi >> "$GITHUB_OUTPUT"
+          if git diff --quiet "$from" HEAD -- apps/clank; then echo app=false; else echo app=true; fi >> "$GITHUB_OUTPUT"
 
   unit:
     runs-on: ubuntu-24.04

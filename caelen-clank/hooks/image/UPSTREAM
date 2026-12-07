@@ -1,5 +1,0 @@
-# The opencode release clank is built from. dev/update-upstream.sh rewrites this
-# file; the Dockerfile reads it and refuses to build if the tag moved.
-repo=https://github.com/anomalyco/opencode
-tag=v2.4.1
-commit=6f0514052a3c859894ad01bb14cc14dda1e44b96
