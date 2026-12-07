@@ -4,10 +4,10 @@
 # Edit this, not the generated files: CI fails when they differ from what this makes.
 
 #@mac # clank on a Mac (Docker Desktop). The same four containers and the same sandbox as on Umbrel
-#@mac # (apps/clank/umbrel/docker-compose.yml) and Windows (windows/docker-compose.yml); what Umbrel did for us
+#@mac # (caelen-clank/docker-compose.yml) and Windows (windows/docker-compose.yml); what Umbrel did for us
 #@mac # is done here:
 #@windows # clank on Windows (Docker Desktop). The same four containers and the same sandbox as on Umbrel
-#@windows # (apps/clank/umbrel/docker-compose.yml); what Umbrel did for us is done here:
+#@windows # (caelen-clank/docker-compose.yml); what Umbrel did for us is done here:
 #
 # - No Umbrel login: the gateway signs windows in itself (CLANK_AUTH=local, gateway/localauth.mjs),
 #   and is published on 127.0.0.1 only, so nothing else on the network can reach it.

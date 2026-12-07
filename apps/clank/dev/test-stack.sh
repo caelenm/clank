@@ -1,13 +1,14 @@
 #!/bin/sh
-# Runs the real apps/clank/umbrel/docker-compose.yml locally, with tests/docker-compose.test.yml standing
+# Runs the real caelen-clank/docker-compose.yml locally, with tests/docker-compose.test.yml standing
 # in for Umbrel (app proxy, a fake internet, a mock LLM). Needs the images from dev/build-local.sh.
 #
 #   apps/clank/dev/test-stack.sh up | down | reset | logs [service]
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+REPO="$ROOT/../.."
 export APP_DATA_DIR="$ROOT/tests/.appdata"
 export APP_PASSWORD="${APP_PASSWORD:-clank-test-password}"
-compose() { docker compose -p caelen-clank -f "$ROOT/umbrel/docker-compose.yml" -f "$ROOT/tests/docker-compose.test.yml" "$@"; }
+compose() { docker compose -p caelen-clank -f "$REPO/caelen-clank/docker-compose.yml" -f "$ROOT/tests/docker-compose.test.yml" "$@"; }
 
 case "${1:-up}" in
   up)

@@ -5,7 +5,7 @@
 # includes the branch the edit came from, which already has it, so that merge is clean.
 #
 # - Only the shared files go up. The platform's own files stay on its branch.
-# - Generated files (mac/ and windows/ docker-compose.yml and VERSION) come from
+# - Generated files (caelen-clank/, and mac/ and windows/ docker-compose.yml and VERSION) come from
 #   apps/clank via apps/clank/dev/sync-store.sh. They're regenerated on main after the change is
 #   applied. An edit to a generated file alone is refused, because it would be overwritten: edit
 #   its source in apps/clank.
@@ -55,7 +55,7 @@ jobs:
             linux) own='^(linux/|\.github/workflows/linux\.yml$)' ;;
             *) own='^$' ;;
           esac
-          generated='^(mac|windows)/(docker-compose\.yml|VERSION)$'
+          generated='^(caelen-clank/|(mac|windows)/(docker-compose\.yml|VERSION)$)'
           # What this branch has that main doesn't, file by file.
           changed=$(git diff --name-only origin/main..."$head")
           shared=$(printf '%s\n' "$changed" | grep -v '^$' | { grep -Ev "$own" || true; printf '%s\n' "$changed" | grep -E "$generated" || true; } | sort -u)
@@ -78,7 +78,7 @@ jobs:
           fi
           if grep -q '^apps/clank/' /tmp/files; then
             sh apps/clank/dev/sync-store.sh
-            git add -A mac/docker-compose.yml mac/VERSION windows/docker-compose.yml windows/VERSION
+            git add -A caelen-clank mac/docker-compose.yml mac/VERSION windows/docker-compose.yml windows/VERSION
           fi
           if git diff --cached --quiet; then echo "main already has these changes."; exit 0; fi
 

@@ -78,7 +78,7 @@ jobs:
           else
             git merge --abort
             title="Inherit main into $BRANCH (conflict)"
-            body="main could not be merged into \`$BRANCH\` automatically. Resolve the conflict here, keeping main's version of shared files (apps/clank and the generated mac/windows files): platform branches only add, they never change what main has."
+            body="main could not be merged into \`$BRANCH\` automatically. Resolve the conflict here, keeping main's version of shared files (apps/clank, caelen-clank and the generated mac/windows files): platform branches only add, they never change what main has."
             pr "$title" "$body"
             echo "::warning::$BRANCH has a conflict with main; a pull request is open."
           fi
