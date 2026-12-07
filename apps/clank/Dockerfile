@@ -5,7 +5,7 @@
 #   egress   Squid: the server's only way out.
 #   speech   local speech-to-text and text-to-speech (sherpa-onnx on the CPU), gateway-only.
 #
-# Umbrel builds these on the box from caelen-clank/hooks/image (see umbrel/docker-compose.yml).
+# Umbrel builds these on the box from a copy of this folder (see umbrel/docker-compose.yml).
 # Locally: docker build --target server -t clank:local apps/clank   (and gateway / egress)
 #
 # Behind a TLS-intercepting proxy, pass its CA as a build secret:

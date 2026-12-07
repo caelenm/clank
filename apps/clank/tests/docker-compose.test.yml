@@ -1,7 +1,7 @@
 # Local stand-in for Umbrel. Layer it over the real app definition (dev/test-stack.sh does this):
 #
 #   APP_DATA_DIR=$PWD/apps/clank/tests/.appdata APP_PASSWORD=test docker compose -p caelen-clank \
-#     -f caelen-clank/docker-compose.yml -f apps/clank/tests/docker-compose.test.yml up -d
+#     -f apps/clank/umbrel/docker-compose.yml -f apps/clank/tests/docker-compose.test.yml up -d
 #
 # `default` plays umbrel_main_network, on a documentation subnet (203.0.113.0/24) so the stand-ins
 # count as public hosts to the egress proxy, which refuses private addresses. On it:

@@ -606,7 +606,7 @@ upstream.
 | Compose references `clank:local` tags | `build:` with `target:`, like the store's other apps; `dev/build-local.sh` makes the `:local` tags | Umbrel builds on install and on update |
 | Memory and CPUs set from Settings | Set from Settings on Windows, Mac and Linux (through the app's host helper); shown read-only on Umbrel, set in `docker-compose.yml` (4g, 2 CPUs, 512 processes) | Changing them needs the Docker socket, which clank never gets; the desktop apps' helper runs on the host and does it |
 | `$0.0142 · last response` (example) | `$0.01 · last response` | The display-rules table says two decimals from a cent up |
-| Development under `clank/` | `apps/clank/` and `caelen-clank/` | This repo's layout |
+| Development under `clank/` | `apps/clank/` | This repo's layout |
 | Light theme | Not built | The spec has no sampled light palette yet |
 
 ## Testing
@@ -634,7 +634,7 @@ apps/clank/tests/test-packs.sh && apps/clank/tests/test-mcp.sh && apps/clank/tes
 node apps/clank/tests/e2e-ui.cjs /tmp/shots
 ```
 
-`test-stack.sh` runs the real `caelen-clank/docker-compose.yml` with a stand-in Umbrel (app
+`test-stack.sh` runs the real `apps/clank/umbrel/docker-compose.yml` with a stand-in Umbrel (app
 proxy on 127.0.0.1:8517, a fake internet on a documentation subnet, the mock LLM, and a Gitea).
 CI (`.github/workflows/clank.yml`) does all of this on every change.
 
