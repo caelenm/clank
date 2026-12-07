@@ -1,5 +1,12 @@
 # clank
 
+[![agent: opencode](https://img.shields.io/badge/agent-opencode-211e1e)](https://github.com/anomalyco/opencode)
+[![frontend: SolidJS](https://img.shields.io/badge/frontend-SolidJS-2c4f7c?logo=solid&logoColor=white)](apps/clank/web)
+[![gateway: Node.js](https://img.shields.io/badge/gateway-Node.js-5fa04e?logo=nodedotjs&logoColor=white)](apps/clank/gateway)
+[![runtime: Docker](https://img.shields.io/badge/runtime-Docker-2496ed?logo=docker&logoColor=white)](apps/clank/Dockerfile)
+[![models: Ollama / OpenAI-compatible](https://img.shields.io/badge/models-Ollama%20%2F%20OpenAI--compatible-555)](#why-clank)
+[![platform: Umbrel · Windows · macOS · Linux](https://img.shields.io/badge/platform-Umbrel%20%C2%B7%20Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-lightgrey)](#install)
+
 **Everything you love about your favorite AI tools, without the lock-in.**
 
 clank is a full AI workspace you run yourself: an agent that writes and ships code, answers
