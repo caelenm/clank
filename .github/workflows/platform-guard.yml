@@ -1,14 +1,13 @@
-# The platform branches (umbrel, windows, mac, linux) inherit from main (downstream.yml). Shared
-# code changed on one of them would never reach the others, and would conflict the next time main
-# flows down, so it is refused here: edit main instead.
+# The platform branches (umbrel, windows, mac, linux) inherit from main (downstream.yml). A pull
+# request into one of them that changes shared code would reach only that branch, so it is refused
+# here: open it against main instead. (A push straight to a platform branch is carried up to main
+# by upstream.yml, so it isn't checked here.)
 #
-# Allowed on a platform branch: merges from main, and changes under that platform's own folder or
-# workflow. Anything else must already be on main.
+# Allowed into a platform branch: main itself, and changes under that platform's own folder or
+# workflow.
 name: platform-guard
 
 on:
-  push:
-    branches: [umbrel, windows, mac, linux]
   pull_request:
     branches: [umbrel, windows, mac, linux]
 
@@ -18,7 +17,7 @@ permissions:
 jobs:
   guard:
     # The pull requests downstream.yml opens (main -> branch) are what this guard wants.
-    if: github.event_name == 'push' || github.head_ref != 'main'
+    if: github.head_ref != 'main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -27,7 +26,7 @@ jobs:
           fetch-depth: 0
       - name: Only main changes shared files
         env:
-          BRANCH: ${{ github.base_ref || github.ref_name }}
+          BRANCH: ${{ github.base_ref }}
         run: |
           git fetch -q origin main
           # What this branch has that main doesn't, file by file, in the version being checked.
@@ -42,7 +41,7 @@ jobs:
           generated='^(mac|windows)/(docker-compose\.yml|VERSION)$'
           shared=$(printf '%s\n' "$changed" | grep -v '^$' | { grep -Ev "$own" || true; printf '%s\n' "$changed" | grep -E "$generated" || true; } | sort -u)
           if [ -n "$shared" ]; then
-            echo "::error::These files differ from main on $BRANCH. Make the change on main; it flows down to every platform:"
+            echo "::error::This pull request changes files that main owns. Open it against main instead; from there it reaches every platform:"
             printf '%s\n' "$shared"
             exit 1
           fi

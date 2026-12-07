@@ -49,6 +49,7 @@ check "server has no default route" in_server "! awk 'NR > 1 && \$2 == \"0000000
 web_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' ${P}-web-1)
 check "direct connection to example.com ($web_ip:80) fails" in_server "! timeout 4 bash -c 'exec 3<>/dev/tcp/$web_ip/80'"
 check "a command that ignores the proxy can't get out" in_server "! curl -s --noproxy '*' --max-time 4 http://example.com/"
+check "no external DNS (it would carry data out around the proxy)" in_server "! timeout 4 getent hosts example.com"
 [ "$(code_from_server http://example.com/)" = 403 ] && pass "curl http://example.com -> 403 from the proxy" || fail "example.com reachable with internet off"
 [ "$(code_from_server http://llm:11500/v1/models)" = 200 ] && pass "LLM endpoint reachable" || fail "LLM endpoint not reachable"
 
@@ -84,6 +85,8 @@ check "the agent can't use opencode's API on loopback, even with the password" i
 check "nor on the server's own address" in_server 'ip=$(hostname -i | cut -d" " -f1); [ "$(curl -s -o /dev/null -w %{http_code} --noproxy "*" -u "opencode:$OPENCODE_SERVER_PASSWORD" http://$ip:4096/api/info)" = 403 ]'
 check "nor through the egress proxy" in_server '[ "$(curl -s -o /dev/null -w %{http_code} -u "opencode:$OPENCODE_SERVER_PASSWORD" http://caelen-clank_server_1:4096/api/info)" != 200 ]'
 check "the mcp container can't use it either" docker exec "${P}_mcp_1" sh -c '! curl -sf --noproxy "*" http://caelen-clank_server_1:4096/api/info' 
+check "the server reaches the key-adding port" in_server '[ "$(curl -s -o /dev/null -w %{http_code} --noproxy "*" http://clank-gateway:8090/llm/nope/models)" = 404 ]'
+check "the mcp container doesn't (its MCP servers can't spend the key or push)" docker exec "${P}_mcp_1" sh -c '[ "$(curl -s -o /dev/null -w %{http_code} --noproxy "*" http://clank-gateway:8090/llm/nope/models)" = 403 ]'
 # Opened over a tailnet: the browser's Origin is a Tailscale address, or the MagicDNS name clank
 # was opened by. Not any *.ts.net page: anyone can serve one (Tailscale Funnel).
 ts_origin=http://100.88.1.2:8517

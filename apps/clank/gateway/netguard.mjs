@@ -119,6 +119,10 @@ export function createNetGuard({
   // container, found by name.
   let proxyIps = new Set()
   let lastProxyLookup = 0
+  // The server container's own addresses: the only client of the gateway's key-adding port. Other
+  // containers on the sandbox network (the mcp container, which runs third-party code) aren't.
+  let serverIps = new Set()
+  let lastServerLookup = 0
   let timer
   const resolveAll = async (hosts) => {
     const ips = new Set()
@@ -143,7 +147,9 @@ export function createNetGuard({
     blockedIps = await resolveAll(blockHosts)
     await refreshProxy()
     try {
-      const found = (await dns.lookup(serverHost, { all: true, family: 4 })).map((r) => r.address)
+      lastServerLookup = Date.now()
+      const found = (await lookup(serverHost, { all: true, family: 4 })).map((r) => normalizeAddress(r.address))
+      serverIps = new Set(found)
       const next = sandboxCidrs(found)
       if (next.length && next.join() !== cidrs.join()) {
         cidrs = next
@@ -174,6 +180,20 @@ export function createNetGuard({
       return proxyIps.has(a)
     },
     proxyKnown: () => proxyIps.size > 0,
+    /**
+     * True when the request comes from clank's server container (looked up again at most once a
+     * second when the address is new, so a recreated server isn't refused for long).
+     */
+    async fromServer(address) {
+      const a = normalizeAddress(address)
+      if (!serverIps.has(a) && Date.now() - lastServerLookup > 1000) {
+        lastServerLookup = Date.now()
+        try {
+          serverIps = new Set((await lookup(serverHost, { all: true, family: 4 })).map((r) => normalizeAddress(r.address)))
+        } catch {}
+      }
+      return serverIps.has(a)
+    },
     proxyAddresses: () => [...proxyIps],
     /** True when the request comes from the sandbox, or when we can't tell yet. */
     blocked(address) {

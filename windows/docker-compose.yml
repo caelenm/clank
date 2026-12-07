@@ -61,6 +61,8 @@ services:
     init: true
     tmpfs: [/tmp]
     mem_limit: 384m
+    cpus: 2
+    pids_limit: 256
     depends_on:
       init: { condition: service_completed_successfully }
       server: { condition: service_started }
@@ -133,6 +135,7 @@ services:
       - memory:/etc/clank-memory:ro
       - policy:/etc/clank-policy:ro
     pids_limit: ${CLANK_PIDS_LIMIT:-512}
+    # /tmp allows running programs: build tools and test runners compile and run there.
     tmpfs: ["/tmp:exec"]
     mem_limit: ${CLANK_MEM_LIMIT:-4g}
     cpus: ${CLANK_CPUS:-2}
@@ -177,6 +180,7 @@ services:
       - mcp-secrets:/mcp-secrets:ro
       - mcp-home:/home/oc
     pids_limit: 256
+    # /tmp allows running programs: build tools and test runners compile and run there.
     tmpfs: ["/tmp:exec"]
     mem_limit: 1g
     cpus: 1
@@ -191,6 +195,8 @@ services:
     init: true
     tmpfs: [/tmp]
     mem_limit: 256m
+    cpus: 1
+    pids_limit: 128
     depends_on:
       init: { condition: service_completed_successfully }
     volumes:

@@ -284,12 +284,20 @@ export function allowlist(settings) {
 
 /** Umbrel's container names (<app>_<service>_<n>): other apps on the Docker network. */
 export const DOCKER_NAME_RE = "^[a-z0-9][a-z0-9-]*_[a-z0-9_-]+_[0-9]+$"
+/**
+ * Other apps' containers the agent never reaches, by service name: their databases, caches and
+ * queues, Docker daemons, and Bitcoin/Lightning nodes and Tor (a wallet's RPC speaks HTTP).
+ */
+export const DOCKER_BACKEND_RE =
+  "_(db|database|postgres|postgresql|pg|pgbouncer|mysql|mariadb|mongo|mongodb|redis|valkey|keydb|memcached|cache|broker|queue|rabbitmq|nats|kafka|zookeeper|elasticsearch|opensearch|clickhouse|influxdb|couchdb|etcd|docker|dind|socket-proxy|docker-proxy|bitcoind|bitcoin|lnd|lightning|clightning|cln|electrs|fulcrum|electrumx|tor|tor_server|tor_proxy)(-?[0-9]+)?_[0-9]+$"
+/** Ports of other apps the agent never reaches, whatever the service is called (same reasons). */
+export const DOCKER_BACKEND_PORTS = [22, 2375, 2376, 2379, 2380, 3306, 5432, 5672, 5984, 6379, 8086, 8332, 8333, 9050, 9051, 9200, 9300, 10009, 11211, 18332, 18443, 27017, 28332, 28333, 50001, 50002]
 
 /**
  * Squid rules for /egress/rules.conf. `clients` are the sandbox subnets; none means deny all.
  * `mode` is off, registries or on; `registries` and `temporary` (a pack's install window) are
  * hosts opened on ports 80 and 443. `local` services (Docker-network addresses such as
- * kiwix_web_1:8080) and other Umbrel apps' containers are reachable in every mode.
+ * kiwix_web_1:8080) and other Umbrel apps' web services are reachable in every mode.
  * `offline` (the network kill switch) keeps only `selfHosted` (self-hosted model endpoints)
  * reachable and closes everything else, whatever `mode` is.
  */
@@ -329,14 +337,22 @@ export function egressRules({ clients, allow, requested = [], internet, mode = i
     if (!Number.isInteger(port) || port < 1 || port > 65535) return
     hostRule(`local${i}`, entry, [port])
   })
-  // Other apps on Umbrel's Docker network, by container name, on any port (internet off included).
-  // clank's own containers (the gateway, egress itself) never: the gateway refuses the sandbox anyway.
+  // Other apps on Umbrel's Docker network, by container name (internet off included), as web apps:
+  // HTTP on their own port, or a tunnel to 443 only, so a raw connection to a database or an SSH
+  // port is never made. Never their databases, Docker daemons or Bitcoin/Lightning nodes (by
+  // service name and by port), and never clank's own containers (the gateway, egress itself).
   if (docker)
     lines.push(
-      "# Other Umbrel apps' containers (<app>_<service>_<n>), on any port; never clank's own.",
+      "# Other Umbrel apps' containers (<app>_<service>_<n>), as web apps: never a tunnel to a port",
+      "# other than 443, never their databases, Docker daemons or wallets; never clank's own.",
       "acl clank_self dstdom_regex -i ^caelen-clank_",
       "http_access deny clank_self",
       `acl docker_apps dstdom_regex -i ${DOCKER_NAME_RE}`,
+      `acl docker_backends dstdom_regex -i ${DOCKER_BACKEND_RE}`,
+      `acl docker_backend_ports port ${DOCKER_BACKEND_PORTS.join(" ")}`,
+      "http_access deny docker_apps CONNECT !tls_port",
+      "http_access deny docker_apps docker_backends",
+      "http_access deny docker_apps docker_backend_ports",
       "http_access allow docker_apps",
     )
   // Everything below was not typed in by the user: never a tunnel to another port, and never a

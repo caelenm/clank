@@ -152,7 +152,7 @@ test("sign in: discovery, registration, PKCE, the callback; the token reaches on
   const opencodeJson = fs.readFileSync(path.join(configDir, "opencode", "opencode.json"), "utf8")
   assert.ok(!opencodeJson.includes(token), "no token in opencode.json")
   assert.match(JSON.parse(opencodeJson).mcp.servers.linear.url, /^http:\/\/clank-gateway:8090\/mcp\/linear\/mcp$/)
-  const proxy = createSandboxProxy({ port: 0, settings, mcp, oauth, sandboxCidrs: () => ["127.0.0.0/8"], log: {} })
+  const proxy = createSandboxProxy({ port: 0, settings, mcp, oauth, fromServer: async (a) => a.replace(/^::ffff:/, "") === "127.0.0.1", log: {} })
   const port = await proxy.start()
   t.after(proxy.close)
   const viaProxy = await fetch(`http://127.0.0.1:${port}/mcp/linear/mcp`, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer stolen" }, body: "{}" })

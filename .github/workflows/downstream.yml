@@ -10,6 +10,8 @@
 #   here by name right after its push: windows.yml (images for every desktop, and the installer),
 #   mac.yml and linux.yml (their install tests). Each matrix job starts its own: job outputs from
 #   a matrix don't combine reliably.
+# - Edits made straight on a platform branch go up to main first (upstream.yml), which then starts
+#   the clank workflow by hand: a run started that way counts like a push.
 name: downstream
 
 on:
@@ -30,7 +32,7 @@ concurrency:
 
 jobs:
   merge:
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:

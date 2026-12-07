@@ -28,7 +28,7 @@ whichever models you choose, and nothing leaves home unless you say so. It runs 
 ## Why clank
 
 - **Your models.** Use Ollama on your own GPU, any hosted OpenAI-compatible API, or both side by side.
-  Switch per conversation. clank shows what each response cost.
+  Switch per conversation. clank shows what each response costs.
 - **Your data.** Code, documents, chats, memories and credentials stay on your machine.
 - **Your rules.** The agent works in a locked-down sandbox: no root, no access to the rest of your
   system, and no internet unless you allow it. A kill switch takes it fully offline. It asks before

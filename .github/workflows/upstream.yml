@@ -1,0 +1,98 @@
+# Edits made straight on a platform branch still reach every variation. GitHub's website edits the
+# default branch, for one. When a push to umbrel, windows, mac or linux changes files that main
+# owns (anything outside that platform's own folder and workflow), the change is applied to main,
+# main's tests run (clank.yml), and downstream.yml merges main into every platform branch. That
+# includes the branch the edit came from, which already has it, so that merge is clean.
+#
+# - Only the shared files go up. The platform's own files stay on its branch.
+# - Generated files (caelen-clank/, and mac/ and windows/ docker-compose.yml and VERSION) come from
+#   apps/clank via apps/clank/dev/sync-store.sh. They're regenerated on main after the change is
+#   applied. An edit to a generated file alone is refused, because it would be overwritten: edit
+#   its source in apps/clank.
+# - If main has since changed the same lines, nothing is applied. The job fails and lists the
+#   files; make the change on main.
+# - GITHUB_TOKEN can't push a change to .github/workflows. Such a change fails the same way: make
+#   it on main.
+# - Pushes made with GITHUB_TOKEN don't start other workflows, so this job starts main's tests by
+#   name. downstream.yml follows when they pass.
+name: upstream
+
+on:
+  push:
+    branches: [umbrel, windows, mac, linux]
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: upstream
+  cancel-in-progress: false
+
+jobs:
+  carry:
+    # downstream.yml's merges are pushed by github-actions[bot]: they bring main down, nothing goes up.
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Carry shared changes to main
+        env:
+          BRANCH: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898341+github-actions[bot]@users.noreply.github.com"
+          git fetch -q origin main
+          head=$(git rev-parse HEAD)
+          case "$BRANCH" in
+            windows) own='^(windows/|\.github/workflows/windows\.yml$)' ;;
+            mac) own='^(mac/|\.github/workflows/mac\.yml$)' ;;
+            linux) own='^(linux/|\.github/workflows/linux\.yml$)' ;;
+            *) own='^$' ;;
+          esac
+          generated='^(caelen-clank/|(mac|windows)/(docker-compose\.yml|VERSION)$)'
+          # What this branch has that main doesn't, file by file.
+          changed=$(git diff --name-only origin/main..."$head")
+          shared=$(printf '%s\n' "$changed" | grep -v '^$' | { grep -Ev "$own" || true; printf '%s\n' "$changed" | grep -E "$generated" || true; } | sort -u)
+          if [ -z "$shared" ]; then echo "$BRANCH changes only its own files: nothing for main."; exit 0; fi
+          source=$(printf '%s\n' "$shared" | grep -Ev "$generated" || true)
+          if [ -z "$source" ]; then
+            echo "::error::Only generated files changed on $BRANCH; they'd be overwritten. Edit their source in apps/clank instead:"
+            printf '%s\n' "$shared"
+            exit 1
+          fi
+          echo "Shared files changed on $BRANCH:"; printf '  %s\n' $source
+          printf '%s\n' "$source" > /tmp/files
+          git diff --binary origin/main..."$head" -- $(cat /tmp/files) > /tmp/change.patch
+
+          git checkout -q -B carry origin/main
+          if ! git apply --3way --index /tmp/change.patch; then
+            echo "::error::main has changed these files since; nothing was applied. Make the change on main:"
+            cat /tmp/files
+            exit 1
+          fi
+          if grep -q '^apps/clank/' /tmp/files; then
+            sh apps/clank/dev/sync-store.sh
+            git add -A caelen-clank mac/docker-compose.yml mac/VERSION windows/docker-compose.yml windows/VERSION
+          fi
+          if git diff --cached --quiet; then echo "main already has these changes."; exit 0; fi
+
+          subjects=$(git log --no-merges --format='- %s' origin/main.."$head" | head -n 20)
+          author=$(git log -1 --format='%an <%ae>' "$head")
+          git commit -q --author="$author" -F - <<EOF
+          From $BRANCH: $(git log -1 --format=%s "$head")
+
+          Carried from $BRANCH ($(git rev-parse --short "$head")) by the upstream workflow:
+          $subjects
+          EOF
+          if ! git push origin HEAD:main; then
+            echo "::error::Couldn't push to main (it moved on, or the change touches .github/workflows, which this token can't push). Make the change on main."
+            exit 1
+          fi
+          # main's tests, then downstream.yml merges main into every platform branch.
+          gh workflow run clank.yml -R "$GITHUB_REPOSITORY" --ref main

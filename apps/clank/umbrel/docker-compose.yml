@@ -43,6 +43,8 @@ services:
     security_opt:
       - no-new-privileges:true
     mem_limit: 384m
+    cpus: 2
+    pids_limit: 256
     depends_on:
       - server
       - egress
@@ -141,6 +143,7 @@ services:
       - no-new-privileges:true
     pids_limit: 512
     read_only: true
+    # /tmp allows running programs: build tools and test runners compile and run there.
     tmpfs:
       - /tmp:exec
     mem_limit: 4g
@@ -197,6 +200,7 @@ services:
       - no-new-privileges:true
     pids_limit: 256
     read_only: true
+    # /tmp allows running programs: build tools and test runners compile and run there.
     tmpfs:
       - /tmp:exec
     mem_limit: 1g
@@ -221,6 +225,8 @@ services:
     security_opt:
       - no-new-privileges:true
     mem_limit: 256m
+    cpus: 1
+    pids_limit: 128
     volumes:
       - ${APP_DATA_DIR}/data/egress:/etc/clank-egress:ro
       - ${APP_DATA_DIR}/data/egress-log:/var/log/clank-egress

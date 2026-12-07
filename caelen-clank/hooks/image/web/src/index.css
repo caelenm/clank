@@ -5,13 +5,13 @@
 /* Dark theme: Claude's interface colours, sampled from screenshots (see the spec's palette table).
    Only the logo and mascot use clank blue. Light theme: not sampled yet. */
 :root {
-  --bg-main: #1f1f1f;
+  --bg-main: #191919;
   --bg-sidebar: #242424;
   --bg-input: #333333;
   --bg-selected: #454545;
   --bg-hover: #2c2c2c;
-  --bg-card: #1f1f1f;
-  --bg-code: #191919;
+  --bg-card: #191919;
+  --bg-code: #141414;
   --border-input: #434343;
   --border-subtle: #282828;
   --border-sidebar: #363636;

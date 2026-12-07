@@ -19,6 +19,13 @@ if timeout 3 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' 2>/dev/null; then
 else
   say "direct internet (1.1.1.1:443): blocked"
 fi
+# Names outside Docker don't resolve here (Docker doesn't forward queries from an internal network),
+# so DNS can't carry data out around the proxy. If this ever resolves, it can.
+if timeout 3 getent hosts example.com >/dev/null 2>&1; then
+  say "external DNS (example.com): RESOLVES -- this is wrong, DNS bypasses the proxy"
+else
+  say "external DNS (example.com): none"
+fi
 say "proxy: ${HTTPS_PROXY:-unset}"
 # patches/0006: the API answers only the gateway, so the password in this environment is no use here.
 say "api peers: ${OPENCODE_API_ALLOWED_PEERS:-ANY -- the agent could use opencode's API}"
