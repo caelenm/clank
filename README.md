@@ -65,7 +65,7 @@ educational project, not a supported product.
 - **Windows** (PowerShell): `irm https://raw.githubusercontent.com/caelenm/clank/windows/windows/get.ps1 | iex`
 - **macOS** (Terminal): `curl -fsSL https://raw.githubusercontent.com/caelenm/clank/mac/mac/get.sh | bash`
 - **Linux**: `curl -fsSL https://raw.githubusercontent.com/caelenm/clank/linux/linux/get.sh | bash`
-- **Umbrel**: install **clank** from the app store.
+- **Umbrel**: add https://github.com/caelenm/clank.git as a community app store, install **clank** from the newly added app store.
 
 The desktop installers set up Docker if needed and add clank to your apps. See
 [windows/](windows/README.md), [mac/](mac/README.md) and [linux/](linux/README.md).
