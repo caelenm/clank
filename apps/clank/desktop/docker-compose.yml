@@ -1,6 +1,7 @@
-# Template for mac/docker-compose.yml and windows/docker-compose.yml (Linux layers over the Mac one).
-# apps/clank/dev/sync-store.sh writes both: a line starting `#@mac ` is kept only in the Mac file and
-# `#@windows ` only in the Windows file (the prefix removed); everything else goes to both.
+# Template for mac/, windows/ and docker/docker-compose.yml (Linux layers over the Mac one).
+# apps/clank/dev/sync-store.sh writes all three: a line starting `#@mac ` is kept only in the Mac
+# file, `#@windows ` only in the Windows file and `#@docker ` only in the Docker-server file (the
+# prefix removed); everything else goes to all of them.
 # Edit this, not the generated files: CI fails when they differ from what this makes.
 
 #@mac # clank on a Mac (Docker Desktop). The same four containers and the same sandbox as on Umbrel
@@ -8,26 +9,47 @@
 #@mac # is done here:
 #@windows # clank on Windows (Docker Desktop). The same four containers and the same sandbox as on Umbrel
 #@windows # (caelen-clank/docker-compose.yml); what Umbrel did for us is done here:
+#@docker # clank on any Docker host: a home server, a NAS, a VPS or a Linux box with no desktop. The
+#@docker # same four containers and the same sandbox as the desktop apps; what they do differently:
 #
-# - No Umbrel login: the gateway signs windows in itself (CLANK_AUTH=local, gateway/localauth.mjs),
-#   and is published on 127.0.0.1 only, so nothing else on the network can reach it.
-# - No app data folder: named Docker volumes (clank_config, clank_workspace, …), owned by uid 1000
-#   (the `init` service). Your own folders are mounted only when you add them in Settings → Folders
-#   (folders.json, written by the host helper next to this file's .env).
+#@mac # - No Umbrel login: the gateway signs windows in itself (CLANK_AUTH=local, gateway/localauth.mjs),
+#@mac #   and is published on 127.0.0.1 only, so nothing else on the network can reach it.
+#@windows # - No Umbrel login: the gateway signs windows in itself (CLANK_AUTH=local, gateway/localauth.mjs),
+#@windows #   and is published on 127.0.0.1 only, so nothing else on the network can reach it.
+#@docker # - The gateway signs browsers in itself (CLANK_AUTH=local, gateway/localauth.mjs): a one-time
+#@docker #   link from `./clank.sh pair` on the server. It's published on ${CLANK_BIND}:${CLANK_PORT}
+#@docker #   (every interface by default) and serves only the names in CLANK_ALLOWED_HOSTS.
+#@mac # - No app data folder: named Docker volumes (clank_config, clank_workspace, …), owned by uid 1000
+#@mac #   (the `init` service). Your own folders are mounted only when you add them in Settings → Folders
+#@mac #   (folders.json, written by the host helper next to this file's .env).
+#@windows # - No app data folder: named Docker volumes (clank_config, clank_workspace, …), owned by uid 1000
+#@windows #   (the `init` service). Your own folders are mounted only when you add them in Settings → Folders
+#@windows #   (folders.json, written by the host helper next to this file's .env).
+#@docker # - No app data folder: named Docker volumes (clank_config, clank_workspace, …), owned by uid 1000
+#@docker #   (the `init` service).
 #@mac # - Images are pulled prebuilt from GHCR (arm64 on Apple silicon, amd64 on Intel), or built here.
 #@mac # - No GPU: Docker on a Mac can't use it, so speech runs on the CPU.
 #@windows # - Images are pulled prebuilt from GHCR, not built on the machine.
+#@docker # - Images are pulled prebuilt from GHCR (amd64 and arm64), or built here from apps/clank.
+#@docker # - No folder helper: there's no desktop to pick folders on, so Settings → Folders is off.
+#@docker # - host.docker.internal is this server, so a model server on it (Ollama) is reachable.
+#@docker # - The GPU: add docker-compose.gpu.yml when Docker has the NVIDIA runtime (clank.sh does).
 #
 #@mac # Run by clank.sh with: docker compose -p clank --env-file ~/Library/Application\ Support/Clank/.env -f docker-compose.yml [-f folders.json]
 #@windows # Run by clank.ps1 with: docker compose -p clank --env-file %LOCALAPPDATA%\Clank\.env -f docker-compose.yml [-f folders.json]
+#@docker # Run by docker/clank.sh with: docker compose -p clank --env-file .env -f docker-compose.yml [-f docker-compose.gpu.yml]
 #
 #   server   opencode and every command the agent runs. Only on `sandbox` (internal: no route to
 #@mac #            the internet, the LAN, the Mac or the host helper). Its one way out is egress.
 #@windows #            the internet, the LAN, Windows or the host helper). Its one way out is egress.
+#@docker #            the internet, the LAN or this server). Its one way out is egress.
 #   egress   Squid. The model endpoint and your git hosts; with internet on, public hosts on 80/443.
 #@mac #            Never a private address (so never the Mac, unless you add a local model endpoint).
 #@windows #            Never a private address (so never Windows, unless you add a local model endpoint).
-#   gateway  the web UI and Settings, on 127.0.0.1:${CLANK_PORT}. Refuses the sandbox and egress.
+#@docker #            Never a private address (so never the LAN, unless you add a local model endpoint).
+#@mac #   gateway  the web UI and Settings, on 127.0.0.1:${CLANK_PORT}. Refuses the sandbox and egress.
+#@windows #   gateway  the web UI and Settings, on 127.0.0.1:${CLANK_PORT}. Refuses the sandbox and egress.
+#@docker #   gateway  the web UI and Settings, on ${CLANK_BIND}:${CLANK_PORT}. Refuses the sandbox and egress.
 #   speech   local speech-to-text and text-to-speech, on `voice` with the gateway only.
 
 name: clank
@@ -80,18 +102,30 @@ services:
       server: { condition: service_started }
       egress: { condition: service_started }
     ports:
-      - "127.0.0.1:${CLANK_PORT:-8517}:8080"
+#@mac       - "127.0.0.1:${CLANK_PORT:-8517}:8080"
+#@windows       - "127.0.0.1:${CLANK_PORT:-8517}:8080"
+#@docker       - "${CLANK_BIND:-0.0.0.0}:${CLANK_PORT:-8517}:8080"
+#@docker     # A model server on this machine (Ollama): http://host.docker.internal:11434/v1
+#@docker     extra_hosts:
+#@docker       - "host.docker.internal:host-gateway"
     environment:
       OPENCODE_SERVER_PASSWORD: ${APP_PASSWORD:?}
       CLANK_AUTH: local
-      CLANK_ALLOWED_HOSTS: localhost:${CLANK_PORT:-8517},127.0.0.1:${CLANK_PORT:-8517}
+#@mac       CLANK_ALLOWED_HOSTS: localhost:${CLANK_PORT:-8517},127.0.0.1:${CLANK_PORT:-8517}
+#@windows       CLANK_ALLOWED_HOSTS: localhost:${CLANK_PORT:-8517},127.0.0.1:${CLANK_PORT:-8517}
+#@docker       # The names you open clank by, with their port (clank.sh fills in this server's).
+#@docker       CLANK_ALLOWED_HOSTS: ${CLANK_ALLOWED_HOSTS:?}
 #@mac       # The host helper (clank-host.sh, a launchd socket on the Mac's 127.0.0.1): Settings → Folders.
 #@mac       # Only the gateway gets its token.
 #@windows       # The host helper (clank-host.ps1): Settings → Folders. Only the gateway gets its token.
-      CLANK_HOST_URL: http://host.docker.internal:${CLANK_HOST_PORT:-8518}
-      CLANK_HOST_TOKEN: ${CLANK_HOST_TOKEN:?}
+#@mac       CLANK_HOST_URL: http://host.docker.internal:${CLANK_HOST_PORT:-8518}
+#@mac       CLANK_HOST_TOKEN: ${CLANK_HOST_TOKEN:?}
+#@windows       CLANK_HOST_URL: http://host.docker.internal:${CLANK_HOST_PORT:-8518}
+#@windows       CLANK_HOST_TOKEN: ${CLANK_HOST_TOKEN:?}
+#@docker       CLANK_HOST_URL: ""
 #@mac       CLANK_PLATFORM: mac
 #@windows       CLANK_PLATFORM: windows
+#@docker       CLANK_PLATFORM: linux
       CLANK_SERVER_URL: http://clank-server:4096
       CLANK_EGRESS_HOST: clank-egress
       CLANK_PROXY_HOST: ""
@@ -143,6 +177,7 @@ services:
       # env_status and the agent's instructions name the platform.
 #@mac       CLANK_PLATFORM: mac
 #@windows       CLANK_PLATFORM: windows
+#@docker       CLANK_PLATFORM: linux
     volumes:
       - workspace:/workspace
       - config:/config
