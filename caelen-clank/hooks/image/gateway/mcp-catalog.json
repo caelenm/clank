@@ -1,0 +1,170 @@
+[
+  {
+    "id": "playwright",
+    "title": "Playwright browser",
+    "description": "Drive a headless Chromium: open pages, click, fill forms, take screenshots. For testing web apps the agent builds. You can watch it in the side panel's Browser tab.",
+    "type": "local",
+    "command": [
+      "clank-browser",
+      "mcp"
+    ],
+    "environment": {},
+    "secrets": [],
+    "packs": [
+      "chromium"
+    ],
+    "egress": [
+      "registry.npmjs.org"
+    ],
+    "agents": [
+      "build",
+      "plan"
+    ]
+  },
+  {
+    "id": "fetch",
+    "title": "Fetch web pages",
+    "description": "Read a web page as Markdown. Installed with clank; reading pages needs internet on.",
+    "type": "local",
+    "command": [
+      "/opt/clank/mcp-bin/mcp-server-fetch"
+    ],
+    "environment": {},
+    "secrets": [],
+    "packs": [],
+    "egress": [],
+    "needsInternet": true,
+    "agents": [
+      "build",
+      "plan",
+      "chat"
+    ],
+    "protocol": "2026-07-28",
+    "timeout": {
+      "startup": 60000
+    }
+  },
+  {
+    "id": "mobile",
+    "title": "Android device (mobile-mcp)",
+    "description": "Tap, type, swipe and take screenshots on an Android emulator or device through adb.",
+    "type": "local",
+    "command": [
+      "npx",
+      "-y",
+      "@mobilenext/mobile-mcp@1.0.20"
+    ],
+    "environment": {},
+    "secrets": [],
+    "packs": [
+      "android"
+    ],
+    "egress": [
+      "registry.npmjs.org"
+    ],
+    "agents": [
+      "build"
+    ]
+  },
+  {
+    "id": "github",
+    "title": "GitHub",
+    "description": "Issues, pull requests, code search and Actions on github.com, as you. GitHub doesn't let apps register themselves: create an OAuth app in GitHub → Settings → Developer settings with the redirect URI clank shows, then paste its client ID and secret.",
+    "type": "remote",
+    "url": "https://api.githubcopilot.com/mcp/",
+    "auth": "oauth",
+    "environment": {},
+    "secrets": [],
+    "packs": [],
+    "egress": [],
+    "agents": [
+      "build",
+      "plan",
+      "chat"
+    ]
+  },
+  {
+    "id": "linear",
+    "title": "Linear",
+    "description": "Find, create and update Linear issues, projects and comments, as you.",
+    "type": "remote",
+    "url": "https://mcp.linear.app/mcp",
+    "auth": "oauth",
+    "environment": {},
+    "secrets": [],
+    "packs": [],
+    "egress": [],
+    "agents": [
+      "build",
+      "plan",
+      "chat"
+    ]
+  },
+  {
+    "id": "notion",
+    "title": "Notion",
+    "description": "Search, read and edit the Notion pages and databases you share with it.",
+    "type": "remote",
+    "url": "https://mcp.notion.com/mcp",
+    "auth": "oauth",
+    "environment": {},
+    "secrets": [],
+    "packs": [],
+    "egress": [],
+    "agents": [
+      "build",
+      "plan",
+      "chat"
+    ]
+  },
+  {
+    "id": "atlassian",
+    "title": "Atlassian (Jira, Confluence)",
+    "description": "Jira issues and Confluence pages, as you.",
+    "type": "remote",
+    "url": "https://mcp.atlassian.com/v1/mcp",
+    "auth": "oauth",
+    "environment": {},
+    "secrets": [],
+    "packs": [],
+    "egress": [],
+    "agents": [
+      "build",
+      "plan",
+      "chat"
+    ]
+  },
+  {
+    "id": "sentry",
+    "title": "Sentry",
+    "description": "Sentry issues, events and releases: the stack trace behind a bug report.",
+    "type": "remote",
+    "url": "https://mcp.sentry.dev/mcp",
+    "auth": "oauth",
+    "environment": {},
+    "secrets": [],
+    "packs": [],
+    "egress": [],
+    "agents": [
+      "build",
+      "plan",
+      "chat"
+    ]
+  },
+  {
+    "id": "cloudflare",
+    "title": "Cloudflare (Workers bindings)",
+    "description": "Your Cloudflare account's Workers, KV, R2 and D1, as you.",
+    "type": "remote",
+    "url": "https://bindings.mcp.cloudflare.com/mcp",
+    "auth": "oauth",
+    "environment": {},
+    "secrets": [],
+    "packs": [],
+    "egress": [],
+    "agents": [
+      "build",
+      "plan"
+    ]
+  }
+]

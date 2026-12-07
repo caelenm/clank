@@ -1,0 +1,408 @@
+// Two backends, both same-origin through the gateway:
+//   opencode's API (/api/*) through the generated @opencode/client, with no password (the gateway adds it)
+//   the gateway's own Settings routes (/clank/api/*)
+import { OpenCode } from "@opencode/client"
+
+/**
+ * The gateway refuses a write (anything but GET and HEAD) without `x-clank: 1`: a custom header
+ * that a cross-site page can't send without a CORS preflight, which the gateway never grants.
+ * Every request the UI makes carries it.
+ */
+export const WRITE_HEADERS = { "x-clank": "1" } as const
+
+export const opencode = OpenCode.make({ baseUrl: window.location.origin, headers: WRITE_HEADERS })
+export type Api = typeof opencode
+
+export type Rates = { input: number; output: number; cacheRead: number; cacheWrite: number }
+export type ModelMode = "build" | "plan" | "auto"
+export type EndpointModel = { id: string; name: string; context: number; output: number; modes?: ModelMode[]; rates?: Rates; vision?: boolean; visionSource?: "endpoint" | "guess" | "learned"; ratesSource?: "endpoint" }
+/** What an endpoint's metadata says about a model (no model call): see gateway/modelinfo.mjs. */
+export type ModelFacts = { vision?: boolean; visionSource?: "endpoint" | "guess" | "learned"; context?: number; output?: number; rates?: Rates; ratesSource?: "endpoint" }
+export type Endpoint = {
+  id: string
+  providerID: string
+  name: string
+  baseURL: string
+  /** "self": on your own hardware (green); "remote": someone else's service (yellow). */
+  hosting?: "self" | "remote"
+  headers: Record<string, string>
+  models: EndpointModel[]
+  hasKey: boolean
+}
+export type Remote = {
+  id: string
+  type: "github" | "gitea" | "generic"
+  name: string
+  baseURL: string
+  username: string
+  commitName: string
+  commitEmail: string
+  hasToken: boolean
+}
+export type EgressMode = "off" | "registries" | "on"
+export type Settings = {
+  internet: boolean
+  egress: EgressMode
+  /** Settings → Internet & sandbox: the network kill switch (only self-hosted model endpoints). */
+  offline: boolean
+  endpointLocal?: boolean
+  searchLocal?: boolean
+  localServices: { host: string; port: number }[]
+  /** The offline library (Kiwix) behind the /kiwix and /wiki skills. */
+  kiwix: { url: string; publicUrl: string }
+  registries: string[]
+  providerID: string
+  endpoint: {
+    name: string
+    baseURL: string
+    headers: Record<string, string>
+    models: EndpointModel[]
+    defaultModel: string
+    smallModel: string
+    hasKey: boolean
+  }
+  /** Every endpoint: the first is "clank", the rest "clank-<id>". */
+  endpoints: Endpoint[]
+  /** "<providerID>/<modelID>", or "" for none. */
+  defaultModel: string
+  smallModel: string
+  remotes: Remote[]
+  stt: { provider: "off" | "builtin" | "external"; baseURL: string; model: string; hasKey: boolean }
+  newBranchPerSession: boolean
+  worktreePerSession: boolean
+  allowlist: { host: string; ports: number[] }[]
+  allowedHosts: string[]
+  sandbox: string[]
+  resources: { memory: string; cpus: string; pids: string; editable?: boolean }
+  workspace: string
+  tts?: { provider: "off" | "builtin" | "external"; voice: string; speed: number; baseURL: string; model: string; externalVoice: string; hasKey: boolean }
+  personalization?: { name: string; avatar?: string; useMemories: boolean; agentMemories: boolean }
+  subagents?: { enabled: boolean; max: number; model: string }
+  search?: { provider: "builtin" | "searxng"; searxngURL: string; chosen?: boolean }
+  /** The Windows or Mac app (local sign-in instead of Umbrel's). */
+  desktop?: boolean
+  /** Which one (names the computer in Settings → Folders). */
+  hostOS?: "windows" | "mac" | "linux"
+  /** Settings → Folders is available (the desktop app's host helper is configured). */
+  folders?: boolean
+  compaction?: { auto: boolean; percent: number; model: string }
+  /** The summary model automatic compaction uses now (from the endpoint's models). */
+  compactionModel?: string
+  ui?: { sidePanel: boolean }
+  ciWatch?: Record<string, boolean>
+}
+export type InstalledSkill = { plugin: string; pluginTitle: string; name: string; description: string }
+export type Plugin = {
+  id: string
+  title: string
+  description: string
+  repo: string
+  license: string
+  /** Its agents read and search only (gateway/skills.mjs READ_ONLY_PERMISSIONS). */
+  readOnly?: boolean
+  size: number
+  /** `needs`: connectors (Tools entries) it requires that aren't set up yet. */
+  skills: { name: string; description: string; requires?: string[]; needs?: { id: string; title: string }[] }[]
+  agents: { name: string; description: string }[]
+  commands: { name: string; description: string }[]
+  pluginName: string
+  leftOut: { name: string; why: string }[]
+  state: "builtin" | "absent" | "downloading" | "installed" | "outdated"
+  progress?: { done: number; total: number }
+  error?: string
+}
+export type Plugins = { plugins: Plugin[]; skills: InstalledSkill[] }
+export type CiSupport = { supported: boolean; version?: string; reason?: string; on: boolean }
+export type CiWatch = { remoteId: string; repo: string; branch: string; sessionID: string; state?: string; sha?: string; pr?: number; prURL?: string; expires: number }
+export type WorkspaceRepo = { dir: string; name: string; branch: string; modified: number }
+export type Branches = {
+  current: string
+  local: { name: string; upstream?: string; ahead: number; behind: number; date: number }[]
+  remote: { name: string; date: number }[]
+  dirty: number
+}
+export type RemoteRepo = { fullName: string; cloneUrl: string; private: boolean; description: string; updated: number }
+export type FileEntry = {
+  path: string
+  name: string
+  folder: string
+  size: number
+  modified: number
+  mime: string
+  kind: "pdf" | "image" | "video" | "audio" | "html" | "text" | "binary"
+  title?: string
+  note?: string
+  source?: string
+  shared?: number
+  changed?: number
+  sessionID?: string
+}
+
+/** URL of a workspace file, served by the gateway with safe headers. */
+export const fileUrl = (path: string, download = false) =>
+  `/clank/api/files/raw?path=${encodeURIComponent(path)}${download ? "&download=1" : ""}`
+
+export type SpeechModel = {
+  id: string
+  kind: "stt" | "tts"
+  title: string
+  by: string
+  license: string
+  languages: string
+  size: number
+  state: "absent" | "downloading" | "ready" | "outdated"
+  progress?: { done: number; total: number; file: string }
+  error?: string
+  gpu?: boolean
+  note?: string
+}
+export type SpeechModels = {
+  models: SpeechModel[]
+  service: {
+    ok: boolean
+    loaded?: string[]
+    active?: string[]
+    broken?: { id: string; error: string }[]
+    /** Model id â†’ what it heard in the fixed self-check clip. */
+    selftest?: Record<string, string>
+    provider?: "cpu" | "cuda"
+    gpu?: string
+    error?: string
+  }
+}
+
+/** One thing in Storage: a cache, an installed library, a pack, a downloaded speech model. */
+export type StorageObject = {
+  id: string
+  kind: "cache" | "library" | "pack" | "model" | "repo" | "files" | "home"
+  name: string
+  detail: string
+  path: string
+  size: number
+  /** A repo with work that isn't committed or pushed. */
+  warn?: boolean
+}
+export type StorageList = { objects: StorageObject[]; total: number }
+export type StorageRemoval = StorageList & {
+  removed: { id: string; size: number }[]
+  queued: { id: string; size: number }[]
+  failed: { id: string; error: string }[]
+}
+
+export type Pack = {
+  id: string
+  version: string
+  title: string
+  description: string
+  size: string
+  requires: string[]
+  egress: string[]
+  registries: string[]
+  hostActions: { id: string; optional?: boolean; why: string }[]
+  bin: string[]
+  installed: { version: string; installedAt: string } | null
+  keptHosts: string[]
+}
+export type PackJob = { id: string; action: "install" | "uninstall"; status: "running" | "done" | "failed"; log: string[]; started: number; finished?: number; error?: string }
+export type Packs = { packs: Pack[]; job?: PackJob; window: string[] }
+export type DoctorRow = {
+  id: string
+  title: string
+  status: "ok" | "warn" | "error"
+  detail: string
+  fix?: { label: string; page?: string; egress?: EgressMode; pack?: string; command?: string }
+  denials?: { time: number; method: string; host: string; url: string }[]
+}
+
+export type McpEntry = {
+  id: string
+  title: string
+  source: "catalog" | "custom"
+  catalog?: string
+  type: "local" | "remote"
+  command?: string[]
+  url?: string
+  environment: Record<string, string>
+  secrets: string[]
+  agents: string[]
+  protocol?: string
+  enabled: boolean
+  hasSecret?: Record<string, boolean>
+  status?: string
+  error?: string
+  /** Where it runs: the agent's container, the mcp container (it has secrets), or reached through the gateway. */
+  runsIn?: "agent" | "mcp" | "gateway"
+  auth?: "oauth"
+  oauth?: McpOAuthStatus
+}
+export type McpOAuthStatus = { connected: boolean; since?: string; expiresAt?: string; issuer?: string; pastedClient?: boolean; error?: string }
+export type McpCatalogItem = { id: string; title: string; description: string; type: "local" | "remote"; url?: string; auth?: "oauth"; command?: string[]; packs: string[]; egress: string[]; needsInternet?: boolean; agents: string[]; secrets: (string | { name: string })[]; added: boolean }
+export type Mcp = { catalog: McpCatalogItem[]; servers: McpEntry[] }
+export type TrustCheck = {
+  dir: string
+  files: string[]
+  findings: { kind: string; file: string; name?: string; detail: string }[]
+  risky: boolean
+  hash?: string
+  trusted: boolean
+  changed: boolean
+  needed: boolean
+}
+
+export type AgentRequest = { id: string; type: "pack" | "egress"; pack?: string; host?: string; reason: string; sessionID?: string; time: number }
+export type Detected = {
+  dir: string
+  packs: { id: string; title: string; because: string; installed: boolean }[]
+  versions: { tool: string; version: string; file: string }[]
+  prepare: string[]
+}
+
+export type Memory = { id: string; text: string; source: "you" | "clank"; repo?: string; sessionID?: string; created: number; updated: number }
+export type Memories = { memories: Memory[]; left: string[]; limits: { text: number; count: number; injected: number }; personalization: NonNullable<Settings["personalization"]> }
+
+export type SearchHit = { id: string; parentID?: string; title: string; directory?: string; updated: number; role: "user" | "assistant"; snippet: string }
+
+export type Usage = {
+  sessions: { id: string; parentID?: string; title: string; directory?: string; cost: number; updated: number }[]
+  days: { day: string; cost: number }[]
+  total: number
+}
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(`/clank/api${path}`, {
+    method,
+    headers: body === undefined ? WRITE_HEADERS : { ...WRITE_HEADERS, "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const text = await res.text()
+  let json: any
+  try {
+    json = text ? JSON.parse(text) : {}
+  } catch {
+    json = { error: text }
+  }
+  if (!res.ok) throw Object.assign(new Error(json?.error ?? `${res.status} ${res.statusText}`), { status: res.status })
+  return json as T
+}
+
+export type Resources = { mem: string; cpus: string; pids: string; max: { memGB?: number; cpus?: number } }
+export type Folder = { name: string; path: string; mode: "ro" | "rw"; mount: string }
+
+export const gateway = {
+  settings: () => call<Settings>("GET", "/settings"),
+  folders: () => call<{ available: boolean; folders: Folder[] }>("GET", "/folders"),
+  addFolder: (mode: "ro" | "rw") => call<{ added?: Folder; restarting: boolean }>("POST", "/folders", { mode }),
+  setFolderMode: (name: string, mode: "ro" | "rw") => call<{ restarting: boolean }>("PUT", `/folders/${encodeURIComponent(name)}`, { mode }),
+  removeFolder: (name: string) => call<{ restarting: boolean }>("DELETE", `/folders/${encodeURIComponent(name)}`),
+  resources: () => call<Resources>("GET", "/resources"),
+  setResources: (r: { mem: string; cpus: string; pids: string }) => call<Resources & { restarting: boolean }>("PUT", "/resources", r),
+  /** The Windows and Mac apps: ends this window's session (it needs opening from the app again). */
+  signOut: () => fetch("/clank/auth/logout", { method: "POST", headers: WRITE_HEADERS, credentials: "same-origin" }),
+  setInternet: (on: boolean) => call<Settings>("PUT", "/internet", { on }),
+  setEgress: (mode: EgressMode) => call<Settings>("PUT", "/egress", { mode }),
+  setOffline: (on: boolean) => call<Settings>("PUT", "/offline", { on }),
+  setLocalServices: (services: { host: string; port: number }[]) => call<Settings>("PUT", "/local-services", { services }),
+  setKiwix: (k: { url?: string; publicUrl?: string }) => call<Settings>("PUT", "/kiwix", k),
+  /** Auto mode is recorded by the gateway (the agent can edit a session's metadata, not this). */
+  setSessionMode: (sessionID: string, mode: string) => call<{ sessionID: string; auto: boolean }>("PUT", `/sessions/${sessionID}/mode`, { mode }),
+  packs: (refresh = true) => call<Packs>("GET", `/packs${refresh ? "" : "?refresh=0"}`),
+  installPack: (id: string, keepHosts = false) => call<Packs>("POST", `/packs/${id}/install`, { keepHosts }),
+  installPacks: (ids: string[]) => call<Packs>("POST", `/packs/${ids[0]}/install`, { also: ids.slice(1) }),
+  detect: (dir: string) => call<Detected>("GET", `/detect?dir=${encodeURIComponent(dir)}`),
+  prepare: (dir: string) => call<Packs>("POST", "/prepare", { dir }),
+  mise: (dir: string) => call<Packs>("POST", "/mise", { dir }),
+  requests: () => call<{ requests: AgentRequest[] }>("GET", "/requests"),
+  decideRequest: (id: string, decision: "allow" | "deny") => call<{ requests: AgentRequest[] }>("POST", `/requests/${id}`, { decision }),
+  removeAllowedHost: (host: string) => call<Settings>("DELETE", `/hosts/${host}`),
+  removePack: (id: string) => call<Packs>("DELETE", `/packs/${id}`),
+  keepPackHosts: (id: string, keep: boolean) => call<Packs>("PUT", `/packs/${id}/hosts`, { keep }),
+  mcp: () => call<Mcp>("GET", "/mcp"),
+  addMcp: (e: Record<string, unknown>) => call<Mcp>("POST", "/mcp", e),
+  updateMcp: (id: string, e: Record<string, unknown>) => call<Mcp>("PUT", `/mcp/${id}`, e),
+  removeMcp: (id: string) => call<Mcp>("DELETE", `/mcp/${id}`),
+  /** Starts signing in to a remote MCP server: the provider's page to open in a popup. */
+  mcpSignIn: (id: string, client: { clientId?: string; clientSecret?: string } = {}) => call<{ url: string }>("POST", `/mcp/${id}/oauth`, client),
+  mcpSignOut: (id: string) => call<Mcp>("DELETE", `/mcp/${id}/oauth`),
+  trustCheck: (dir: string) => call<TrustCheck>("GET", `/trust?dir=${encodeURIComponent(dir)}`),
+  trust: (dir: string, hash: string) => call<TrustCheck>("POST", "/trust", { dir, hash }),
+  memories: () => call<Memories>("GET", "/memories"),
+  memoriesMarkdown: () => call<{ markdown: string }>("GET", "/memories?format=markdown"),
+  addMemory: (text: string, repo?: string) => call<Memories>("POST", "/memories", { text, repo }),
+  updateMemory: (id: string, m: { text?: string; repo?: string }) => call<Memories>("PUT", `/memories/${id}`, m),
+  removeMemory: (id: string) => call<Memories>("DELETE", `/memories/${id}`),
+  clearMemories: () => call<Memories>("DELETE", "/memories"),
+  setPersonalization: (p: Partial<NonNullable<Settings["personalization"]>>) => call<Memories & { settings: Settings }>("PUT", "/personalization", p),
+  display: () => call<{ running: boolean }>("GET", "/display"),
+  setSubagents: (s: Partial<NonNullable<Settings["subagents"]>>) => call<Settings>("PUT", "/subagents", s),
+  setSearch: (s: Partial<NonNullable<Settings["search"]>>) => call<Settings>("PUT", "/search", s),
+  setCompaction: (s: Partial<NonNullable<Settings["compaction"]>>) => call<Settings>("PUT", "/compaction", s),
+  testSearch: (url: string) => call<{ ok: boolean; results: number }>("POST", "/search/test", { url }),
+  setUi: (u: Partial<NonNullable<Settings["ui"]>>) => call<Settings>("PUT", "/ui", u),
+  doctor: () => call<{ rows: DoctorRow[] }>("GET", "/doctor"),
+  setPreferences: (p: { newBranchPerSession?: boolean; worktreePerSession?: boolean }) => call<Settings>("PUT", "/preferences", p),
+  /** A new Code session's own git worktree, on a new branch oc/<name> (gateway/server-api.mjs). */
+  worktree: (dir: string, name: string) => call<{ dir: string; branch: string; repo: string }>("POST", "/git/worktree", { dir, name }),
+  /** Removes a session's worktree unless that would lose work; then says why it stayed. */
+  removeWorktree: (dir: string) => call<{ removed: boolean; reason?: string }>("DELETE", `/git/worktree?dir=${encodeURIComponent(dir)}`),
+  saveEndpoint: (e: Partial<Settings["endpoint"]> & { apiKey?: string }) => call<Settings>("PUT", "/endpoint", e),
+  /** Incognito: a folder in the server's RAM for a new session, its id once created, and its end. */
+  incognitoStart: () => call<{ directory: string }>("POST", "/incognito"),
+  incognitoRegister: (sessionID: string) => call<{ ok: true }>("POST", `/incognito/${encodeURIComponent(sessionID)}`),
+  incognitoEnd: (sessionID: string) => call<{ ended: boolean }>("POST", `/incognito/${encodeURIComponent(sessionID)}/end`),
+  /** On pagehide: a request that outlives the page (keepalive), so a closed tab still ends it. */
+  incognitoEndOnExit: (sessionID: string) =>
+    void fetch(`/clank/api/incognito/${encodeURIComponent(sessionID)}/end`, { method: "POST", keepalive: true, headers: WRITE_HEADERS }).catch(() => {}),
+  /** The endpoint refused an image: this model is text-only from now on. */
+  markNoVision: (providerID: string, modelID: string) => call<{ changed: boolean; settings: Settings }>("POST", "/endpoints/no-vision", { providerID, modelID }),
+  saveEndpoints: (e: { endpoints: Partial<Endpoint>[]; defaultModel?: string; smallModel?: string }) => call<Settings>("PUT", "/endpoints", e),
+  endpointModels: (e: { endpointId?: string; baseURL?: string; apiKey?: string; headers?: Record<string, string> }) =>
+    call<{ models: string[]; info?: Record<string, ModelFacts> }>("POST", "/endpoint/models", e),
+  refreshModelInfo: () => call<Settings>("POST", "/endpoints/refresh-info"),
+  testEndpoint: (e: { endpointId?: string; model: string; baseURL?: string; apiKey?: string; headers?: Record<string, string> }) =>
+    call<{ ok: boolean; toolCall?: { name: string }; reply?: string; reportsCost: boolean; ms: number }>(
+      "POST",
+      "/endpoint/test",
+      e,
+    ),
+  saveStt: (s: { provider: Settings["stt"]["provider"]; baseURL?: string; model?: string; apiKey?: string }) => call<Settings>("PUT", "/stt", s),
+  saveTts: (t: Partial<NonNullable<Settings["tts"]>> & { apiKey?: string }) => call<Settings>("PUT", "/tts", t),
+  ttsVoices: () => call<{ default: string; voices: { id: string; name: string }[] }>("GET", "/tts/voices"),
+  speechModels: () => call<SpeechModels>("GET", "/speech/models"),
+  downloadSpeechModel: (id: string) => call<{ models: SpeechModel[] }>("POST", `/speech/models/${id}/download`),
+  removeSpeechModel: (id: string) => call<{ models: SpeechModel[] }>("DELETE", `/speech/models/${id}`),
+  storage: () => call<StorageList>("GET", "/storage"),
+  deleteStorage: (o: { ids?: string[]; all?: boolean }) => call<StorageRemoval>("POST", "/storage/delete", o),
+  /** The text, and the model that heard it (undefined when the audio was too short). */
+  async transcribe(audio: Blob): Promise<{ text: string; model?: string }> {
+    const res = await fetch("/clank/api/stt/transcribe", { method: "POST", body: audio, headers: { ...WRITE_HEADERS, "content-type": audio.type } })
+    const json = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(json.error ?? `${res.status}`)
+    return { text: (json.text as string) ?? "", model: json.model ?? undefined }
+  },
+  saveRemote: (r: Partial<Remote> & { token?: string }) =>
+    r.id
+      ? call<{ remote: Remote; settings: Settings }>("PUT", `/remotes/${r.id}`, r)
+      : call<{ remote: Remote; settings: Settings }>("POST", "/remotes", r),
+  removeRemote: (id: string) => call<Settings>("DELETE", `/remotes/${id}`),
+  plugins: () => call<Plugins>("GET", "/plugins"),
+  installPlugin: (id: string) => call<Plugins>("POST", `/plugins/${id}`),
+  removePlugin: (id: string) => call<Plugins>("DELETE", `/plugins/${id}`),
+  ciSupport: (id: string) => call<CiSupport>("GET", `/remotes/${id}/ci`),
+  setCiWatch: (id: string, on: boolean) => call<Settings>("PUT", `/remotes/${id}/ci`, { on }),
+  ciWatches: (sessionID: string) => call<{ watches: CiWatch[] }>("GET", `/ciwatch?sessionID=${encodeURIComponent(sessionID)}`),
+  testRemote: (id: string) => call<{ login: string; name?: string }>("POST", `/remotes/${id}/test`),
+  remoteRepos: (id: string, q = "") => call<RemoteRepo[]>("GET", `/remotes/${id}/repos?q=${encodeURIComponent(q)}`),
+  workspace: () => call<{ root: string; repos: WorkspaceRepo[] }>("GET", "/workspace"),
+  clone: (url: string) => call<{ dir: string; output: string }>("POST", "/workspace/clone", { url }),
+  init: (name: string) => call<{ dir: string; output: string }>("POST", "/workspace/init", { name }),
+  branches: (dir: string) => call<Branches>("GET", `/git/branches?dir=${encodeURIComponent(dir)}`),
+  checkout: (b: { dir: string; branch: string; create?: boolean; from?: string; stash?: boolean }) =>
+    call<{ output: string; branches: Branches }>("POST", "/git/checkout", b),
+  fetchRemote: (dir: string) => call<{ output: string; branches: Branches }>("POST", "/git/fetch", { dir }),
+  push: (dir: string, sessionID?: string) => call<{ output: string; branches: Branches; watch?: { watching: boolean; reason?: string; repo?: string; branch?: string } }>("POST", "/git/push", { dir, sessionID }),
+  opencodeConfig: () => call<{ text: string }>("GET", "/config/opencode"),
+  saveOpencodeConfig: (text: string) => call<{ text: string }>("PUT", "/config/opencode", { text }),
+  searchSessions: (q: string) => call<{ results: SearchHit[] }>("GET", `/search?q=${encodeURIComponent(q)}`),
+  usage: () => call<Usage>("GET", "/usage"),
+  files: (kind: "shared" | "changed") => call<{ files: FileEntry[] }>("GET", `/files?kind=${kind}`).then((r) => r.files),
+}

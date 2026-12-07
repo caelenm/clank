@@ -1,0 +1,61 @@
+{
+  "id": "chromium",
+  "version": "153.0.8010.12",
+  "title": "Chromium (headless)",
+  "description": "The headless Chromium that Playwright 1.63 drives (Chrome for Testing), with the libraries it needs from conda-forge. For browser tests and the Playwright tool.",
+  "size": "about 380 MB",
+  "detect": [
+    "playwright.config.*",
+    "**/puppeteer.config.*",
+    "cypress.config.*"
+  ],
+  "egress": [
+    "storage.googleapis.com",
+    "conda.anaconda.org"
+  ],
+  "registries": [],
+  "install": [
+    {
+      "fetch": {
+        "x86_64": "https://storage.googleapis.com/chrome-for-testing-public/153.0.8010.12/linux64/chrome-headless-shell-linux64.zip",
+        "aarch64": "https://storage.googleapis.com/chrome-for-testing-public/153.0.8010.12/linux-arm64/chrome-headless-shell-linux-arm64.zip"
+      },
+      "sha256": {
+        "x86_64": "a9da028861a0cf789ff25c2fed45f5f1aaf969ed9247835b6a7821a4f7af9d1d",
+        "aarch64": "d433c45172c7836e38124fe545f767b02210bfb43a6262f08a297473a8e91c99"
+      },
+      "unpack": "chrome",
+      "strip": 1
+    },
+    {
+      "conda": [
+        "nss=3.118",
+        "nspr=4.41",
+        "at-spi2-core=2.58.3",
+        "dbus=1.16.2",
+        "xorg-libxcomposite=0.4.7",
+        "xorg-libxdamage=1.1.6",
+        "xorg-libxfixes=6.0.2",
+        "xorg-libxrandr=1.5.5",
+        "libgbm=1.1.2",
+        "libxkbcommon=1.13.2",
+        "alsa-lib=1.2.16.1",
+        "fontconfig=2.18.4"
+      ],
+      "prefix": "libs"
+    },
+    {
+      "run": "mkdir -p bin && printf '#!/bin/sh\\nexport LD_LIBRARY_PATH=\"%s/libs/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\\nexec \"%s/chrome/chrome-headless-shell\" \"$@\"\\n' \"$PACK_DIR\" \"$PACK_DIR\" > bin/chromium && chmod 755 bin/chromium"
+    }
+  ],
+  "env": {
+    "CHROME_PATH": "$PACK_DIR/bin/chromium",
+    "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": "$PACK_DIR/bin/chromium"
+  },
+  "bin": [
+    "bin/chromium"
+  ],
+  "doctor": [
+    "chromium --headless --no-sandbox --disable-gpu --dump-dom 'data:text/html,<p>ok</p>' | grep -q '<p>ok</p>'"
+  ]
+}
