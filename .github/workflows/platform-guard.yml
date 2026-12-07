@@ -38,7 +38,7 @@ jobs:
             *) own='^$' ;;
           esac
           # Generated from apps/clank by sync-store.sh: never the platform's own, even in its folder.
-          generated='^(mac|windows)/(docker-compose\.yml|VERSION)$'
+          generated='^(mac|windows|docker)/(docker-compose\.yml|VERSION)$'
           shared=$(printf '%s\n' "$changed" | grep -v '^$' | { grep -Ev "$own" || true; printf '%s\n' "$changed" | grep -E "$generated" || true; } | sort -u)
           if [ -n "$shared" ]; then
             echo "::error::This pull request changes files that main owns. Open it against main instead; from there it reaches every platform:"

@@ -1,0 +1,15 @@
+# Added when Docker has the NVIDIA runtime (nvidia-container-toolkit): the GPU for the two services
+# that use it, as umbreld adds it on an Umbrel with a GPU. (Docker Desktop on a Mac has no GPU.)
+services:
+  server:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - { driver: nvidia, count: all, capabilities: [gpu] }
+  speech:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - { driver: nvidia, count: all, capabilities: [gpu] }

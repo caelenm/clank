@@ -55,7 +55,7 @@ jobs:
             linux) own='^(linux/|\.github/workflows/linux\.yml$)' ;;
             *) own='^$' ;;
           esac
-          generated='^(caelen-clank/|(mac|windows)/(docker-compose\.yml|VERSION)$)'
+          generated='^(caelen-clank/|(mac|windows|docker)/(docker-compose\.yml|VERSION)$)'
           # What this branch has that main doesn't, file by file.
           changed=$(git diff --name-only origin/main..."$head")
           shared=$(printf '%s\n' "$changed" | grep -v '^$' | { grep -Ev "$own" || true; printf '%s\n' "$changed" | grep -E "$generated" || true; } | sort -u)
@@ -78,7 +78,7 @@ jobs:
           fi
           if grep -q '^apps/clank/' /tmp/files; then
             sh apps/clank/dev/sync-store.sh
-            git add -A caelen-clank mac/docker-compose.yml mac/VERSION windows/docker-compose.yml windows/VERSION
+            git add -A caelen-clank mac/docker-compose.yml mac/VERSION windows/docker-compose.yml windows/VERSION docker/docker-compose.yml docker/VERSION
           fi
           if git diff --cached --quiet; then echo "main already has these changes."; exit 0; fi
 
