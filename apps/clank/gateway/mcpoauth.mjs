@@ -281,7 +281,7 @@ export function createMcpOAuth({ stateDir, server, log = console, now = () => Da
 export const CALLBACK_HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>clank: signing in</title><link rel="icon" href="/icon.svg">
-<style>body{background:#1f1f1f;color:#ddd;font:15px/1.5 system-ui,sans-serif;display:grid;place-items:center;height:100vh;margin:0;text-align:center}</style>
+<style>body{background:#191919;color:#ddd;font:15px/1.5 system-ui,sans-serif;display:grid;place-items:center;height:100vh;margin:0;text-align:center}</style>
 </head><body><div><h1 style="font-weight:600">clank</h1><p id="m">Signing in…</p></div><script src="/clank/oauth/callback.js"></script></body></html>`
 
 // The provider's redirect is a cross-site navigation, so the session cookie (SameSite=Strict) isn't

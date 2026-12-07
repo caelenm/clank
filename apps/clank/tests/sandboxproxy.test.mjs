@@ -18,6 +18,11 @@ test("routes: model endpoints and git, nothing else", () => {
   assert.equal(r("/llm/clank/chat/completions").target.href, "https://api.example/v1/chat/completions")
   assert.equal(r("/llm/clank/models?x=1").target.href, "https://api.example/v1/models?x=1")
   assert.equal(r("/llm/nope/models")[0], 404)
+  assert.equal(r("/llm/clank/models/meta-llama/Llama-3").kind, "llm")
+  assert.equal(r("/llm/clank/embeddings").kind, "llm")
+  // What else the key can do (spend it on files, fine-tunes, batches) stays closed.
+  for (const p of ["files", "fine_tuning/jobs", "batches", "organization/api_keys", "chat/completions/x", "images/generations", ""])
+    assert.equal(r(`/llm/clank/${p}`)[0], 403, p)
   assert.equal(r("/git/gh/me/repo.git/info/refs?service=git-upload-pack").target.href, "https://github.com/me/repo.git/info/refs?service=git-upload-pack")
   assert.equal(r("/git/sub/o/r.git/git-receive-pack").target.href, "https://git.example/gitea/o/r.git/git-receive-pack")
   assert.equal(r("/git/gh/me/repo.git/info/lfs/objects/batch").kind, "git")
@@ -105,8 +110,8 @@ test("the proxy adds the key, drops the sandbox's own, streams, and refuses othe
     apiKey: () => "sk-secret",
     token: () => "ghp_secret",
   }
-  let cidrs = ["127.0.0.0/8"]
-  const proxy = createSandboxProxy({ port: 0, settings, sandboxCidrs: () => cidrs, log: {} })
+  let server = ["127.0.0.1"]
+  const proxy = createSandboxProxy({ port: 0, settings, fromServer: async (a) => server.includes(a.replace(/^::ffff:/, "")), log: {} })
   const at = `http://127.0.0.1:${await proxy.start()}`
   try {
     const res = await fetch(`${at}/llm/clank/chat/completions`, {
@@ -124,10 +129,10 @@ test("the proxy adds the key, drops the sandbox's own, streams, and refuses othe
     assert.equal(seen.at(-1).auth, "Basic " + Buffer.from("me:ghp_secret").toString("base64"))
     assert.equal((await fetch(`${at}/git/gh/api/user`)).status, 403)
 
-    cidrs = ["10.9.0.0/24"]
-    assert.equal((await fetch(`${at}/llm/clank/models`)).status, 403, "not from the sandbox")
-    cidrs = []
-    assert.equal((await fetch(`${at}/llm/clank/models`)).status, 403, "sandbox not known yet: closed")
+    server = ["10.9.0.5"]
+    assert.equal((await fetch(`${at}/llm/clank/models`)).status, 403, "not from the server container (the mcp container, say)")
+    server = []
+    assert.equal((await fetch(`${at}/llm/clank/models`)).status, 403, "server not known yet: closed")
   } finally {
     proxy.close()
     upstream.close()

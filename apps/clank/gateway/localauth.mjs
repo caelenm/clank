@@ -145,7 +145,7 @@ export function createLocalAuth({ stateDir, now = () => Date.now(), log = consol
 export const PAIR_HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer"><title>clank</title><link rel="icon" href="/icon.svg">
-<style>body{background:#1f1f1f;color:#ddd;font:15px system-ui,sans-serif;display:grid;place-items:center;height:100vh;margin:0}</style>
+<style>body{background:#191919;color:#ddd;font:15px system-ui,sans-serif;display:grid;place-items:center;height:100vh;margin:0}</style>
 </head><body><p id="m">Opening clank…</p><script src="/clank/pair.js"></script></body></html>`
 
 export const PAIR_JS = `(async () => {
@@ -160,5 +160,5 @@ export const PAIR_JS = `(async () => {
 export const LOCKED_HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>clank</title><link rel="icon" href="/icon.svg"><link rel="manifest" href="/manifest.webmanifest">
-<style>body{background:#1f1f1f;color:#ddd;font:15px/1.5 system-ui,sans-serif;display:grid;place-items:center;height:100vh;margin:0;text-align:center}</style>
+<style>body{background:#191919;color:#ddd;font:15px/1.5 system-ui,sans-serif;display:grid;place-items:center;height:100vh;margin:0;text-align:center}</style>
 </head><body><div><h1 style="font-weight:600">clank</h1><p>This window isn't signed in. Open the clank app again to sign in.</p></div></body></html>`

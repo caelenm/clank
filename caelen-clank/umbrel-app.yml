@@ -3,7 +3,7 @@ manifestVersion: 1
 id: caelen-clank
 category: developer
 name: clank
-version: "0.4.27"
+version: "0.4.28"
 # Inline so neither the store nor this file points anywhere external.
 icon: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNTYgMjU2Ij48cmVjdCB3aWR0aD0iMjU2IiBoZWlnaHQ9IjI1NiIgcng9IjU2LjMyIiBmaWxsPSIjNGE4ZGZmIi8+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNDguNjQgNDguNjQpIHNjYWxlKDEuNTg3MikiPjxwYXRoIGQ9Ik02NS40NSAzMi4wMEEyOCAyOCAwIDEgMCA2NS40NSA2OC4wMCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48cGF0aCBkPSJNNzYgNDFIOTBBMiAyIDAgMCAxIDkyIDQzVjU3QTIgMiAwIDAgMSA5MCA1OUg3NkEyIDIgMCAwIDEgNzQgNTdWNDNBMiAyIDAgMCAxIDc2IDQxWk03OS41IDQyLjNoMS40djEuNGgtMS40Wk03OC4xIDQzLjdoMS40djEuNGgtMS40Wk03OS41IDQzLjdoMS40djEuNGgtMS40Wk03OS41IDQ1LjFoMS40djEuNGgtMS40Wk03OS41IDQ2LjVoMS40djEuNGgtMS40Wk03OC4xIDQ3LjloMS40djEuNGgtMS40Wk03OS41IDQ3LjloMS40djEuNGgtMS40Wk04MC45IDQ3LjloMS40djEuNGgtMS40Wk04My43IDQyLjNoMS40djEuNGgtMS40Wk04NS4xIDQyLjNoMS40djEuNGgtMS40Wk04Ni41IDQyLjNoMS40djEuNGgtMS40Wk04My43IDQzLjdoMS40djEuNGgtMS40Wk04Ni41IDQzLjdoMS40djEuNGgtMS40Wk04My43IDQ1LjFoMS40djEuNGgtMS40Wk04Ni41IDQ1LjFoMS40djEuNGgtMS40Wk04My43IDQ2LjVoMS40djEuNGgtMS40Wk04Ni41IDQ2LjVoMS40djEuNGgtMS40Wk04My43IDQ3LjloMS40djEuNGgtMS40Wk04NS4xIDQ3LjloMS40djEuNGgtMS40Wk04Ni41IDQ3LjloMS40djEuNGgtMS40Wk03OC4xIDUwLjdoMS40djEuNGgtMS40Wk03OS41IDUwLjdoMS40djEuNGgtMS40Wk04MC45IDUwLjdoMS40djEuNGgtMS40Wk03OC4xIDUyLjFoMS40djEuNGgtMS40Wk04MC45IDUyLjFoMS40djEuNGgtMS40Wk03OC4xIDUzLjVoMS40djEuNGgtMS40Wk04MC45IDUzLjVoMS40djEuNGgtMS40Wk03OC4xIDU0LjloMS40djEuNGgtMS40Wk04MC45IDU0LjloMS40djEuNGgtMS40Wk03OC4xIDU2LjNoMS40djEuNGgtMS40Wk03OS41IDU2LjNoMS40djEuNGgtMS40Wk04MC45IDU2LjNoMS40djEuNGgtMS40Wk04NS4xIDUwLjdoMS40djEuNGgtMS40Wk04My43IDUyLjFoMS40djEuNGgtMS40Wk04NS4xIDUyLjFoMS40djEuNGgtMS40Wk04NS4xIDUzLjVoMS40djEuNGgtMS40Wk04NS4xIDU0LjloMS40djEuNGgtMS40Wk04My43IDU2LjNoMS40djEuNGgtMS40Wk04NS4xIDU2LjNoMS40djEuNGgtMS40Wk04Ni41IDU2LjNoMS40djEuNGgtMS40WiIgZmlsbD0iI2ZmZmZmZiIgZmlsbC1ydWxlPSJldmVub2RkIi8+PC9nPjwvc3ZnPgo=
 tagline: A coding agent in your browser, sandboxed on your Umbrel
@@ -22,10 +22,10 @@ description: >-
 
   Everything the agent runs stays in clank's own container: no Docker socket,
   no host folders beyond the app's data, no root, and no internet unless you
-  turn it on. Even then it gets only the web (ports 80 and 443), never your LAN
-  or other apps. With internet off, your model endpoints, git hosts and other
-  apps on your Umbrel stay reachable; the network kill switch cuts everything
-  but your self-hosted models.
+  turn it on. Even then it gets only the web (ports 80 and 443), never your LAN.
+  Your model endpoints, git hosts and the web side of other apps on your Umbrel
+  stay reachable, never their databases or wallets; the network kill switch
+  cuts everything but your self-hosted models.
 
 
   Git works over HTTPS with personal access tokens, for GitHub and for a Gitea
@@ -44,6 +44,7 @@ support: https://github.com/caelenm/claude_space/issues
 port: 8517
 gallery: []
 releaseNotes: >-
+  0.4.28: a darker chat background (#191919). Security fixes from an audit: the agent reaches other apps on your Umbrel as web apps only, never their databases, caches, Docker daemons or Bitcoin and Lightning nodes; only the agent's own container can use your model key and git tokens (not the container that runs local MCP servers), and only for model calls and git, not the key's other uses (files, fine-tunes, batches). The startup self-check also confirms that no DNS reaches outside.
   0.4.27: the agent can no longer answer its own permission prompts: only clank's gateway may use opencode's API. MCP servers' secrets leave the agent's reach too: remote servers are reached through the gateway, which adds their secrets, and local servers that need secrets run in a container of their own. Sign in to remote tool servers with your account (OAuth): GitHub, Linear, Notion, Atlassian, Sentry and Cloudflare are in Settings → Tools. Each Code session in a repo gets its own git worktree and branch, so sessions never trip over each other's files (Settings → Git). On Windows, Mac and Linux, set the agent's memory, CPUs and processes in Settings → Internet & sandbox.
   0.4.26: clank for Linux (a one-command install, from the linux branch). On Umbrel, nothing changes.
   0.4.25: the agent can no longer read your model key or git tokens. They're kept by the gateway, which adds them to the agent's model calls and git pushes on the way out; keys saved before are moved out of the agent's reach on the first start. The agent also knows its sandbox better (no DNS, read-only system, where it can write) and has sqlite3, ss and lsof.

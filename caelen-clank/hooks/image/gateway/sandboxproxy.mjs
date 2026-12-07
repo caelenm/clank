@@ -1,7 +1,10 @@
 // The gateway's sandbox-side port: how the agent's container uses the model endpoints and git
 // remotes without ever holding their keys and tokens.
 //
-//   /llm/<providerID>/<path>   -> that endpoint's URL + <path>, with its API key and headers
+//   /llm/<providerID>/<path>   -> that endpoint's URL + <path>, with its API key and headers; the
+//                                 OpenAI-compatible model calls only (chat/completions,
+//                                 completions, embeddings, models), not the rest of what the key
+//                                 can do (files, fine-tunes, batches, account settings)
 //   /git/<remoteID>/<path>     -> that remote's URL + <path>, with its token; git's smart HTTP
 //                                 and Git LFS only (info/refs, git-upload-pack, git-receive-pack,
 //                                 info/lfs/...), not the host's web pages or API
@@ -13,11 +16,13 @@
 // which the agent's container doesn't mount. The agent can still use them, through this port, for
 // what they're for (a model call, a push); it can't read them, so it can't take them anywhere else.
 //
-// Only the sandbox network may connect. Requests go out with the gateway's own fetch, so the network
-// kill switch (killswitch.mjs) applies.
+// Only clank's server container may connect (by its address on the sandbox network), not the
+// other containers there: the mcp container runs third-party MCP servers, which must not spend the
+// model key or push with the git token. Requests go out with the gateway's own fetch, so the
+// network kill switch (killswitch.mjs) applies.
 import http from "node:http"
 import { Readable } from "node:stream"
-import { inCidr, normalizeAddress } from "./netguard.mjs"
+import { normalizeAddress } from "./netguard.mjs"
 import { parseUrl } from "./settings.mjs"
 
 const HOP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authorization", "transfer-encoding", "upgrade", "te", "trailer", "host", "content-length"])
@@ -29,6 +34,11 @@ export function gitPathAllowed(rest, search) {
   if (/(^|\/)info\/refs$/.test(rest)) return /^\?service=git-(upload|receive)-pack$/.test(search)
   if (/(^|\/)git-(upload|receive)-pack$/.test(rest)) return search === ""
   return /(^|\/)info\/lfs\/(objects\/batch|locks(\/.*)?)$/.test(rest)
+}
+
+/** The model calls an OpenAI-compatible endpoint takes, relative to its URL (.../v1). */
+export function llmPathAllowed(rest) {
+  return /^(chat\/completions|completions|embeddings|models(\/.+)?)$/.test(rest)
 }
 
 /**
@@ -45,6 +55,7 @@ export function route(url, { endpoints, remote, mcp = () => undefined }) {
     const e = endpoints.find((x) => x.providerID === id)
     const base = e && parseUrl(e.baseURL)
     if (!base) return [404, `no model endpoint ${id}`]
+    if (!llmPathAllowed(rest)) return [403, "only model calls go through here"]
     return { kind, target: new URL(`${base.href.replace(/\/+$/, "")}/${rest}${url.search}`), endpoint: e }
   }
   if (kind === "mcp") {
@@ -61,17 +72,14 @@ export function route(url, { endpoints, remote, mcp = () => undefined }) {
   return { kind, target: new URL(`${base.href.replace(/\/+$/, "")}/${rest}${url.search}`), remote: r }
 }
 
-export function createSandboxProxy({ port = 8090, settings, mcp, oauth, sandboxCidrs, log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
-  const fromSandbox = (address) => {
-    const a = normalizeAddress(address)
-    return sandboxCidrs().some((cidr) => inCidr(a, cidr))
-  }
+/** `fromServer(address)` says whether a connection comes from clank's server container. */
+export function createSandboxProxy({ port = 8090, settings, mcp, oauth, fromServer, log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
   const server = http.createServer(async (req, res) => {
     const fail = (status, message) => {
       if (!res.headersSent) res.writeHead(status, { "content-type": "text/plain; charset=utf-8" })
       res.end(message)
     }
-    if (!fromSandbox(req.socket.remoteAddress)) {
+    if (!(await Promise.resolve().then(() => fromServer(req.socket.remoteAddress)).catch(() => false))) {
       log.warn?.(`sandbox port: refused ${req.method} from ${normalizeAddress(req.socket.remoteAddress)}`)
       return fail(403, "forbidden")
     }

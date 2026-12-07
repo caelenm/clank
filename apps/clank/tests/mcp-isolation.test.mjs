@@ -113,7 +113,7 @@ test("sandbox port: /mcp/<id>/ reaches that server's host only, with its headers
   }
   const settings = { endpoints: () => [], remote: () => undefined }
   const oauth = { token: async (id) => (id === "notes" ? "oauth-tok" : undefined) }
-  const proxy = createSandboxProxy({ port: 0, settings, mcp: { remote: (id) => servers[id] }, oauth, sandboxCidrs: () => ["127.0.0.0/8"], fetchImpl, log: {} })
+  const proxy = createSandboxProxy({ port: 0, settings, mcp: { remote: (id) => servers[id] }, oauth, fromServer: async (a) => a.replace(/^::ffff:/, "") === "127.0.0.1", fetchImpl, log: {} })
   const port = await proxy.start()
   try {
     const res = await fetch(`http://127.0.0.1:${port}/mcp/notes/v1/mcp`, { method: "POST", headers: { authorization: "Bearer from-the-agent", "content-type": "application/json" }, body: "{}" })

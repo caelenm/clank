@@ -112,7 +112,9 @@ browser ─▶ Umbrel app proxy (login) ─▶ gateway:8080 ─▶ server:4096 (
   command that ignores `HTTP(S)_PROXY` gets nowhere.
 - **Internet off** (default): no public web. The proxy allows the model endpoints, each git
   remote, SearXNG and Kiwix on their ports, the local services you list, and other Umbrel apps'
-  containers by name (`<app>_<service>_<n>`, any port; never clank's own). **Registries only**:
+  web services by container name (`<app>_<service>_<n>`: HTTP on any port, tunnels to 443 only;
+  never their databases, caches, Docker daemons, Bitcoin/Lightning nodes or Tor, by service name
+  and by port, and never clank's own). **Registries only**:
   also the package registries. **On**: also any public host on 80/443. The rest of the LAN and
   the Umbrel host stay closed, and CONNECT to the internet is for 443 only, so SSH and databases
   never go out. Flip it from the globe on the Container chip or in Settings; Squid reloads
@@ -284,8 +286,10 @@ at run time, no `apt` at run time.
   gateway's own volume, which the server doesn't mount. opencode's provider blocks point at the
   gateway's sandbox-side port (`http://clank-gateway:8090/llm/<provider>`), and git reaches each
   saved remote through it (`url.insteadOf` in the gitconfig, `/git/<remote>/`). The gateway adds the
-  key or token on the way out (`gateway/sandboxproxy.mjs`), accepts only the sandbox network, and
-  forwards only git's smart HTTP and LFS requests for remotes, not the host's web pages or API. So
+  key or token on the way out (`gateway/sandboxproxy.mjs`), accepts only the server container's
+  address (not the `mcp` container beside it), and forwards only model calls for endpoints
+  (`chat/completions`, `completions`, `embeddings`, `models`; not files, fine-tunes or batches) and
+  git's smart HTTP and LFS requests for remotes, not the host's web pages or API. So
   the agent can use them for what they're for (a model call, a push) but can't read them or take
   them anywhere else. Keys from before 0.4.25 are moved out of `/config` on the first start.
   MCP servers' secrets are kept apart too (see Tools (MCP)).
@@ -505,6 +509,16 @@ Chat); clank turns that into permission rules. Secrets never go where the agent 
   mounts nothing the agent can write (no workspace, packages or config), so the agent can't plant
   code there to run with them;
 - a local server without secrets runs in the agent's container, as before.
+
+Two limits, by design. The local servers in the `mcp` container share it: they run as one user,
+so a server you add can read the others' secrets there. Add only servers you trust with every key
+you give that container (the catalog's are pinned versions); a server's secrets reach the other
+servers, never the agent. And the agent's own commands can reach those servers over HTTP
+(`clank-mcp:9000`), as opencode does: whatever opencode can read to reach them, the agent can too,
+since both run as the same user in one container. What gates a tool call made that way is the
+permission prompt for the command that makes it. The `mcp` container can't use the gateway's
+sandbox port at all (only the server's address can), so a server there can't spend your model key
+or push with your git tokens.
 
 **Sign in (OAuth).** A remote server that asks for an account shows **Sign in**: the gateway
 finds its authorization server (the MCP authorization spec: protected-resource metadata, then

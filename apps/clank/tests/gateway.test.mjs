@@ -7,6 +7,7 @@ import path from "node:path"
 import { inCidr, sandboxCidrs, networkOf, originAllowed } from "../gateway/netguard.mjs"
 import {
   egressRules,
+  DOCKER_BACKEND_RE,
   DOCKER_NAME_RE,
   allowlist,
   allowlistParts,
@@ -193,6 +194,11 @@ test("umbrelOS without an app_proxy container: umbreld on the host is the proxy"
   assert.ok(!(await guard.fromProxy("10.21.0.40")), "another app on umbrel_main_network")
   assert.ok(guard.blocked("10.21.0.25"), "the egress proxy is still refused")
   assert.ok(guard.blocked("172.19.0.2"), "the sandbox is still refused")
+  // The key-adding port: the server container only, not the mcp container beside it.
+  assert.ok(await guard.fromServer("172.19.0.2"))
+  assert.ok(await guard.fromServer("::ffff:172.19.0.2"))
+  assert.ok(!(await guard.fromServer("172.19.0.3")), "the mcp container")
+  assert.ok(!(await guard.fromServer("10.21.0.1")))
 })
 
 test("security: only Umbrel's app proxy may use the gateway", async () => {
@@ -1239,6 +1245,14 @@ test("internet off: configured hosts, local services and other Umbrel apps stay 
   const re = new RegExp(DOCKER_NAME_RE, "i")
   for (const h of ["kiwix_web_1", "gitea_server_1", "searxng_web_1", "ollama_ollama_1"]) assert.ok(re.test(h), h)
   for (const h of ["example.com", "10.0.0.5", "evil.example_1.com", "localhost"]) assert.ok(!re.test(h), h)
+  // As web apps only: no tunnel to a port other than 443, never a database, Docker daemon or wallet.
+  const allowAt = lines.indexOf("http_access allow docker_apps")
+  for (const rule of ["http_access deny docker_apps CONNECT !tls_port", "http_access deny docker_apps docker_backends", "http_access deny docker_apps docker_backend_ports"])
+    assert.ok(lines.indexOf(rule) > 0 && lines.indexOf(rule) < allowAt, rule)
+  for (const port of [5432, 6379, 8332, 2375]) assert.match(rules, new RegExp(`^acl docker_backend_ports port (.* )?${port}( |$)`, "m"), String(port))
+  const backend = new RegExp(DOCKER_BACKEND_RE, "i")
+  for (const h of ["nextcloud_db_1", "immich_redis_1", "paperless_broker_1", "bitcoin_bitcoind_1", "lightning_lnd_1", "portainer_docker_1", "nextcloud_postgres-2_1", "app_tor_server_1"]) assert.ok(backend.test(h), h)
+  for (const h of ["gitea_server_1", "searxng_web_1", "kiwix_web_1", "ollama_ollama_1", "immich_server_1", "bitcoin_app_1"]) assert.ok(!backend.test(h), h)
   // Invalid entries are dropped, not written as broken rules.
   const dirty = egressRules({ clients: ["10.9.0.0/24"], allow: [], local: [{ host: "bad host; allow all", port: 80 }, { host: "ok_1", port: 70000 }] })
   assert.doesNotMatch(dirty, /bad host/)
