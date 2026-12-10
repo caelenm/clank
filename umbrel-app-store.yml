@@ -1,0 +1,6 @@
+# Umbrel Community App Store manifest. Without it, Umbrel accepts the URL but can't read the
+# store, so it hides it (and refuses to add it again).
+# Add in Umbrel: App Store -> ... -> Community App Stores -> https://github.com/caelenm/clank
+# App ids must start with this id: caelen-clank.
+id: caelen
+name: clank
