@@ -167,13 +167,15 @@ export function featureConfig(config, { subagents, search, compaction, endpoint,
 }
 
 /**
- * What the server's context strategy file holds: the strategy, and the provider ids of
- * self-hosted endpoints (the ones "auto" trims).
+ * What the server's context strategy file holds: the strategy, the provider ids of self-hosted
+ * endpoints (always trimmed, never summarized: patches/0008), and the local small model.
  */
-export function contextTrimFile(compaction, endpoints = []) {
+export function contextTrimFile(compaction, endpoints = [], smallLocal = "") {
   const strategy = COMPACTION.strategies.includes(compaction?.strategy) ? compaction.strategy : "auto"
   const local = endpoints.filter(({ endpoint }) => endpoint?.baseURL && endpointHosting(endpoint) === "self").map(({ providerID }) => providerID)
-  return JSON.stringify({ strategy, local }) + "\n"
+  // The server titles local sessions with this model only if it is itself on a local endpoint.
+  const localSmall = smallLocal && local.some((id) => smallLocal.startsWith(`${id}/`)) ? smallLocal : ""
+  return JSON.stringify({ strategy, local, localSmall }) + "\n"
 }
 
 /** What the server's subagent limit file holds. */

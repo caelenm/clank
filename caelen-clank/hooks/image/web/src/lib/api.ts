@@ -70,7 +70,12 @@ export type Settings = {
   defaultModel: string
   /** New Chat sessions' model; "" = the same as defaultModel. */
   chatModel?: string
+  /** Titles for sessions on a remote endpoint. */
   smallModel: string
+  /** Titles for sessions on a self-hosted endpoint; always a self-hosted model ("" = the session's own). */
+  smallLocalModel?: string
+  /** The /image command's endpoint (the key is never sent back). */
+  image?: ImageEndpoint
   remotes: Remote[]
   stt: { provider: "off" | "builtin" | "external"; baseURL: string; model: string; hasKey: boolean }
   newBranchPerSession: boolean
@@ -274,6 +279,10 @@ export type Usage = {
   total: number
 }
 
+export type ImageEndpoint = { url: string; model: string; hasKey: boolean }
+/** An image the /image command made: shown in its session's transcript at `time`. */
+export type GeneratedImage = { time: number; prompt: string; model: string; path: string }
+
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`/clank/api${path}`, {
     method,
@@ -360,7 +369,10 @@ export const gateway = {
     void fetch(`/clank/api/incognito/${encodeURIComponent(sessionID)}/end`, { method: "POST", keepalive: true, headers: WRITE_HEADERS }).catch(() => {}),
   /** The endpoint refused an image: this model is text-only from now on. */
   markNoVision: (providerID: string, modelID: string) => call<{ changed: boolean; settings: Settings }>("POST", "/endpoints/no-vision", { providerID, modelID }),
-  saveEndpoints: (e: { endpoints: Partial<Endpoint>[]; defaultModel?: string; chatModel?: string; smallModel?: string }) => call<Settings>("PUT", "/endpoints", e),
+  saveEndpoints: (e: { endpoints: Partial<Endpoint>[]; defaultModel?: string; chatModel?: string; smallModel?: string; smallLocalModel?: string }) => call<Settings>("PUT", "/endpoints", e),
+  saveImageEndpoint: (e: { url: string; model: string; apiKey?: string; clearKey?: boolean }) => call<Settings>("PUT", "/image-endpoint", e),
+  generateImage: (b: { sessionID: string; prompt: string; n?: number; size?: string }) => call<{ images: GeneratedImage[] }>("POST", "/image", b),
+  images: (sessionID: string) => call<{ images: GeneratedImage[] }>("GET", `/image?session=${encodeURIComponent(sessionID)}`),
   endpointModels: (e: { endpointId?: string; baseURL?: string; apiKey?: string; headers?: Record<string, string> }) =>
     call<{ models: string[]; info?: Record<string, ModelFacts> }>("POST", "/endpoint/models", e),
   refreshModelInfo: () => call<Settings>("POST", "/endpoints/refresh-info"),

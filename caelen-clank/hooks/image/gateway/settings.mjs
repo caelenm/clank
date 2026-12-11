@@ -12,6 +12,7 @@
 // or widen its own network access. (Without a sandbox URL, in tests, keys and git credentials are
 // in /config as before 0.4.25.)
 import fs from "node:fs"
+import { imageEndpointUrl } from "./image.mjs"
 import { contextTrimFile, featureConfig, normalizeCompaction, normalizeSearch, normalizeSubagents, subagentLimitFile } from "./features.mjs"
 import path from "node:path"
 import crypto from "node:crypto"
@@ -49,7 +50,13 @@ export const defaults = () => ({
   defaultModel: "",
   // New Chat sessions' model ("" = the same as defaultModel, which is Code's and opencode's own).
   chatModel: "",
+  // Titles for sessions on a remote endpoint (opencode's small_model).
   smallModel: "",
+  // Titles for sessions on a self-hosted endpoint. Must itself be self-hosted: a local session's
+  // text never goes to a remote model. "" = the session's own model.
+  smallLocalModel: "",
+  // Image generation, used only by the /image command. The key is kept apart, like an endpoint's.
+  image: { url: "", model: "", hasKey: false },
   remotes: [],
   stt: { provider: "off", baseURL: "", model: "whisper-1", hasKey: false },
   tts: { provider: "off", voice: "af_heart", speed: 1, baseURL: "", model: "tts-1", externalVoice: "alloy", hasKey: false },
@@ -625,6 +632,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
   const keyFileFor = (id) => (!id || id === PROVIDER_ID ? keyFile : path.join(secretDir, `llm-api-key-${id}`))
   const sttKeyFile = path.join(stateDir, "stt-api-key")
   const ttsKeyFile = path.join(stateDir, "tts-api-key")
+  const imageKeyFile = path.join(secretDir, "image-api-key")
   const credFile = sandboxUrl ? path.join(stateDir, "git-credentials") : path.join(configDir, "git-credentials")
   if (sandboxUrl) moveSecrets(configDir, stateDir, log)
   const gitFile = path.join(configDir, "gitconfig")
@@ -655,6 +663,8 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
   if (state.defaultModel) state.defaultModel = modelRef(state.defaultModel, refEndpoints)
   if (state.smallModel) state.smallModel = modelRef(state.smallModel, refEndpoints)
   state.chatModel = typeof state.chatModel === "string" && state.chatModel ? modelRef(state.chatModel, refEndpoints) : ""
+  state.smallLocalModel = typeof state.smallLocalModel === "string" && state.smallLocalModel ? modelRef(state.smallLocalModel, refEndpoints) : ""
+  state.image = { ...defaults().image, ...(state.image && typeof state.image === "object" ? state.image : {}) }
   state.stt = migrateStt({ ...defaults().stt, provider: undefined, ...state.stt })
   state.tts = { ...defaults().tts, ...state.tts }
   state.personalization = { ...defaults().personalization, ...state.personalization }
@@ -774,7 +784,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
     })
     writeFileAtomic(opencodeFile, JSON.stringify(withFeatures, null, 2) + "\n")
     writeFileAtomic(subagentsFile, subagentLimitFile(state.subagents))
-    writeFileAtomic(contextFile, contextTrimFile(state.compaction, allEndpoints()))
+    writeFileAtomic(contextFile, contextTrimFile(state.compaction, allEndpoints(), state.smallLocalModel))
   }
 
   return {
@@ -1059,6 +1069,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
       if (body.defaultModel === undefined) state.defaultModel = follow(state.defaultModel)
       if (body.smallModel === undefined) state.smallModel = follow(state.smallModel)
       if (body.chatModel === undefined) state.chatModel = follow(state.chatModel)
+      if (body.smallLocalModel === undefined) state.smallLocalModel = follow(state.smallLocalModel)
       if (state.subagents?.model) state.subagents = { ...state.subagents, model: follow(state.subagents.model) }
       if (state.compaction?.model) state.compaction = { ...state.compaction, model: follow(state.compaction.model) }
       const refs = new Set(allEndpoints().flatMap(({ providerID, endpoint }) => (endpoint.models ?? []).map((m) => `${providerID}/${m.id}`)))
@@ -1083,6 +1094,17 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
         const ref = modelRef(state.chatModel, allEndpoints())
         state.chatModel = refs.has(ref) ? ref : ""
       }
+      // The local small model must be on a self-hosted endpoint: it reads local sessions' text.
+      const selfHosted = (ref) => allEndpoints().some(({ providerID, endpoint }) => ref.startsWith(`${providerID}/`) && endpointHosting(endpoint) === "self")
+      if (body.smallLocalModel !== undefined) {
+        const ref = body.smallLocalModel ? modelRef(body.smallLocalModel, allEndpoints()) : ""
+        if (ref && refs.has(ref) && !selfHosted(ref)) throw new UserError("The local small model must be on a self-hosted endpoint")
+        state.smallLocalModel = refs.has(ref) ? ref : ""
+      } else if (state.smallLocalModel) {
+        const ref = modelRef(state.smallLocalModel, allEndpoints())
+        // An endpoint that turned remote (or a model that went) takes the pick with it.
+        state.smallLocalModel = refs.has(ref) && selfHosted(ref) ? ref : ""
+      }
       // Keep the first endpoint's old fields in step, for automatic compaction's fallback order.
       state.endpoint.defaultModel = modelIDFor(state.defaultModel, PROVIDER_ID) ?? ""
       state.endpoint.smallModel = modelIDFor(state.smallModel, PROVIDER_ID) ?? ""
@@ -1100,6 +1122,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
         ...(input.defaultModel !== undefined ? { defaultModel: modelRef(input.defaultModel, allEndpoints()) } : {}),
         ...(input.smallModel !== undefined ? { smallModel: modelRef(input.smallModel, allEndpoints()) } : {}),
         ...(input.chatModel !== undefined ? { chatModel: input.chatModel ? modelRef(input.chatModel, allEndpoints()) : "" } : {}),
+        ...(input.smallLocalModel !== undefined ? { smallLocalModel: input.smallLocalModel ? modelRef(input.smallLocalModel, allEndpoints()) : "" } : {}),
       })
     },
     apiKey: (id) => {
@@ -1126,6 +1149,19 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
       save()
     },
     sttKey: () => (fs.existsSync(sttKeyFile) ? fs.readFileSync(sttKeyFile, "utf8").trim() : ""),
+    /** The image endpoint for /image: { url, model, apiKey?, clearKey? }; url "" turns it off. */
+    setImage(input) {
+      const text = input.url !== undefined ? String(input.url).trim() : state.image.url
+      const url = text ? imageEndpointUrl(text) : ""
+      const model = input.model !== undefined ? String(input.model).trim() : state.image.model
+      if (model.length > 200 || /[\s"{}]/.test(model)) throw new UserError("Image model: a model id such as gpt-image-1")
+      if (url && !model) throw new UserError("Enter the image model's id")
+      if (typeof input.apiKey === "string" && input.apiKey.trim()) writeFileAtomic(imageKeyFile, input.apiKey.trim(), 0o600)
+      else if (input.clearKey || !url) fs.rmSync(imageKeyFile, { force: true })
+      state.image = { url, model: url ? model : "", hasKey: fs.existsSync(imageKeyFile) }
+      save()
+    },
+    imageKey: () => (fs.existsSync(imageKeyFile) ? fs.readFileSync(imageKeyFile, "utf8").trim() : ""),
     setTts(input) {
       const cur = state.tts
       const baseURL = input.baseURL ?? cur.baseURL

@@ -113,6 +113,7 @@ function EndpointPage() {
     defaultModel: initial.defaultModel ?? "",
     chatModel: initial.chatModel ?? "",
     smallModel: initial.smallModel ?? "",
+    smallLocalModel: initial.smallLocalModel ?? "",
   })
   const [msg, setMsg] = createSignal<{ ok: boolean; text: string }>()
   const [busy, setBusy] = createSignal<string>()
@@ -123,6 +124,7 @@ function EndpointPage() {
     ...(form.endpoints[i].apiKey ? { apiKey: form.endpoints[i].apiKey } : {}),
     headers: headers(i),
   })
+  const localModels = () => allModels().filter((m) => m.hosting === "self")
   const allModels = () =>
     form.endpoints.flatMap((e) =>
       e.models
@@ -211,9 +213,10 @@ function EndpointPage() {
         defaultModel: form.defaultModel,
         chatModel: form.chatModel,
         smallModel: form.smallModel,
+        smallLocalModel: form.smallLocalModel,
       })
       app.setSettings(next)
-      setForm({ endpoints: toForm(next.endpoints), defaultModel: next.defaultModel ?? "", chatModel: next.chatModel ?? "", smallModel: next.smallModel ?? "" })
+      setForm({ endpoints: toForm(next.endpoints), defaultModel: next.defaultModel ?? "", chatModel: next.chatModel ?? "", smallModel: next.smallModel ?? "", smallLocalModel: next.smallLocalModel ?? "" })
       setMsg({ ok: true, text: next.endpoints.length ? "Saved. Every model list in clank now follows these endpoints." : "Saved. No endpoints are left: add one to chat or code." })
       app.refreshModels()
     } catch (e) {
@@ -382,17 +385,27 @@ function EndpointPage() {
       </div>
       <div class="grid2">
         <div class="field">
-          <label>Small model (titles, summaries)</label>
+          <label>Remote small model (titles)</label>
           <select value={form.smallModel} onChange={(ev) => setForm("smallModel", ev.currentTarget.value)}>
             <option value="" selected={!form.smallModel}>Same as the session's model</option>
             <For each={allModels()}>{(m) => <option value={m.ref} selected={m.ref === form.smallModel}>{hostingMark(m.hosting)} {m.label}</option>}</For>
           </select>
+          <div class="hint">For sessions on a remote model only.</div>
+        </div>
+        <div class="field">
+          <label>Local small model (titles)</label>
+          <select value={form.smallLocalModel} onChange={(ev) => setForm("smallLocalModel", ev.currentTarget.value)}>
+            <option value="" selected={!form.smallLocalModel}>Same as the session's model</option>
+            <For each={localModels()}>{(m) => <option value={m.ref} selected={m.ref === form.smallLocalModel}>{hostingMark(m.hosting)} {m.label}</option>}</For>
+          </select>
+          <div class="hint">For sessions on a self-hosted model. Their text never goes to a remote model: long chats are trimmed, not summarized.</div>
         </div>
       </div>
       <Notice msg={msg()} />
       <div class="row" style={{ "justify-content": "flex-end" }}>
         <button class="btn primary" disabled={Boolean(busy())} onClick={save}>{busy() === "save" ? "Saving…" : "Save"}</button>
       </div>
+      <ImageEndpointSettings />
       <CompactionSettings />
     </>
   )
@@ -1136,5 +1149,59 @@ function UsagePage() {
         )}
       </Show>
     </>
+  )
+}
+
+/** The /image command's endpoint: called by the gateway only, never offered to the agent. */
+function ImageEndpointSettings() {
+  const initial = app.settings()?.image ?? { url: "", model: "", hasKey: false }
+  const [form, setForm] = createStore({ url: initial.url, model: initial.model, apiKey: "", clearKey: false })
+  const [msg, setMsg] = createSignal<{ ok: boolean; text: string }>()
+  const [busy, setBusy] = createSignal(false)
+  const hasKey = () => app.settings()?.image?.hasKey ?? false
+  const save = async () => {
+    setBusy(true)
+    setMsg()
+    try {
+      const next = await gateway.saveImageEndpoint({ url: form.url, model: form.model, ...(form.apiKey ? { apiKey: form.apiKey } : form.clearKey ? { clearKey: true } : {}) })
+      app.setSettings(next)
+      setForm({ url: next.image?.url ?? "", model: next.image?.model ?? "", apiKey: "", clearKey: false })
+      setMsg({ ok: true, text: next.image?.url ? "Saved. Type /image and a description in any chat." : "Image generation is off." })
+    } catch (e) {
+      setMsg({ ok: false, text: errorText(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div class="card" style={{ "margin-top": "16px" }}>
+      <h3 style={{ margin: "0 0 4px" }}>Image endpoint</h3>
+      <p class="muted" style={{ margin: "0 0 12px", "font-size": "13px" }}>
+        Used only by the <code>/image</code> command. Clank calls it directly: no text model is asked anything, and the agent never sees this endpoint or its key.
+      </p>
+      <div class="field">
+        <label>URL</label>
+        <input placeholder="https://nano-gpt.com/api/v1/images/generations" value={form.url} onInput={(ev) => setForm("url", ev.currentTarget.value)} />
+      </div>
+      <div class="grid2">
+        <div class="field">
+          <label>Model</label>
+          <input placeholder="e.g. hidream, flux-dev, gpt-image-1" value={form.model} onInput={(ev) => setForm("model", ev.currentTarget.value)} />
+        </div>
+        <div class="field">
+          <label>API key</label>
+          <input type="password" autocomplete="off" placeholder={hasKey() && !form.clearKey ? "Saved (leave empty to keep)" : "None"} value={form.apiKey} onInput={(ev) => setForm("apiKey", ev.currentTarget.value)} />
+          <Show when={hasKey() && !form.apiKey}>
+            <label class="row" style={{ gap: "6px", "font-size": "13px" }}>
+              <input type="checkbox" checked={form.clearKey} onChange={(ev) => setForm("clearKey", ev.currentTarget.checked)} /> Remove the saved key
+            </label>
+          </Show>
+        </div>
+      </div>
+      <Notice msg={msg()} />
+      <div class="row" style={{ "justify-content": "flex-end" }}>
+        <button class="btn primary" disabled={busy()} onClick={() => void save()}>{busy() ? "Saving…" : "Save"}</button>
+      </div>
+    </div>
   )
 }

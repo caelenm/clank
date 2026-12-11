@@ -585,3 +585,9 @@ table.tbl input[type="checkbox"] { accent-color: var(--clank-blue); margin: 2px 
 @media (hover: none) { .msg-user-actions { opacity: 1; } }
 .rewound-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 10px 0; padding: 8px 12px; border: 1px dashed var(--border-input); border-radius: var(--radius); font-size: 13px; color: var(--text-secondary); }
 .rewound-bar span { flex: 1; min-width: 180px; }
+
+/* Images from the /image command, between the messages of a transcript. */
+.generated-images { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0; }
+.generated-image { margin: 0; max-width: min(420px, 100%); }
+.generated-image img { display: block; width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--border, #8884); }
+.generated-image figcaption { font-size: 12.5px; margin-top: 4px; overflow-wrap: anywhere; }

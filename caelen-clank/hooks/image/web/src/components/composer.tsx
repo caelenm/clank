@@ -1,6 +1,8 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { app, CHATS, errorText, surfaceOf, WORKSPACE } from "../lib/state"
 import { gateway, opencode } from "../lib/api"
+import { parseImageCommand } from "../lib/image-command"
+import { bumpImages } from "../lib/image-events"
 import { costLine, formatCost, formatTokens, lastResponse, slug, sourceLabel } from "../lib/format"
 import { exportMarkdown } from "../lib/export"
 import { Icon } from "./icons"
@@ -65,6 +67,9 @@ export function Composer(props: { sessionID?: string }) {
     const fromServer = (app.data.location.command.list({ directory: dir() }) ?? []) as { name: string; description?: string }[]
     const builtins: PaletteItem[] = [
       { label: "/compact", desc: "Summarize the conversation to free up context", run: () => compact() },
+      ...(app.settings()?.image?.url
+        ? [{ label: "/image", desc: "Generate an image (the image endpoint; no text model is used)", run: () => startImage() }]
+        : []),
       { label: "/undo", desc: "Revert the last message and its file changes", run: () => undo() },
       { label: "/redo", desc: "Restore what /undo reverted", run: () => redo() },
       { label: "/share", desc: "Export this session as Markdown", run: async () => {
@@ -251,13 +256,44 @@ export function Composer(props: { sessionID?: string }) {
     ),
   )
 
+  function startImage() {
+    setText("/image ")
+    textarea.value = "/image "
+    setPalette(undefined)
+    textarea.focus()
+  }
+
+  /** /image: made by the gateway with the image endpoint, shown in the transcript; no model turn. */
+  async function sendImage(cmd: { prompt: string; n: number; size?: string }) {
+    if (!cmd.prompt) return app.toast("Say what to draw: /image a lighthouse at dusk", true)
+    setSending(true)
+    try {
+      const sessionID = props.sessionID ?? (await createSession(`Image: ${cmd.prompt}`))
+      if (!props.sessionID) app.navigate(`/s/${encodeURIComponent(sessionID)}`)
+      setText("")
+      textarea.value = ""
+      resize()
+      await gateway.generateImage({ sessionID, ...cmd })
+      bumpImages((v) => v + 1)
+    } catch (e) {
+      app.toast(errorText(e), true)
+    } finally {
+      setSending(false)
+    }
+  }
+
   async function send() {
     const body = text().trim()
     if ((!body && !attachments().length) || sending()) return
+    const image = parseImageCommand(body)
+    if (image) {
+      setPalette(undefined)
+      return sendImage(image)
+    }
     const p = palette()
     if (p?.kind === "/" ) {
       const exact = commands().find((c) => c.label === body)
-      if (exact && ["/compact", "/undo", "/redo", "/share"].includes(exact.label)) {
+      if (exact && ["/compact", "/undo", "/redo", "/share", "/image"].includes(exact.label)) {
         setText("")
         textarea.value = ""
         setPalette(undefined)
@@ -412,7 +448,7 @@ export function Composer(props: { sessionID?: string }) {
         e.preventDefault()
         const item = items()[sel()]
         if (p.kind === "/") {
-          const builtin = ["/compact", "/undo", "/redo", "/share"].includes(item.label)
+          const builtin = ["/compact", "/undo", "/redo", "/share", "/image"].includes(item.label)
           setPalette(undefined)
           if (builtin) {
             setText("")

@@ -1,0 +1,169 @@
+diff --git a/packages/core/src/session/context-trim.ts b/packages/core/src/session/context-trim.ts
+index d7a2b41..3e1efd6 100644
+--- a/packages/core/src/session/context-trim.ts
++++ b/packages/core/src/session/context-trim.ts
+@@ -70,9 +70,11 @@ export type Strategy = "auto" | "trim" | "summarize"
+ export interface Settings {
+   readonly strategy: Strategy
+   readonly local: ReadonlyArray<string>
++  /** clank (patches/0008): "<providerID>/<modelID>" that titles sessions on local providers, "" for none. */
++  readonly localSmall?: string
+ }
+ 
+-const NONE: Settings = { strategy: "summarize", local: [] }
++const NONE: Settings = { strategy: "summarize", local: [], localSmall: "" }
+ let cachedSettings: { file: string; mtime: number; settings: Settings } | undefined
+ 
+ /** The settings file, re-read when it changes. A missing or unreadable file leaves everything to compaction. */
+@@ -81,19 +83,50 @@ export function settings(file = process.env.OPENCODE_CONTEXT_TRIM_FILE): Setting
+   try {
+     const mtime = fs.statSync(file).mtimeMs
+     if (cachedSettings?.file === file && cachedSettings.mtime === mtime) return cachedSettings.settings
+-    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { strategy?: unknown; local?: unknown }
++    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { strategy?: unknown; local?: unknown; localSmall?: unknown }
+     const strategy: Strategy = raw.strategy === "trim" || raw.strategy === "summarize" ? raw.strategy : "auto"
+     const local = Array.isArray(raw.local) ? raw.local.filter((x): x is string => typeof x === "string") : []
+-    cachedSettings = { file, mtime, settings: { strategy, local } }
++    const localSmall = typeof raw.localSmall === "string" ? raw.localSmall : ""
++    cachedSettings = { file, mtime, settings: { strategy, local, localSmall } }
+     return cachedSettings.settings
+   } catch {
+     return NONE
+   }
+ }
+ 
+-/** Whether requests to this provider are trimmed. */
++/**
++ * Whether requests to this provider are trimmed. clank (patches/0008): a local provider is always trimmed, whatever
++ * the strategy, so its history is never summarized (a summary may run on another, remote model). "summarize" and
++ * "auto" leave remote providers to opencode's compaction.
++ */
+ export const trims = (providerID: string, s: Settings = settings()) =>
+-  s.strategy === "trim" || (s.strategy === "auto" && s.local.includes(providerID))
++  s.local.includes(providerID) || s.strategy === "trim"
++
++/** clank (patches/0008): whether a provider is a self-hosted endpoint, whose sessions' text stays on local models. */
++export const isLocal = (providerID: string | undefined, s: Settings = settings()) =>
++  providerID !== undefined && s.local.includes(providerID)
++
++const localProvider = (ref: string, s: Settings) => s.local.find((id) => ref.startsWith(`${id}/`) && ref.length > id.length + 1)
++
++/**
++ * clank (patches/0008): the title model for a session, when it runs on a local provider.
++ *   undefined        the session is not local: opencode's own choice (the title agent's model, small_model).
++ *   { providerID, id } the local small model, or the title agent's model when that is local too.
++ *   null             no local pick: the session's own provider (its small model, else the session's model).
++ * A remote model is never returned for a local session.
++ */
++export function localTitleModel(
++  sessionProviderID: string | undefined,
++  agentModel: { readonly providerID: string; readonly id: string } | undefined,
++  s: Settings = settings(),
++): { providerID: string; id: string } | null | undefined {
++  if (!isLocal(sessionProviderID, s)) return undefined
++  const small = s.localSmall ?? ""
++  const provider = small ? localProvider(small, s) : undefined
++  if (provider) return { providerID: provider, id: small.slice(provider.length + 1) }
++  if (agentModel && isLocal(agentModel.providerID, s)) return { providerID: agentModel.providerID, id: agentModel.id }
++  return null
++}
+ 
+ /**
+  * Sessions whose last trimmed request was still past `OVERFULL` of the window: only for them does automatic compaction
+diff --git a/packages/core/src/session/context.ts b/packages/core/src/session/context.ts
+index 2f378c0..7cc4e5e 100644
+--- a/packages/core/src/session/context.ts
++++ b/packages/core/src/session/context.ts
+@@ -1,6 +1,7 @@
+ export * as SessionContext from "./context.js"
+ 
+ import { Model } from "../model.js"
++import { Provider } from "../provider.js"
+ import { Permission } from "../permission.js"
+ import { Context, Effect, Layer } from "effect"
+ import { Agent } from "../agent.js"
+@@ -26,6 +27,7 @@ import { SkillInstructions } from "../skill/instructions.js"
+ import { Tool } from "../tool.js"
+ import { modelTools } from "../tool/model-policy.js"
+ import { WebSearch } from "../websearch.js"
++import { ContextTrim } from "./context-trim.js"
+ import { AgentNotFoundError } from "./error.js"
+ import { SessionHistory } from "./history.js"
+ import { InstructionEntry } from "./instruction-entry.js"
+@@ -116,8 +118,14 @@ const layer = Layer.effect(
+       const primary = yield* resolveModel(session, { kind: "title", agent: agent.id }).pipe(
+         Effect.orElseSucceed(() => undefined),
+       )
++      // clank (patches/0008): a session on a local provider is titled only by a local model.
++      const local = ContextTrim.localTitleModel(primary?.ref.providerID ?? session.model?.providerID, agent.model)
+       const candidate = yield* Effect.gen(function* () {
+-        if (agent.model) {
++        if (local) {
++          const info = yield* model.get(Provider.ID.make(local.providerID), Model.ID.make(local.id))
++          if (info) return { info, variant: minimalVariant(info) }
++        }
++        if (agent.model && local === undefined) {
+           const info = yield* model.get(agent.model.providerID, agent.model.id)
+           return info && { info, variant: agent.model.variant ?? minimalVariant(info) }
+         }
+diff --git a/packages/core/test/session-context-trim.test.ts b/packages/core/test/session-context-trim.test.ts
+index ffddacd..6547b77 100644
+--- a/packages/core/test/session-context-trim.test.ts
++++ b/packages/core/test/session-context-trim.test.ts
+@@ -296,7 +296,9 @@ describe("context trim settings", () => {
+     expect(ContextTrimPlugin.trims("clank", auto)).toBe(true)
+     expect(ContextTrimPlugin.trims("clank-openrouter", auto)).toBe(false)
+     expect(ContextTrimPlugin.trims("clank-openrouter", { strategy: "trim", local: [] })).toBe(true)
+-    expect(ContextTrimPlugin.trims("clank", { strategy: "summarize", local: ["clank"] })).toBe(false)
++    // clank (patches/0008): a local provider is trimmed even under "summarize": it is never summarized.
++    expect(ContextTrimPlugin.trims("clank", { strategy: "summarize", local: ["clank"] })).toBe(true)
++    expect(ContextTrimPlugin.trims("clank-or", { strategy: "summarize", local: ["clank"] })).toBe(false)
+   })
+ 
+   test("the file is re-read when it changes, and a bad one falls back", () => {
+@@ -320,3 +322,45 @@ describe("context trim settings", () => {
+     ).toContain("secret value")
+   })
+ })
++
++// clank (patches/0008): a session on a local model never sends its text to a remote one.
++describe("local sessions stay local", () => {
++  const s = { strategy: "auto" as const, local: ["clank", "clank-box"], localSmall: "clank-box/tiny" }
++
++  test("history on a local provider is always trimmed, never summarized", () => {
++    for (const strategy of ["auto", "trim", "summarize"] as const) {
++      expect(ContextTrim.trims("clank", { ...s, strategy })).toBe(true)
++      expect(ContextTrim.trims("clank-box", { ...s, strategy })).toBe(true)
++    }
++    expect(ContextTrim.trims("clank-nano", { ...s, strategy: "auto" })).toBe(false)
++    expect(ContextTrim.trims("clank-nano", { ...s, strategy: "summarize" })).toBe(false)
++    expect(ContextTrim.trims("clank-nano", { ...s, strategy: "trim" })).toBe(true)
++  })
++
++  test("a remote session keeps opencode's own title model (the remote small model)", () => {
++    expect(ContextTrim.localTitleModel("clank-nano", { providerID: "clank-nano", id: "mini" }, s)).toBeUndefined()
++    expect(ContextTrim.localTitleModel(undefined, { providerID: "clank-nano", id: "mini" }, s)).toBeUndefined()
++  })
++
++  test("a local session is titled by the local small model, never by the remote small model", () => {
++    const remoteSmall = { providerID: "clank-nano", id: "mini" }
++    expect(ContextTrim.localTitleModel("clank", remoteSmall, s)).toEqual({ providerID: "clank-box", id: "tiny" })
++    // No local small model: the session's own provider, never the remote pick.
++    expect(ContextTrim.localTitleModel("clank", remoteSmall, { ...s, localSmall: "" })).toBeNull()
++    expect(ContextTrim.localTitleModel("clank", undefined, { ...s, localSmall: "" })).toBeNull()
++    // A local small model that names a remote provider (a stale or hand-edited file) is ignored.
++    expect(ContextTrim.localTitleModel("clank", remoteSmall, { ...s, localSmall: "clank-nano/mini" })).toBeNull()
++    // "clank-nano/x" is not provider "clank".
++    expect(ContextTrim.localTitleModel("clank", remoteSmall, { ...s, local: ["clank"], localSmall: "clank-nano/x" })).toBeNull()
++    // A title agent model that is itself local may be used.
++    expect(ContextTrim.localTitleModel("clank", { providerID: "clank-box", id: "q" }, { ...s, localSmall: "" })).toEqual({ providerID: "clank-box", id: "q" })
++  })
++
++  test("the settings file carries the local small model", () => {
++    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "trim-small-"))
++    const file = path.join(dir, "context.json")
++    fs.writeFileSync(file, JSON.stringify({ strategy: "auto", local: ["clank"], localSmall: "clank/tiny" }))
++    expect(ContextTrim.settings(file).localSmall).toBe("clank/tiny")
++    expect(ContextTrim.localTitleModel("clank", { providerID: "clank-nano", id: "mini" }, ContextTrim.settings(file))).toEqual({ providerID: "clank", id: "tiny" })
++  })
++})

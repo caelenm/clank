@@ -38,6 +38,7 @@ import { createIncognito, isIncognito } from "./incognito.mjs"
 import { createLocalAuth, hostAllowed, parseAllowedHosts, LOCKED_HTML, PAIR_HTML, PAIR_JS } from "./localauth.mjs"
 import { createFolders } from "./folders.mjs"
 import { createSandboxProxy } from "./sandboxproxy.mjs"
+import { generateImages, imageRequest, listImages, saveImages } from "./image.mjs"
 
 const env = process.env
 const PORT = Number(env.PORT ?? 8080)
@@ -274,6 +275,8 @@ function publicSettings() {
     defaultModel: s.defaultModel,
     chatModel: s.chatModel ?? "",
     smallModel: s.smallModel,
+    smallLocalModel: s.smallLocalModel ?? "",
+    image: { url: s.image?.url ?? "", model: s.image?.model ?? "", hasKey: Boolean(s.image?.hasKey) },
     remotes: s.remotes.map((r) => ({ ...r, hasToken: Boolean(settings.token(r)) })),
     stt: { provider: s.stt.provider, baseURL: s.stt.baseURL, model: s.stt.model, hasKey: s.stt.hasKey },
     tts: s.tts,
@@ -824,6 +827,26 @@ route("POST", /^\/clank\/api\/stt\/transcribe$/, async (req) => {
   const json = await res.json().catch(() => ({}))
   if (!res.ok) throw new UserError(json?.error?.message ?? `speech-to-text answered ${res.status}`, 502)
   return { text: json.text ?? "", model: stt.model }
+})
+
+// Image generation (/image): the endpoint's settings, a session's images, and one generation.
+route("PUT", /^\/clank\/api\/image-endpoint$/, async (req) => {
+  settings.setImage(await readJson(req))
+  return publicSettings()
+})
+route("GET", /^\/clank\/api\/image$/, async (req) => {
+  const sessionID = new URL(req.url, "http://gateway").searchParams.get("session")
+  return { images: listImages(WORKSPACE, sessionID) }
+})
+route("POST", /^\/clank\/api\/image$/, async (req) => {
+  const body = await readJson(req)
+  const image = settings.get().image
+  if (!image?.url) throw new UserError("No image endpoint yet (Settings → Model endpoints → Image endpoint)", 404)
+  const request = imageRequest(body, image.model)
+  // Validates the session id before the (paid) request is sent.
+  listImages(WORKSPACE, body.sessionID)
+  const images = await generateImages({ url: image.url, key: settings.imageKey(), request })
+  return { images: saveImages(WORKSPACE, body.sessionID, request.prompt, image.model, images) }
 })
 
 // Text to speech: settings (PUT), voices, and one chunk of speech (POST, up to 1000 characters).

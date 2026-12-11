@@ -1531,16 +1531,16 @@ test("compaction strategy: validated, and the server's file lists only self-host
     { providerID: "clank-lan", endpoint: { baseURL: "http://192.168.1.9:1234/v1", hosting: "remote" } },
     { providerID: "clank-empty", endpoint: { baseURL: "" } },
   ]
-  assert.deepEqual(JSON.parse(contextTrimFile({ strategy: "trim" }, endpoints)), { strategy: "trim", local: ["clank", "clank-box"] })
+  assert.deepEqual(JSON.parse(contextTrimFile({ strategy: "trim" }, endpoints)), { strategy: "trim", local: ["clank", "clank-box"], localSmall: "" })
   assert.equal(JSON.parse(contextTrimFile({}, [])).strategy, "auto")
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-trimfile-"))
   const s = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, log: {} })
   s.setEndpoints({ endpoints: [{ name: "Ollama", baseURL: "http://ollama:11434/v1", models: [{ id: "qwen" }] }, { id: "or", name: "OR", baseURL: "https://openrouter.ai/api/v1", models: [{ id: "x" }] }] })
   const read = () => JSON.parse(fs.readFileSync(`${dir}/config/clank/context.json`, "utf8"))
-  assert.deepEqual(read(), { strategy: "auto", local: ["clank"] })
+  assert.deepEqual(read(), { strategy: "auto", local: ["clank"], localSmall: "" })
   s.setCompaction({ strategy: "summarize" })
-  assert.deepEqual(read(), { strategy: "summarize", local: ["clank"] })
+  assert.deepEqual(read(), { strategy: "summarize", local: ["clank"], localSmall: "" })
 })
 
 test("settings: a runtime window from the endpoint shrinks a stored context, never grows it", () => {
@@ -1857,4 +1857,47 @@ test("a skill that requires a connector says what's missing until it's set up", 
   ready.add("github")
   assert.deepEqual(triage().needs, [])
   assert.equal(s.list().find((p) => p.id === "pm").skills[1].needs, undefined, "a skill without requires is as it was")
+})
+
+test("small models: the local one stays on a self-hosted endpoint and reaches the server", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-smalllocal-"))
+  const s = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, log: {} })
+  const endpoints = [
+    { name: "Ollama", baseURL: "http://ollama:11434/v1", models: [{ id: "qwen" }, { id: "tiny" }] },
+    { id: "nano", name: "NanoGPT", baseURL: "https://nano-gpt.com/api/v1", models: [{ id: "big" }, { id: "mini" }] },
+  ]
+  const read = () => JSON.parse(fs.readFileSync(`${dir}/config/clank/context.json`, "utf8"))
+  const oc = () => JSON.parse(fs.readFileSync(s.files.opencodeFile, "utf8"))
+  s.setEndpoints({ endpoints, smallModel: "clank-nano/mini", smallLocalModel: "clank/tiny" })
+  assert.equal(s.get().smallModel, "clank-nano/mini")
+  assert.equal(s.get().smallLocalModel, "clank/tiny")
+  // opencode's own small_model (its title agent) is the remote pick; the server gets the local one
+  // and the list of local providers, which it always trims and titles only locally (patches/0008).
+  assert.equal(oc().small_model, "clank-nano/mini")
+  assert.deepEqual(read(), { strategy: "auto", local: ["clank"], localSmall: "clank/tiny" })
+  // A remote model is never the local small model.
+  assert.throws(() => s.setEndpoints({ endpoints, smallLocalModel: "clank-nano/mini" }), /self-hosted endpoint/)
+  assert.equal(s.get().smallLocalModel, "clank/tiny")
+  // An endpoint that becomes remote takes the local pick with it.
+  s.setEndpoints({ endpoints: [{ ...endpoints[0], hosting: "remote" }, endpoints[1]] })
+  assert.equal(s.get().smallLocalModel, "")
+  assert.equal(read().localSmall, "")
+  assert.deepEqual(read().local, [])
+  // Clearing it is allowed (the hosting choice sticks until changed back).
+  s.setEndpoints({ endpoints: [{ ...endpoints[0], hosting: "self" }, endpoints[1]], smallLocalModel: "clank/qwen" })
+  assert.equal(s.get().smallLocalModel, "clank/qwen")
+  s.setEndpoints({ endpoints, smallLocalModel: "" })
+  assert.equal(s.get().smallLocalModel, "")
+})
+
+test("small models: the server file never names a remote model as the local small one", async () => {
+  const { contextTrimFile } = await import("../gateway/features.mjs")
+  const endpoints = [
+    { providerID: "clank", endpoint: { baseURL: "http://ollama:11434/v1" } },
+    { providerID: "clank-nano", endpoint: { baseURL: "https://nano-gpt.com/api/v1" } },
+  ]
+  assert.equal(JSON.parse(contextTrimFile({}, endpoints, "clank-nano/mini")).localSmall, "")
+  assert.equal(JSON.parse(contextTrimFile({}, endpoints, "clank/tiny")).localSmall, "clank/tiny")
+  // "clank-nano/x" must not pass as provider "clank".
+  assert.equal(JSON.parse(contextTrimFile({}, [endpoints[1], { providerID: "clank", endpoint: { baseURL: "http://ollama:11434/v1" } }], "clank-nano/x")).localSmall, "")
 })

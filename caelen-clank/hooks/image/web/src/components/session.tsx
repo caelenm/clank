@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMo
 import type { SessionMessageInfo } from "@opencode/client"
 import { app, errorText, isIncognitoSession, sessionTitle, surfaceOf } from "../lib/state"
 import { IncognitoBanner, IncognitoToggle } from "./incognito"
-import { gateway, opencode, type Branches, type CiWatch } from "../lib/api"
+import { fileUrl, gateway, opencode, type Branches, type CiWatch, type GeneratedImage } from "../lib/api"
 import { handleCopyClick, highlightWithin, renderMarkdown } from "../lib/markdown"
 import { repoName, worktreeName } from "../lib/format"
 import { Icon } from "./icons"
@@ -15,6 +15,8 @@ import { describeModelError, imageUnsupported } from "../lib/errors-text"
 import { insertIntoComposer } from "../lib/skills"
 import { ActivityPanel } from "./activity"
 import { createMediaQuery } from "../lib/media"
+import { placeImages } from "../lib/image-command"
+import { imagesVersion } from "../lib/image-events"
 
 function Markdown(props: { text: string; streaming?: boolean }) {
   let el!: HTMLDivElement
@@ -128,6 +130,13 @@ export function Transcript(props: { sessionID: string; nested?: boolean; onRetry
   // Your messages hidden (each with its replies), not opencode's internal rows.
   const hiddenCount = () => (revertAt() >= 0 ? all().slice(revertAt()).filter((m) => m.type === "user").length : 0)
   const running = () => app.data.session.status(props.sessionID) === "running"
+  // Images the /image command made (no model turn): placed by time between the messages.
+  const [images, setImages] = createSignal<GeneratedImage[]>([])
+  createEffect(on([() => props.sessionID, imagesVersion], ([id]) => {
+    if (props.nested) return
+    gateway.images(id).then((r) => setImages(r.images), () => setImages([]))
+  }))
+  const placedImages = createMemo(() => placeImages(messages().map((m) => Number((m as any).time?.created ?? 0)), images()))
   const lastAssistant = createMemo(() => messages().findLast((m) => m.type === "assistant")?.id)
   // opencode's client puts a sent prompt into the transcript under its inbox id while it is still
   // pending, so the "Sending…" note goes on that row rather than on a second bubble.
@@ -143,8 +152,10 @@ export function Transcript(props: { sessionID: string; nested?: boolean; onRetry
 
   return (
     <>
+    <GeneratedImages list={placedImages().get(-1)} />
     <For each={messages()}>
       {(m, i) => (
+        <>
         <Switch>
           <Match when={m.type === "user" && !props.nested && m}>
             {(u) => {
@@ -244,6 +255,8 @@ export function Transcript(props: { sessionID: string; nested?: boolean; onRetry
             )}
           </Match>
         </Switch>
+        <GeneratedImages list={placedImages().get(i())} />
+        </>
       )}
     </For>
       <Show when={hiddenCount() > 0 && !props.nested}>
@@ -594,5 +607,25 @@ function DiffPanel(props: { sessionID: string; onClose: () => void }) {
         <For each={diffs()}>{(d) => <Diff diff={d} />}</For>
       </div>
     </div>
+  )
+}
+
+/** Images from /image, with their prompt; click opens the full size. */
+function GeneratedImages(props: { list?: GeneratedImage[] }) {
+  return (
+    <Show when={props.list?.length}>
+      <div class="generated-images">
+        <For each={props.list}>
+          {(img) => (
+            <figure class="generated-image">
+              <a href={fileUrl(img.path)} target="_blank" rel="noopener">
+                <img src={fileUrl(img.path)} alt={img.prompt} loading="lazy" />
+              </a>
+              <figcaption class="muted">/image {img.prompt} · {img.model}</figcaption>
+            </figure>
+          )}
+        </For>
+      </div>
+    </Show>
   )
 }
