@@ -1531,16 +1531,16 @@ test("compaction strategy: validated, and the server's file lists only self-host
     { providerID: "clank-lan", endpoint: { baseURL: "http://192.168.1.9:1234/v1", hosting: "remote" } },
     { providerID: "clank-empty", endpoint: { baseURL: "" } },
   ]
-  assert.deepEqual(JSON.parse(contextTrimFile({ strategy: "trim" }, endpoints)), { strategy: "trim", local: ["clank", "clank-box"], localSmall: "" })
+  assert.deepEqual(JSON.parse(contextTrimFile({ strategy: "trim" }, endpoints)), { strategy: "trim", local: ["clank", "clank-box"], localSmall: "", budget: {} })
   assert.equal(JSON.parse(contextTrimFile({}, [])).strategy, "auto")
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-trimfile-"))
   const s = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, log: {} })
   s.setEndpoints({ endpoints: [{ name: "Ollama", baseURL: "http://ollama:11434/v1", models: [{ id: "qwen" }] }, { id: "or", name: "OR", baseURL: "https://openrouter.ai/api/v1", models: [{ id: "x" }] }] })
   const read = () => JSON.parse(fs.readFileSync(`${dir}/config/clank/context.json`, "utf8"))
-  assert.deepEqual(read(), { strategy: "auto", local: ["clank"], localSmall: "" })
+  assert.deepEqual(read(), { strategy: "auto", local: ["clank"], localSmall: "", budget: {} })
   s.setCompaction({ strategy: "summarize" })
-  assert.deepEqual(read(), { strategy: "summarize", local: ["clank"], localSmall: "" })
+  assert.deepEqual(read(), { strategy: "summarize", local: ["clank"], localSmall: "", budget: {} })
 })
 
 test("settings: a runtime window from the endpoint shrinks a stored context, never grows it", () => {
@@ -1874,7 +1874,7 @@ test("small models: the local one stays on a self-hosted endpoint and reaches th
   // opencode's own small_model (its title agent) is the remote pick; the server gets the local one
   // and the list of local providers, which it always trims and titles only locally (patches/0008).
   assert.equal(oc().small_model, "clank-nano/mini")
-  assert.deepEqual(read(), { strategy: "auto", local: ["clank"], localSmall: "clank/tiny" })
+  assert.deepEqual(read(), { strategy: "auto", local: ["clank"], localSmall: "clank/tiny", budget: {} })
   // A remote model is never the local small model.
   assert.throws(() => s.setEndpoints({ endpoints, smallLocalModel: "clank-nano/mini" }), /self-hosted endpoint/)
   assert.equal(s.get().smallLocalModel, "clank/tiny")
@@ -1900,4 +1900,35 @@ test("small models: the server file never names a remote model as the local smal
   assert.equal(JSON.parse(contextTrimFile({}, endpoints, "clank/tiny")).localSmall, "clank/tiny")
   // "clank-nano/x" must not pass as provider "clank".
   assert.equal(JSON.parse(contextTrimFile({}, [endpoints[1], { providerID: "clank", endpoint: { baseURL: "http://ollama:11434/v1" } }], "clank-nano/x")).localSmall, "")
+})
+
+test("pay per input token: validated per endpoint, and the server trims it to its cap", async () => {
+  const { normalizeBudget, contextTrimFile, BUDGET } = await import("../gateway/features.mjs")
+  assert.deepEqual(normalizeBudget({}), {})
+  assert.deepEqual(normalizeBudget({ payPerInput: true }), { payPerInput: true, contextCap: BUDGET.default })
+  assert.deepEqual(normalizeBudget({ payPerInput: true, contextCap: 0 }), { payPerInput: true, contextCap: 0 })
+  assert.deepEqual(normalizeBudget({ contextCap: 64000 }, { payPerInput: true, contextCap: 32000 }), { payPerInput: true, contextCap: 64000 })
+  assert.deepEqual(normalizeBudget({}, { payPerInput: true, contextCap: 32000 }), { payPerInput: true, contextCap: 32000 })
+  assert.deepEqual(normalizeBudget({ payPerInput: false }, { payPerInput: true, contextCap: 32000 }), {})
+  for (const bad of [100, 2_000_000, 1.5, "x", -1]) assert.throws(() => normalizeBudget({ payPerInput: true, contextCap: bad }), /Context cap/)
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-budget-"))
+  const s = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, log: {} })
+  const read = () => JSON.parse(fs.readFileSync(`${dir}/config/clank/context.json`, "utf8"))
+  s.setEndpoints({ endpoints: [
+    { name: "Ollama", baseURL: "http://ollama:11434/v1", models: [{ id: "qwen" }] },
+    { id: "nano", name: "NanoGPT", baseURL: "https://nano-gpt.com/api/v1", models: [{ id: "big" }], payPerInput: true, contextCap: 32000 },
+    { id: "or", name: "OR", baseURL: "https://openrouter.ai/api/v1", models: [{ id: "x" }] },
+  ] })
+  assert.deepEqual(read(), { strategy: "auto", local: ["clank"], localSmall: "", budget: { "clank-nano": 32000 } })
+  // Kept when the form leaves it out, and shown back.
+  s.setEndpoints({ endpoints: s.endpoints().map((e) => ({ ...e, payPerInput: undefined, contextCap: undefined })) })
+  assert.equal(s.endpoints().find((e) => e.id === "nano")?.contextCap, 32000)
+  assert.deepEqual(read().budget, { "clank-nano": 32000 })
+  // A pay-per-input endpoint is still remote: its titles may use the remote small model.
+  assert.deepEqual(read().local, ["clank"])
+  // Turned off: nothing to trim on it.
+  s.setEndpoints({ endpoints: s.endpoints().map((e) => ({ ...e, payPerInput: false })) })
+  assert.deepEqual(read().budget, {})
+  assert.deepEqual(JSON.parse(contextTrimFile({}, [{ providerID: "clank", endpoint: { baseURL: "https://x/v1", payPerInput: true, contextCap: 0 } }])).budget, { clank: 0 })
 })

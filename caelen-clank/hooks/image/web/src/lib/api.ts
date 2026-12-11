@@ -28,6 +28,9 @@ export type Endpoint = {
   baseURL: string
   /** "self": on your own hardware (green); "remote": someone else's service (yellow). */
   hosting?: "self" | "remote"
+  /** Billed per input token: trimmed like a local model, to contextCap tokens a request (0: the model's window). */
+  payPerInput?: boolean
+  contextCap?: number
   headers: Record<string, string>
   models: EndpointModel[]
   hasKey: boolean

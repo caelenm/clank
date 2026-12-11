@@ -22,6 +22,22 @@ import { UserError, endpointHosting, parseUrl } from "./settings.mjs"
 
 export const SUBAGENT_AGENTS = ["general", "explore"]
 export const SUBAGENT_LIMITS = { min: 1, max: 8, default: 4 }
+// "Pay per input token" endpoints (NanoGPT's subscription, most API plans): every agent step
+// re-sends the whole conversation, so a long session costs steps × context. These are trimmed
+// like a local model's, to at most `contextCap` tokens a request (0: the model's own window).
+export const BUDGET = { min: 8000, max: 1_000_000, default: 48000 }
+
+/** An endpoint's payPerInput and contextCap, from the form (kept from `current` when left out). */
+export function normalizeBudget(raw, current = {}) {
+  const payPerInput = raw.payPerInput !== undefined ? Boolean(raw.payPerInput) : Boolean(current.payPerInput)
+  let cap = raw.contextCap !== undefined ? raw.contextCap : current.contextCap
+  if (cap === undefined || cap === null || cap === "") cap = payPerInput ? BUDGET.default : 0
+  cap = Number(cap)
+  if (!Number.isInteger(cap) || (cap !== 0 && (cap < BUDGET.min || cap > BUDGET.max)))
+    throw new UserError(`Context cap: 0 (the model's window) or ${BUDGET.min} to ${BUDGET.max} tokens`)
+  return payPerInput ? { payPerInput, contextCap: cap } : {}
+}
+
 export const COMPACTION = { percent: { min: 50, max: 99, default: 90 }, keep: 20000, minContext: 60000, strategies: ["auto", "trim", "summarize"] }
 
 const DENY_SUBAGENT = { action: "subagent", resource: "*", effect: "deny" }
@@ -175,7 +191,11 @@ export function contextTrimFile(compaction, endpoints = [], smallLocal = "") {
   const local = endpoints.filter(({ endpoint }) => endpoint?.baseURL && endpointHosting(endpoint) === "self").map(({ providerID }) => providerID)
   // The server titles local sessions with this model only if it is itself on a local endpoint.
   const localSmall = smallLocal && local.some((id) => smallLocal.startsWith(`${id}/`)) ? smallLocal : ""
-  return JSON.stringify({ strategy, local, localSmall }) + "\n"
+  // Pay-per-input endpoints: trimmed whatever the strategy, to their cap (patches/0009).
+  const budget = Object.fromEntries(
+    endpoints.filter(({ endpoint }) => endpoint?.baseURL && endpoint.payPerInput).map(({ providerID, endpoint }) => [providerID, Number(endpoint.contextCap) || 0]),
+  )
+  return JSON.stringify({ strategy, local, localSmall, budget }) + "\n"
 }
 
 /** What the server's subagent limit file holds. */

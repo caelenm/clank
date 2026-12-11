@@ -102,6 +102,8 @@ function EndpointPage() {
       hosting: (e.hosting ?? guessHosting(e.baseURL)) as "self" | "remote",
       // Chosen by hand: a new URL no longer changes it.
       hostingSet: true,
+      payPerInput: Boolean(e.payPerInput),
+      contextCap: e.payPerInput ? e.contextCap ?? 48000 : 48000,
       headers: Object.entries(e.headers).map(([k, v]) => ({ k, v })),
       models: e.models.map((m) => ({ ...m, modes: m.modes ?? [...modes], rates: m.rates ?? emptyRates() })),
       apiKey: "",
@@ -139,7 +141,7 @@ function EndpointPage() {
     while (used.has(id)) id = `endpoint-${++n}`
     setForm("endpoints", (es) => [
       ...es,
-      { id, providerID: `clank-${id}`, name: "", baseURL: "", hosting: "self" as const, hostingSet: false, headers: [], models: [], apiKey: "", clearKey: false, hasKey: false },
+      { id, providerID: `clank-${id}`, name: "", baseURL: "", hosting: "self" as const, hostingSet: false, payPerInput: false, contextCap: 48000, headers: [], models: [], apiKey: "", clearKey: false, hasKey: false },
     ])
   }
 
@@ -205,6 +207,8 @@ function EndpointPage() {
           name: e.name,
           baseURL: e.baseURL,
           hosting: e.hosting,
+          payPerInput: e.payPerInput,
+          ...(e.payPerInput ? { contextCap: Number(e.contextCap) } : {}),
           headers: headers(i),
           // Only prices the endpoint published are kept; clank never asks for rates.
           models: e.models.map((m) => ({ ...m, rates: m.ratesSource === "endpoint" && Object.values(m.rates).some((v) => Number(v) > 0) ? m.rates : undefined })),
@@ -283,6 +287,22 @@ function EndpointPage() {
                 </Show>
               </div>
               <span class="hint">Kept in /config/secrets, readable by opencode only through its config. Never shown again.</span>
+            </div>
+            <div class="field">
+              <div class="row" style={{ gap: "10px", "align-items": "center" }}>
+                <Switch on={e.payPerInput} label="Pay per input token" onChange={(on) => setForm("endpoints", i(), "payPerInput", on)} />
+                <span>Pay per input token</span>
+              </div>
+              <span class="hint">
+                For plans that count input tokens (NanoGPT's subscription, most APIs). Every agent step re-sends the conversation, so a long session costs steps × context. On, this endpoint is trimmed like a local model: each request carries at most the cap, and older steps are kept as short notes (context_recall reads them whole).
+              </span>
+              <Show when={e.payPerInput}>
+                <div class="row" style={{ gap: "8px", "align-items": "center", "margin-top": "6px" }}>
+                  <label style={{ margin: 0 }}>Context cap</label>
+                  <input type="number" min="0" step="1000" style={{ width: "130px" }} value={e.contextCap} onInput={(ev) => setForm("endpoints", i(), "contextCap", Number(ev.currentTarget.value))} />
+                  <span class="muted" style={{ "font-size": "13px" }}>tokens a request (8,000 to 1,000,000; 0 = the model's window)</span>
+                </div>
+              </Show>
             </div>
             <div class="field">
               <label>Extra headers</label>

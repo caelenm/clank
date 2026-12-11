@@ -13,7 +13,7 @@
 // in /config as before 0.4.25.)
 import fs from "node:fs"
 import { imageEndpointUrl } from "./image.mjs"
-import { contextTrimFile, featureConfig, normalizeCompaction, normalizeSearch, normalizeSubagents, subagentLimitFile } from "./features.mjs"
+import { contextTrimFile, featureConfig, normalizeBudget, normalizeCompaction, normalizeSearch, normalizeSubagents, subagentLimitFile } from "./features.mjs"
 import path from "node:path"
 import crypto from "node:crypto"
 
@@ -760,6 +760,8 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
       name: endpoint.name,
       baseURL: endpoint.baseURL,
       hosting: endpointHosting(endpoint),
+      payPerInput: Boolean(endpoint.payPerInput),
+      contextCap: endpoint.payPerInput ? Number(endpoint.contextCap) || 0 : 0,
       headers: endpoint.headers ?? {},
       models: endpoint.models ?? [],
       hasKey: fs.existsSync(keyFile),
@@ -1043,11 +1045,13 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
           else fs.rmSync(file, { force: true })
         } else if (raw.clearKey) fs.rmSync(file, { force: true })
         const hosting = raw.hosting === "self" || raw.hosting === "remote" ? raw.hosting : current.hosting
+        const budget = normalizeBudget(raw, current)
         return {
           id,
           name: String(raw.name ?? current.name ?? "").trim(),
           baseURL: url ? url.href.replace(/\/+$/, "") : "",
           ...(hosting ? { hosting } : {}),
+          ...budget,
           headers,
           models,
           hasKey: fs.existsSync(file),

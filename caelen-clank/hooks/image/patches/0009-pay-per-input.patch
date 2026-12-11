@@ -1,0 +1,122 @@
+diff --git a/packages/core/src/plugin/context-trim.ts b/packages/core/src/plugin/context-trim.ts
+index a191920..efdbc8d 100644
+--- a/packages/core/src/plugin/context-trim.ts
++++ b/packages/core/src/plugin/context-trim.ts
+@@ -98,7 +98,10 @@ export const Plugin = define({
+     const states = new Map<string, ContextTrim.State>()
+ 
+     const window = (event: SessionHooks["context"]) =>
+-      OptimizePlugin.resolveModel(ctx, event).pipe(Effect.map((model) => inputWindow(model.limit)))
++      OptimizePlugin.resolveModel(ctx, event).pipe(
++        // clank (patches/0009): a pay-per-input provider is trimmed to its cap.
++        Effect.map((model) => ContextTrim.cappedWindow(event.model.providerID, inputWindow(model.limit))),
++      )
+ 
+     yield* ctx.session.hook("context", (event) =>
+       Effect.gen(function* () {
+diff --git a/packages/core/src/session/context-trim.ts b/packages/core/src/session/context-trim.ts
+index 3e1efd6..3d706b7 100644
+--- a/packages/core/src/session/context-trim.ts
++++ b/packages/core/src/session/context-trim.ts
+@@ -72,9 +72,15 @@ export interface Settings {
+   readonly local: ReadonlyArray<string>
+   /** clank (patches/0008): "<providerID>/<modelID>" that titles sessions on local providers, "" for none. */
+   readonly localSmall?: string
++  /**
++   * clank (patches/0009): providers billed per input token, each with the most tokens one request may carry (0: the
++   * model's window). Trimmed like local ones whatever the strategy, so a long session does not re-send its whole
++   * history on every step.
++   */
++  readonly budget?: Readonly<Record<string, number>>
+ }
+ 
+-const NONE: Settings = { strategy: "summarize", local: [], localSmall: "" }
++const NONE: Settings = { strategy: "summarize", local: [], localSmall: "", budget: {} }
+ let cachedSettings: { file: string; mtime: number; settings: Settings } | undefined
+ 
+ /** The settings file, re-read when it changes. A missing or unreadable file leaves everything to compaction. */
+@@ -83,11 +89,15 @@ export function settings(file = process.env.OPENCODE_CONTEXT_TRIM_FILE): Setting
+   try {
+     const mtime = fs.statSync(file).mtimeMs
+     if (cachedSettings?.file === file && cachedSettings.mtime === mtime) return cachedSettings.settings
+-    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { strategy?: unknown; local?: unknown; localSmall?: unknown }
++    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { strategy?: unknown; local?: unknown; localSmall?: unknown; budget?: unknown }
+     const strategy: Strategy = raw.strategy === "trim" || raw.strategy === "summarize" ? raw.strategy : "auto"
+     const local = Array.isArray(raw.local) ? raw.local.filter((x): x is string => typeof x === "string") : []
+     const localSmall = typeof raw.localSmall === "string" ? raw.localSmall : ""
+-    cachedSettings = { file, mtime, settings: { strategy, local, localSmall } }
++    const budget: Record<string, number> = {}
++    if (raw.budget && typeof raw.budget === "object" && !Array.isArray(raw.budget))
++      for (const [id, cap] of Object.entries(raw.budget as Record<string, unknown>))
++        if (typeof cap === "number" && Number.isFinite(cap) && cap >= 0) budget[id] = Math.floor(cap)
++    cachedSettings = { file, mtime, settings: { strategy, local, localSmall, budget } }
+     return cachedSettings.settings
+   } catch {
+     return NONE
+@@ -100,7 +110,13 @@ export function settings(file = process.env.OPENCODE_CONTEXT_TRIM_FILE): Setting
+  * "auto" leave remote providers to opencode's compaction.
+  */
+ export const trims = (providerID: string, s: Settings = settings()) =>
+-  s.local.includes(providerID) || s.strategy === "trim"
++  s.local.includes(providerID) || s.strategy === "trim" || Object.hasOwn(s.budget ?? {}, providerID)
++
++/** clank (patches/0009): the window trimming keeps a request inside: the model's, or a pay-per-input cap if smaller. */
++export const cappedWindow = (providerID: string, window: number, s: Settings = settings()) => {
++  const cap = s.budget?.[providerID] ?? 0
++  return cap > 0 && (!(window > 0) || cap < window) ? cap : window
++}
+ 
+ /** clank (patches/0008): whether a provider is a self-hosted endpoint, whose sessions' text stays on local models. */
+ export const isLocal = (providerID: string | undefined, s: Settings = settings()) =>
+diff --git a/packages/core/test/session-context-trim.test.ts b/packages/core/test/session-context-trim.test.ts
+index 6547b77..baa017d 100644
+--- a/packages/core/test/session-context-trim.test.ts
++++ b/packages/core/test/session-context-trim.test.ts
+@@ -364,3 +364,47 @@ describe("local sessions stay local", () => {
+     expect(ContextTrim.localTitleModel("clank", { providerID: "clank-nano", id: "mini" }, ContextTrim.settings(file))).toEqual({ providerID: "clank", id: "tiny" })
+   })
+ })
++
++// clank (patches/0009): pay-per-input providers are trimmed to a cap, so each step re-sends little.
++describe("pay per input token", () => {
++  const s = { strategy: "auto" as const, local: ["clank"], localSmall: "", budget: { "clank-nano": 32000, "clank-free": 0 } }
++
++  test("a pay-per-input provider is trimmed whatever the strategy; others are left alone", () => {
++    for (const strategy of ["auto", "summarize"] as const) {
++      expect(ContextTrim.trims("clank-nano", { ...s, strategy })).toBe(true)
++      expect(ContextTrim.trims("clank-free", { ...s, strategy })).toBe(true)
++      expect(ContextTrim.trims("clank-or", { ...s, strategy })).toBe(false)
++    }
++    // Not local: its titles may still use the remote small model.
++    expect(ContextTrim.isLocal("clank-nano", s)).toBe(false)
++  })
++
++  test("the window is the cap when it is smaller than the model's", () => {
++    expect(ContextTrim.cappedWindow("clank-nano", 1_000_000, s)).toBe(32000)
++    expect(ContextTrim.cappedWindow("clank-nano", 16000, s)).toBe(16000)
++    expect(ContextTrim.cappedWindow("clank-nano", 0, s)).toBe(32000)
++    expect(ContextTrim.cappedWindow("clank-free", 200000, s)).toBe(200000)
++    expect(ContextTrim.cappedWindow("clank-or", 200000, s)).toBe(200000)
++  })
++
++  test("a capped long conversation is trimmed back under the cap", () => {
++    const messages: Message[] = Array.from({ length: 60 }, (_, i) =>
++      i % 2 === 0
++        ? user(`u${i}`, `question ${i} ` + "x".repeat(6000))
++        : assistant(`a${i}`, [{ type: "text", text: `answer ${i} ` + "y".repeat(6000) }]),
++    )
++    const window = ContextTrim.cappedWindow("clank-nano", 1_000_000, s)
++    const out = ContextTrim.apply({ messages, window, overhead: 2000, recall: true, state: undefined })
++    expect(out.trimmed).toBe(true)
++    expect(out.size).toBeLessThan(window)
++    // Uncapped, the same conversation fits the model's window and is sent whole.
++    expect(ContextTrim.apply({ messages, window: 1_000_000, overhead: 2000, recall: true, state: undefined }).trimmed).toBe(false)
++  })
++
++  test("the settings file carries the caps; bad values are dropped", () => {
++    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "trim-budget-"))
++    const file = path.join(dir, "context.json")
++    fs.writeFileSync(file, JSON.stringify({ strategy: "auto", local: [], budget: { "clank-nano": 32000, bad: "x", neg: -5 } }))
++    expect(ContextTrim.settings(file).budget).toEqual({ "clank-nano": 32000 })
++  })
++})
