@@ -60,6 +60,11 @@
           "action": "clank_*",
           "resource": "*",
           "effect": "allow"
+        },
+        {
+          "action": "context_recall",
+          "resource": "*",
+          "effect": "allow"
         }
       ]
     },
@@ -110,6 +115,11 @@
         },
         {
           "action": "clank_kiwix_list",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "context_recall",
           "resource": "*",
           "effect": "allow"
         }

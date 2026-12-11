@@ -13,11 +13,16 @@
 //               tokens when the window is unknown (OPENCODE_COMPACTION_TARGET, patches/0004).
 //               The summary model is opencode's `compaction` agent's model, picked here (the
 //               cheapest by input rate) unless the user picks one.
-import { UserError, parseUrl } from "./settings.mjs"
+//   strategy    how history is kept short. "trim" drops and shortens old turns with no model call
+//               and keeps the prompt's start unchanged between trims, so a local server reuses
+//               its prompt cache (patches/0007, after hdoer/opencode-context-trimmer, MIT);
+//               "summarize" is the compaction above; "auto" trims self-hosted endpoints and
+//               summarizes remote ones. The server reads it from OPENCODE_CONTEXT_TRIM_FILE.
+import { UserError, endpointHosting, parseUrl } from "./settings.mjs"
 
 export const SUBAGENT_AGENTS = ["general", "explore"]
 export const SUBAGENT_LIMITS = { min: 1, max: 8, default: 4 }
-export const COMPACTION = { percent: { min: 50, max: 99, default: 90 }, keep: 20000, minContext: 60000 }
+export const COMPACTION = { percent: { min: 50, max: 99, default: 90 }, keep: 20000, minContext: 60000, strategies: ["auto", "trim", "summarize"] }
 
 const DENY_SUBAGENT = { action: "subagent", resource: "*", effect: "deny" }
 const DENY_SEARXNG = { action: "clank_web_search", resource: "*", effect: "deny" }
@@ -42,6 +47,10 @@ export function normalizeSubagents(input, current) {
 export function normalizeCompaction(input, current, models = []) {
   const next = { ...current }
   if (input.auto !== undefined) next.auto = Boolean(input.auto)
+  if (input.strategy !== undefined) {
+    if (!COMPACTION.strategies.includes(input.strategy)) throw new UserError("Strategy must be auto, trim or summarize")
+    next.strategy = input.strategy
+  }
   if (input.percent !== undefined) {
     const percent = Number(input.percent)
     const { min, max } = COMPACTION.percent
@@ -155,6 +164,16 @@ export function featureConfig(config, { subagents, search, compaction, endpoint,
   if (searxng) next.websearch = false
   else if (next.websearch === false) delete next.websearch
   return next
+}
+
+/**
+ * What the server's context strategy file holds: the strategy, and the provider ids of
+ * self-hosted endpoints (the ones "auto" trims).
+ */
+export function contextTrimFile(compaction, endpoints = []) {
+  const strategy = COMPACTION.strategies.includes(compaction?.strategy) ? compaction.strategy : "auto"
+  const local = endpoints.filter(({ endpoint }) => endpoint?.baseURL && endpointHosting(endpoint) === "self").map(({ providerID }) => providerID)
+  return JSON.stringify({ strategy, local }) + "\n"
 }
 
 /** What the server's subagent limit file holds. */

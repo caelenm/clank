@@ -80,7 +80,10 @@ export function Chips(props: { sessionID?: string; chat?: boolean }) {
     close()
     const modes = modesFor(m)
     const nextMode = modes.includes(mode()) ? mode() : modes[0] ?? "plan"
-    if (!props.sessionID) return app.setPrefs({ model: `${m.providerID}/${m.id}`, variant: undefined, mode: nextMode })
+    if (!props.sessionID) {
+      app.setNextModel(`${m.providerID}/${m.id}`)
+      return app.setPrefs({ variant: undefined, mode: nextMode })
+    }
     await opencode.session
       .switchModel({ sessionID: props.sessionID, model: { id: m.id, providerID: m.providerID } } as never)
       .catch((e: unknown) => app.toast(errorText(e), true))

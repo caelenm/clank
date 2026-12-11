@@ -13,7 +13,7 @@ import { PersonalizationPage } from "./personalization"
 import { AgentsPage, SearchPage } from "./agents"
 import { PluginsPage } from "./plugins"
 import { FoldersPage } from "./folders"
-import type { EgressMode } from "../lib/api"
+import type { ContextStrategy, EgressMode } from "../lib/api"
 import { guessHosting, hostingMark } from "../lib/hosting"
 
 type Page = "folders" | "endpoint" | "git" | "personalization" | "agents" | "plugins" | "search" | "internet" | "permissions" | "usage" | "voice" | "tools" | "packs" | "doctor"
@@ -111,6 +111,7 @@ function EndpointPage() {
   const [form, setForm] = createStore({
     endpoints: toForm(initial.endpoints),
     defaultModel: initial.defaultModel ?? "",
+    chatModel: initial.chatModel ?? "",
     smallModel: initial.smallModel ?? "",
   })
   const [msg, setMsg] = createSignal<{ ok: boolean; text: string }>()
@@ -208,10 +209,11 @@ function EndpointPage() {
           ...(e.apiKey ? { apiKey: e.apiKey } : e.clearKey ? { clearKey: true } : {}),
         })),
         defaultModel: form.defaultModel,
+        chatModel: form.chatModel,
         smallModel: form.smallModel,
       })
       app.setSettings(next)
-      setForm({ endpoints: toForm(next.endpoints), defaultModel: next.defaultModel ?? "", smallModel: next.smallModel ?? "" })
+      setForm({ endpoints: toForm(next.endpoints), defaultModel: next.defaultModel ?? "", chatModel: next.chatModel ?? "", smallModel: next.smallModel ?? "" })
       setMsg({ ok: true, text: next.endpoints.length ? "Saved. Every model list in clank now follows these endpoints." : "Saved. No endpoints are left: add one to chat or code." })
       app.refreshModels()
     } catch (e) {
@@ -364,12 +366,21 @@ function EndpointPage() {
       <button class="btn" style={{ "margin-bottom": "16px" }} onClick={addEndpoint}><Icon name="plus" size={15} /> Add endpoint</button>
       <div class="grid2">
         <div class="field">
-          <label>Default model</label>
+          <label>Default code model</label>
           <select value={form.defaultModel} onChange={(ev) => setForm("defaultModel", ev.currentTarget.value)}>
             <option value="" selected={!form.defaultModel}>—</option>
             <For each={allModels()}>{(m) => <option value={m.ref} selected={m.ref === form.defaultModel}>{hostingMark(m.hosting)} {m.label}</option>}</For>
           </select>
         </div>
+        <div class="field">
+          <label>Default chat model</label>
+          <select value={form.chatModel} onChange={(ev) => setForm("chatModel", ev.currentTarget.value)}>
+            <option value="" selected={!form.chatModel}>Same as the code model</option>
+            <For each={allModels()}>{(m) => <option value={m.ref} selected={m.ref === form.chatModel}>{hostingMark(m.hosting)} {m.label}</option>}</For>
+          </select>
+        </div>
+      </div>
+      <div class="grid2">
         <div class="field">
           <label>Small model (titles, summaries)</label>
           <select value={form.smallModel} onChange={(ev) => setForm("smallModel", ev.currentTarget.value)}>
@@ -388,12 +399,15 @@ function EndpointPage() {
 }
 
 /**
- * Settings → Model endpoint → Compaction: opencode's own compaction. Settings writes `compaction`
- * (buffer from the percentage, keep at most 20k) and the compaction agent's model in opencode.json; the server keeps
- * what is left under 25% of the window (patches/0004).
+ * Settings → Model endpoint → Compaction. The strategy picks trimming (patches/0007: no model call,
+ * the prompt's start stays the same so a local server reuses its cache) or opencode's own
+ * summarizing compaction, per endpoint. For summarizing, Settings writes `compaction` (buffer from
+ * the percentage, keep at most 20k) and the compaction agent's model in opencode.json; the server
+ * keeps what is left under 25% of the window (patches/0004).
  */
 function CompactionSettings() {
-  const c = () => app.settings()?.compaction ?? { auto: true, percent: 90, model: "" }
+  const c = () => app.settings()?.compaction ?? { auto: true, percent: 90, model: "", strategy: "auto" as ContextStrategy }
+  const strategy = () => c().strategy ?? "auto"
   // Every endpoint's models (the shared list); a bare id saved before is the first endpoint's.
   const models = () => app.endpointModels()
   const rates = (ref: string) => {
@@ -406,7 +420,7 @@ function CompactionSettings() {
     const m = models().find((x) => x.providerID === app.settings()?.providerID && x.id === app.settings()?.compactionModel)
     return m ? m.name : "the session's model"
   }
-  async function set(patch: Partial<{ auto: boolean; percent: number; model: string }>) {
+  async function set(patch: Partial<{ auto: boolean; percent: number; model: string; strategy: ContextStrategy }>) {
     try {
       const next = await gateway.setCompaction(patch)
       app.setSettings(next)
@@ -435,17 +449,35 @@ function CompactionSettings() {
     <>
       <h3 style={{ "margin-top": "26px" }}>Compaction</h3>
       <p class="lede">
-        Long conversations fill the model's context. opencode then summarizes it and carries on from the summary, before the next turn. What is left (the summary
-        and the latest messages) stays under 25% of the model's context, or 16k tokens when the endpoint doesn't say how big it is: models get less reliable
-        well before their window is full, so each stretch of work starts small.
+        Long conversations fill the model's context. clank keeps them short in one of two ways. <b>Trimming</b> drops the oldest turns and shortens older ones
+        to what you asked and the final answer, with no model call; the start of the prompt stays the same between trims, so a local server reuses its prompt
+        cache, and the model can search what was cut. <b>Summarizing</b> asks a model to summarize the conversation and carries on from the summary: what is
+        left stays under 25% of the model's context, or 16k tokens when the endpoint doesn't say how big it is.
       </p>
+      <div class="card" style={{ "margin-bottom": "12px" }}>
+        <div class="field" style={{ margin: 0 }}>
+          <label>Strategy</label>
+          <select value={strategy()} onChange={(e) => void set({ strategy: e.currentTarget.value as ContextStrategy })}>
+            <option value="auto" selected={strategy() === "auto"}>Automatic: trim self-hosted endpoints, summarize remote ones</option>
+            <option value="trim" selected={strategy() === "trim"}>Trim everywhere (no model call)</option>
+            <option value="summarize" selected={strategy() === "summarize"}>Summarize everywhere</option>
+          </select>
+        </div>
+        <p class="hint muted" style={{ "font-size": "12.5px", margin: "10px 0 0" }}>
+          Trimming starts at 60% of the model's context and brings it back to about 35%. Your first message and short notes of what was dropped stay in.
+        </p>
+      </div>
       <div class="card">
         <div class="row" style={{ "justify-content": "space-between", "flex-wrap": "nowrap" }}>
           <div style={{ "min-width": 0 }}>
-            <b style={{ "font-size": "14px" }}>Compact automatically</b>
-            <div class="muted" style={{ "font-size": "13px" }}>Once the conversation is full enough, summarize it before the next turn.</div>
+            <b style={{ "font-size": "14px" }}>Summarize automatically</b>
+            <div class="muted" style={{ "font-size": "13px" }}>
+              {strategy() === "trim"
+                ? "Only if trimming isn't enough. Then the summary is written without a model call."
+                : "Once the conversation is full enough, summarize it before the next turn."}
+            </div>
           </div>
-          <Switch label="Compact automatically" on={c().auto} onChange={(on) => void set({ auto: on })} />
+          <Switch label="Summarize automatically" on={c().auto} onChange={(on) => void set({ auto: on })} />
         </div>
         <div class="grid2" style={{ "margin-top": "12px" }}>
           <div class="field">

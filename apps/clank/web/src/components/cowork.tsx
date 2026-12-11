@@ -5,6 +5,7 @@ import { createEffect, createResource, For, onCleanup, onMount, Show } from "sol
 import { app, errorText } from "../lib/state"
 import { gateway, type FileEntry } from "../lib/api"
 import { insertIntoComposer } from "../lib/skills"
+import { defaultRefFor } from "../lib/surface-model"
 import { relativeTime } from "../lib/format"
 import { Icon } from "./icons"
 import { Composer } from "./composer"
@@ -27,7 +28,7 @@ export function CoworkView() {
   // so it costs nothing); when nothing is known yet, ask the gateway to read it once.
   const facts = () => {
     const m = app.selectedModel()
-    const fallback = app.settings()?.defaultModel ?? ""
+    const fallback = defaultRefFor(app.settings(), "code")
     const providerID = m?.providerID ?? fallback.split("/")[0]
     const id = m?.id ?? fallback.slice(providerID.length + 1)
     const e = app.settings()?.endpoints?.find((x) => x.providerID === providerID)
