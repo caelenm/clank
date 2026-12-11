@@ -9,6 +9,7 @@ import { gateway, opencode, type Settings, type WorkspaceRepo } from "./api"
 /** One model of one saved endpoint, as every model picker in the app shows it. */
 export type EndpointModelRef = { ref: string; id: string; providerID: string; name: string; endpointName: string; hosting: "self" | "remote"; blocked: boolean }
 import { redact } from "./redact"
+import { defaultRefFor, splitRef } from "./surface-model"
 
 export type Mode = "build" | "plan" | "auto"
 export type Surface = "chat" | "code"
@@ -57,11 +58,13 @@ const events = {
 // Local preferences
 
 const PREFS_KEY = "clank.prefs.v1"
-type Prefs = { dir?: string; model?: string; variant?: string; mode: Mode; surface: Surface; collapsed: boolean; chatSearch: boolean; panelTab?: string; panelOpen?: boolean }
+type Prefs = { dir?: string; variant?: string; mode: Mode; surface: Surface; collapsed: boolean; chatSearch: boolean; panelTab?: string; panelOpen?: boolean }
 function loadPrefs(): Prefs {
   const base: Prefs = { mode: "build", surface: "code", collapsed: false, chatSearch: true }
   try {
-    return { ...base, ...JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") }
+    // `model` was the last model picked, for every new session; each surface now starts on its default.
+    const { model: _, ...saved } = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}")
+    return { ...base, ...saved }
   } catch {
     return base
   }
@@ -262,18 +265,17 @@ function createApp() {
       { defer: true },
     ),
   )
-  /** "<providerID>/<modelID>" from Settings, split at a provider clank knows. */
-  const defaultModel = () => {
-    const ref = settings()?.defaultModel
-    if (!ref) return undefined
-    for (const e of settings()?.endpoints ?? []) {
-      if (e.providerID && ref.startsWith(`${e.providerID}/`)) return { providerID: e.providerID, id: ref.slice(e.providerID.length + 1) }
-    }
-    return { providerID: settings()!.providerID, id: ref }
-  }
+  /**
+   * A model picked in the chip before the next session exists. It lasts for that one session and
+   * isn't saved: every new session otherwise starts on Settings' default for its surface.
+   */
+  const [nextModel, setNextModel] = createSignal<string>()
+  createEffect(on(() => prefs.surface, () => setNextModel(undefined), { defer: true }))
+  /** Settings' default for the surface the next session is on, split at a provider clank knows. */
+  const defaultModel = () => splitRef(defaultRefFor(settings(), prefs.surface), settings())
   const selectedModel = createMemo(() => {
     const list = models()
-    const wanted = prefs.model ?? settings()?.defaultModel
+    const wanted = nextModel() ?? defaultRefFor(settings(), prefs.surface)
     return list.find((m) => `${m.providerID}/${m.id}` === wanted) ?? list[0]
   })
 
@@ -292,6 +294,8 @@ function createApp() {
   /** The model for a new session: the picked one, else the endpoint's default even before the list loads. */
   const newSessionModel = () => {
     const m = selectedModel()
+    // The chip's pick is for this session only.
+    setNextModel(undefined)
     if (m) return { id: m.id, providerID: m.providerID }
     return defaultModel()
   }
@@ -341,6 +345,7 @@ function createApp() {
     incognito,
     setIncognito,
     selectedModel,
+    setNextModel,
     newSessionModel,
     location: here,
     busy,

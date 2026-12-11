@@ -214,8 +214,19 @@ const shell = (command) => tool(`return await tools.shell({command: ${JSON.strin
   if (SHOTS) await p3.screenshot({ path: `${SHOTS}/e2e-7-phone.png` })
 
   console.log("7. Chat")
+  // Chat has its own default model; Code keeps opencode's (mock-priced, from the setup).
+  await api("PUT", "/clank/api/endpoint", { chatModel: "mock-free" })
   await page.goto(PAGE)
+  await page.locator(".surface-switch button[title=Code]").click()
+  check(((await page.locator(".chips").textContent()) ?? "").includes("Mock priced"), "a new Code session starts on the code default")
   await page.locator(".surface-switch button[title=Chat]").click()
+  check(await page.locator(".chips", { hasText: "Mock free" }).waitFor({ timeout: 5000 }).then(() => true, () => false), "a new chat starts on the chat default")
+  // A pick in the chip before the chat exists lasts for that one session, not past a surface switch.
+  await page.locator(".chip", { hasText: "Mock free" }).click()
+  await page.locator(".menu-item", { hasText: "Mock priced" }).click()
+  await page.locator(".surface-switch button[title=Code]").click()
+  await page.locator(".surface-switch button[title=Chat]").click()
+  check(((await page.locator(".chips").textContent()) ?? "").includes("Mock free"), "the pick isn't remembered")
   check(await page.locator(".sb-group-title").count() === 0, "Chat's sidebar has no repo groups")
   await page.locator(".chat-start textarea").fill("hello chat")
   await page.keyboard.press("Enter")
@@ -228,6 +239,7 @@ const shell = (command) => tool(`return await tools.shell({command: ${JSON.strin
   const chatInfo = await api("GET", `/api/session/${chatID}`)
   const ci = chatInfo.data ?? chatInfo
   check(ci.agent === "chat" && ci.location.directory === "/workspace/.chats" && ci.metadata?.clankSurface === "chat", `chat session: agent ${ci.agent}, ${ci.location.directory}`)
+  check(ci.model?.id === "mock-free", `the chat runs on the chat default (${ci.model?.id})`)
   const chipText = (await page.locator(".chips").textContent()) ?? ""
   check(!/Container|No repo|Build|Plan|Auto/.test(chipText), `chips show only model and effort (${chipText.trim()})`)
   check(!(await page.locator(".topbar button", { hasText: "View diff" }).count()), "no View diff or Push in a chat")

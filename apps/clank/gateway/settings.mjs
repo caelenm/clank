@@ -12,7 +12,7 @@
 // or widen its own network access. (Without a sandbox URL, in tests, keys and git credentials are
 // in /config as before 0.4.25.)
 import fs from "node:fs"
-import { featureConfig, normalizeCompaction, normalizeSearch, normalizeSubagents, subagentLimitFile } from "./features.mjs"
+import { contextTrimFile, featureConfig, normalizeCompaction, normalizeSearch, normalizeSubagents, subagentLimitFile } from "./features.mjs"
 import path from "node:path"
 import crypto from "node:crypto"
 
@@ -47,6 +47,8 @@ export const defaults = () => ({
   endpoints: [],
   // Global picks, as "<providerID>/<modelID>" ("" for none). Bare ids mean the first endpoint.
   defaultModel: "",
+  // New Chat sessions' model ("" = the same as defaultModel, which is Code's and opencode's own).
+  chatModel: "",
   smallModel: "",
   remotes: [],
   stt: { provider: "off", baseURL: "", model: "whisper-1", hasKey: false },
@@ -60,8 +62,10 @@ export const defaults = () => ({
   // Umbrel's SearXNG app is found and used on its own until you pick a provider (`chosen`).
   search: { provider: "builtin", searxngURL: SEARXNG_DEFAULT, chosen: false },
   // Settings → Model endpoint → Compaction: opencode's own; percent full when it runs, and the
-  // model that writes the summary ("" for automatic: the cheapest by input rate)
-  compaction: { auto: true, percent: 90, model: "" },
+  // model that writes the summary ("" for automatic: the cheapest by input rate). `strategy`:
+  // "auto" trims self-hosted endpoints' history with no model call and summarizes remote ones';
+  // "trim" or "summarize" does that everywhere (OPENCODE_CONTEXT_TRIM_FILE, patches/0007).
+  compaction: { auto: true, percent: 90, model: "", strategy: "auto" },
   // Settings → Interface
   ui: { sidePanel: true },
   // Settings → Git: Gitea remotes whose CI and pull requests clank watches, by remote id
@@ -629,6 +633,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
   const rulesFile = path.join(egressDir, "rules.conf")
   const statusFile = path.join(configDir, "clank", "status.json")
   const subagentsFile = path.join(configDir, "clank", "subagents.json")
+  const contextFile = path.join(configDir, "clank", "context.json")
   let clients = []
 
   const raw = readJson(file, {})
@@ -649,6 +654,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
   const refEndpoints = [{ id: PROVIDER_ID, providerID: PROVIDER_ID }, ...state.endpoints.map((e) => ({ id: e.id, providerID: providerIDFor(e.id) }))]
   if (state.defaultModel) state.defaultModel = modelRef(state.defaultModel, refEndpoints)
   if (state.smallModel) state.smallModel = modelRef(state.smallModel, refEndpoints)
+  state.chatModel = typeof state.chatModel === "string" && state.chatModel ? modelRef(state.chatModel, refEndpoints) : ""
   state.stt = migrateStt({ ...defaults().stt, provider: undefined, ...state.stt })
   state.tts = { ...defaults().tts, ...state.tts }
   state.personalization = { ...defaults().personalization, ...state.personalization }
@@ -768,6 +774,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
     })
     writeFileAtomic(opencodeFile, JSON.stringify(withFeatures, null, 2) + "\n")
     writeFileAtomic(subagentsFile, subagentLimitFile(state.subagents))
+    writeFileAtomic(contextFile, contextTrimFile(state.compaction, allEndpoints()))
   }
 
   return {
@@ -1051,6 +1058,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
       }
       if (body.defaultModel === undefined) state.defaultModel = follow(state.defaultModel)
       if (body.smallModel === undefined) state.smallModel = follow(state.smallModel)
+      if (body.chatModel === undefined) state.chatModel = follow(state.chatModel)
       if (state.subagents?.model) state.subagents = { ...state.subagents, model: follow(state.subagents.model) }
       if (state.compaction?.model) state.compaction = { ...state.compaction, model: follow(state.compaction.model) }
       const refs = new Set(allEndpoints().flatMap(({ providerID, endpoint }) => (endpoint.models ?? []).map((m) => `${providerID}/${m.id}`)))
@@ -1068,6 +1076,13 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
         const ref = modelRef(state.smallModel, allEndpoints())
         state.smallModel = refs.has(ref) ? ref : ""
       }
+      if (body.chatModel !== undefined) {
+        const ref = body.chatModel ? modelRef(body.chatModel, allEndpoints()) : ""
+        state.chatModel = refs.has(ref) ? ref : ""
+      } else if (state.chatModel) {
+        const ref = modelRef(state.chatModel, allEndpoints())
+        state.chatModel = refs.has(ref) ? ref : ""
+      }
       // Keep the first endpoint's old fields in step, for automatic compaction's fallback order.
       state.endpoint.defaultModel = modelIDFor(state.defaultModel, PROVIDER_ID) ?? ""
       state.endpoint.smallModel = modelIDFor(state.smallModel, PROVIDER_ID) ?? ""
@@ -1084,6 +1099,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
         endpoints: next,
         ...(input.defaultModel !== undefined ? { defaultModel: modelRef(input.defaultModel, allEndpoints()) } : {}),
         ...(input.smallModel !== undefined ? { smallModel: modelRef(input.smallModel, allEndpoints()) } : {}),
+        ...(input.chatModel !== undefined ? { chatModel: input.chatModel ? modelRef(input.chatModel, allEndpoints()) : "" } : {}),
       })
     },
     apiKey: (id) => {
