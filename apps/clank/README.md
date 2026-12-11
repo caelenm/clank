@@ -22,8 +22,8 @@ minutes and about 6 GB of disk (a little under 7 GB with the full LaTeX set). Op
 1. **Settings → Model endpoints.** Base URL of any OpenAI-compatible server, e.g.
    `http://umbrel.local:11434/v1` (Ollama) or a hosted `https://…/v1`, and an API key if it needs
    one. **Add endpoint** for more (Ollama and OpenRouter side by side); each keeps its own models,
-   key and headers. **Fetch from /models**, pick a default across all of them (and optionally a
-   small model for titles), **Test tool calling** (opencode needs it), **Save**. Fetching also reads, from the endpoint's
+   key and headers. **Fetch from /models**, pick a default code model across all of them, a default
+   chat model if Chat should start on another one (and optionally a small model for titles), **Test tool calling** (opencode needs it), **Save**. Fetching also reads, from the endpoint's
    metadata and never a model call, whether each model takes images and what it costs, when the
    endpoint publishes prices; a cost the endpoint reports per request always wins. Each model can be
    limited to Build, Plan or Auto, for small models that should answer questions only.
@@ -83,7 +83,7 @@ browser ─▶ Umbrel app proxy (login) ─▶ gateway:8080 ─▶ server:4096 (
 | Path | What |
 |---|---|
 | `Dockerfile` | One file, four targets. Clones `UPSTREAM`, checks the commit, applies `patches/`, adds `web/` as `packages/clank-web`, installs only the CLI and web workspaces with Bun |
-| `patches/` | The changes to opencode: `0001` cost source (see Cost), `0002` repo config only when trusted (see Tools), `0003` subagent limit, `0004` compaction target, `0005` image count (see Cowork), `0006` only the gateway may use the API (see The sandbox) |
+| `patches/` | The changes to opencode: `0001` cost source (see Cost), `0002` repo config only when trusted (see Tools), `0003` subagent limit, `0004` compaction target, `0005` image count (see Cowork), `0006` only the gateway may use the API (see The sandbox), `0007` context trimming (see Context strategy) |
 | `web/` | The UI: Solid + Vite on upstream's generated client and Solid data layer (`@opencode/client`, `@opencode/client/solid`) |
 | `gateway/` | Node, no dependencies: proxy, static files, Settings routes, git through the server's shell API, Auto mode, sandbox detection |
 | `egress/` | Squid config and the entrypoint that reloads it when the rules change |
@@ -268,6 +268,17 @@ at run time, no `apt` at run time.
   keeps its full history, with a "Context compacted" line where it happened, and `/compact` does it
   now. The summary model is automatic (the cheapest by input rate, skipping any window under 60k)
   unless you pick one.
+- **Context strategy** (Settings → Model endpoints → Compaction): *Automatic* (the default) trims
+  self-hosted endpoints' conversations and summarizes remote ones'; *Trim* or *Summarize* does one
+  everywhere. Trimming (`patches/0007`, after
+  [hdoer/opencode-context-trimmer](https://github.com/hdoer/opencode-context-trimmer), MIT) makes
+  no model call. At 60% of the model's context it drops the oldest turns, shortens older ones to
+  what you asked and the final answer, and cuts long tool output from finished turns, back to about
+  35%. Your first message and short notes of dropped messages stay in, and `context_recall`
+  searches what was cut. Between trims the start of the prompt doesn't change, so Ollama,
+  llama.cpp and LM Studio reuse their prompt cache instead of reprocessing the whole history. If
+  summarizing is still due in trim mode, the summary is written without a model call. The gateway
+  writes the choice to `OPENCODE_CONTEXT_TRIM_FILE`.
 - **Search** (Settings → Search): opencode's own web search (needs internet on), or your SearXNG
   through clank's `web_search` tool. Umbrel's SearXNG app (`http://searxng-web:8080`, or
   `searxng_web_1:8080`) is found and used on its own until you pick a search provider yourself; a

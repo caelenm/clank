@@ -3,6 +3,9 @@
 //   the gateway's own Settings routes (/clank/api/*)
 import { OpenCode } from "@opencode/client"
 
+/** How long histories are kept short: see gateway/features.mjs. */
+export type ContextStrategy = "auto" | "trim" | "summarize"
+
 /**
  * The gateway refuses a write (anything but GET and HEAD) without `x-clank: 1`: a custom header
  * that a cross-site page can't send without a CORS preflight, which the gateway never grants.
@@ -63,8 +66,10 @@ export type Settings = {
   }
   /** Every endpoint: the first is "clank", the rest "clank-<id>". */
   endpoints: Endpoint[]
-  /** "<providerID>/<modelID>", or "" for none. */
+  /** "<providerID>/<modelID>", or "" for none. The Code default, and opencode's own model. */
   defaultModel: string
+  /** New Chat sessions' model; "" = the same as defaultModel. */
+  chatModel?: string
   smallModel: string
   remotes: Remote[]
   stt: { provider: "off" | "builtin" | "external"; baseURL: string; model: string; hasKey: boolean }
@@ -85,7 +90,8 @@ export type Settings = {
   hostOS?: "windows" | "mac" | "linux"
   /** Settings → Folders is available (the desktop app's host helper is configured). */
   folders?: boolean
-  compaction?: { auto: boolean; percent: number; model: string }
+  /** `strategy`: auto trims self-hosted endpoints (no model call) and summarizes remote ones. */
+  compaction?: { auto: boolean; percent: number; model: string; strategy?: ContextStrategy }
   /** The summary model automatic compaction uses now (from the endpoint's models). */
   compactionModel?: string
   ui?: { sidePanel: boolean }
@@ -354,7 +360,7 @@ export const gateway = {
     void fetch(`/clank/api/incognito/${encodeURIComponent(sessionID)}/end`, { method: "POST", keepalive: true, headers: WRITE_HEADERS }).catch(() => {}),
   /** The endpoint refused an image: this model is text-only from now on. */
   markNoVision: (providerID: string, modelID: string) => call<{ changed: boolean; settings: Settings }>("POST", "/endpoints/no-vision", { providerID, modelID }),
-  saveEndpoints: (e: { endpoints: Partial<Endpoint>[]; defaultModel?: string; smallModel?: string }) => call<Settings>("PUT", "/endpoints", e),
+  saveEndpoints: (e: { endpoints: Partial<Endpoint>[]; defaultModel?: string; chatModel?: string; smallModel?: string }) => call<Settings>("PUT", "/endpoints", e),
   endpointModels: (e: { endpointId?: string; baseURL?: string; apiKey?: string; headers?: Record<string, string> }) =>
     call<{ models: string[]; info?: Record<string, ModelFacts> }>("POST", "/endpoint/models", e),
   refreshModelInfo: () => call<Settings>("POST", "/endpoints/refresh-info"),

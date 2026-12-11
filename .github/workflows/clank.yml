@@ -120,6 +120,8 @@ jobs:
         run: apps/clank/tests/test-mcp.sh
       - name: Agent requests, detection, mise
         run: apps/clank/tests/test-assist.sh
+      - name: Context trimming and the default chat model
+        run: apps/clank/tests/test-trim.sh
       - name: Official packs (Java, Chromium, Android SDK), installed for real
         run: apps/clank/tests/test-official-packs.sh
       - name: Display panel (skips unless the server image was built with GUI_TEST=true)

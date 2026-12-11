@@ -715,7 +715,7 @@ test("features: settings validate, SearXNG joins the allowlist, the limit file f
 
 test("compaction: settings validate, and the summary model is the cheapest that fits", async () => {
   const { normalizeCompaction, compactionModel } = await import("../gateway/features.mjs")
-  assert.deepEqual(defaults().compaction, { auto: true, percent: 90, model: "" })
+  assert.deepEqual(defaults().compaction, { auto: true, percent: 90, model: "", strategy: "auto" })
   const current = defaults().compaction
   assert.deepEqual(normalizeCompaction({}, current), current)
   assert.equal(normalizeCompaction({ auto: false }, current).auto, false)
@@ -796,7 +796,7 @@ test("settings: compaction is saved and reaches opencode.json", () => {
   })
   assert.equal(read().agents.compaction.model, "clank/small", "automatic: the cheapest by input rate")
   s.setCompaction({ percent: 80, model: "big" })
-  assert.deepEqual(s.get().compaction, { auto: true, percent: 80, model: "big" })
+  assert.deepEqual(s.get().compaction, { auto: true, percent: 80, model: "big", strategy: "auto" })
   assert.equal(read().compaction.buffer, "20%")
   assert.deepEqual(read().compaction.keep, { tokens: 20000 })
   assert.equal(read().agents.compaction.model, "clank/big")
@@ -1471,6 +1471,76 @@ test("settings: every endpoint can be deleted, and a later one moves up with its
   assert.equal(s.get().defaultModel, "")
   assert.equal(s.apiKey("clank"), "")
   assert.deepEqual(s.endpoints(), [], "the empty placeholder isn't listed")
+})
+
+test("settings: a separate default chat model is saved, follows its endpoint, and is cleared when gone", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-chatmodel-"))
+  const s = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, log: {} })
+  const ollama = { name: "Ollama", baseURL: "http://umbrel.local:11434/v1", models: [{ id: "qwen" }, { id: "gemma" }] }
+  const remote = { id: "openrouter", name: "OpenRouter", baseURL: "https://openrouter.ai/api/v1", models: [{ id: "x/y" }] }
+  s.setEndpoints({ endpoints: [ollama, remote], defaultModel: "clank/qwen", chatModel: "clank-openrouter/x/y" })
+  assert.equal(s.get().defaultModel, "clank/qwen")
+  assert.equal(s.get().chatModel, "clank-openrouter/x/y")
+  // opencode's own model stays the Code default.
+  assert.equal(JSON.parse(fs.readFileSync(s.files.opencodeFile, "utf8")).model, "clank/qwen")
+  // A save that leaves chatModel out (an older client) keeps it.
+  s.setEndpoints({ endpoints: [ollama, remote], defaultModel: "clank/gemma" })
+  assert.equal(s.get().chatModel, "clank-openrouter/x/y")
+  // "" means the same as the Code default.
+  s.setEndpoints({ endpoints: [ollama, remote], chatModel: "" })
+  assert.equal(s.get().chatModel, "")
+  // The legacy one-endpoint route takes it too, and a model that isn't listed is dropped.
+  s.setEndpoint({ chatModel: "gemma" })
+  assert.equal(s.get().chatModel, "clank/gemma")
+  s.setEndpoint({ chatModel: "gone" })
+  assert.equal(s.get().chatModel, "")
+  // It follows an endpoint that moves to the front, and goes with the endpoint's last model.
+  s.setEndpoints({ endpoints: [ollama, remote], chatModel: "clank-openrouter/x/y" })
+  s.setEndpoints({ endpoints: [remote] })
+  assert.equal(s.get().chatModel, "clank/x/y")
+  s.setEndpoints({ endpoints: [] })
+  assert.equal(s.get().chatModel, "")
+  // Reloaded from disk.
+  s.setEndpoints({ endpoints: [ollama], chatModel: "clank/gemma" })
+  const again = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, log: {} })
+  assert.equal(again.get().chatModel, "clank/gemma")
+})
+
+test("settings: an older settings.json without chatModel or a context strategy loads with their defaults", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-oldsettings-"))
+  fs.mkdirSync(`${dir}/state`, { recursive: true })
+  fs.writeFileSync(
+    `${dir}/state/settings.json`,
+    JSON.stringify({ endpoint: { name: "Ollama", baseURL: "http://ollama:11434/v1", models: [{ id: "qwen" }] }, defaultModel: "clank/qwen", smallModel: "", compaction: { auto: true, percent: 80, model: "" } }),
+  )
+  const s = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, log: {} })
+  assert.equal(s.get().chatModel, "")
+  assert.equal(s.get().defaultModel, "clank/qwen")
+  assert.deepEqual(s.get().compaction, { auto: true, percent: 80, model: "", strategy: "auto" })
+})
+
+test("compaction strategy: validated, and the server's file lists only self-hosted endpoints", async () => {
+  const { normalizeCompaction, contextTrimFile } = await import("../gateway/features.mjs")
+  const current = defaults().compaction
+  for (const ok of ["auto", "trim", "summarize"]) assert.equal(normalizeCompaction({ strategy: ok }, current).strategy, ok)
+  for (const bad of ["", "fast", null, 1]) assert.throws(() => normalizeCompaction({ strategy: bad }, current), /auto, trim or summarize/)
+  const endpoints = [
+    { providerID: "clank", endpoint: { baseURL: "http://umbrel.local:11434/v1" } },
+    { providerID: "clank-or", endpoint: { baseURL: "https://openrouter.ai/api/v1" } },
+    { providerID: "clank-box", endpoint: { baseURL: "https://gpu.example.com/v1", hosting: "self" } },
+    { providerID: "clank-lan", endpoint: { baseURL: "http://192.168.1.9:1234/v1", hosting: "remote" } },
+    { providerID: "clank-empty", endpoint: { baseURL: "" } },
+  ]
+  assert.deepEqual(JSON.parse(contextTrimFile({ strategy: "trim" }, endpoints)), { strategy: "trim", local: ["clank", "clank-box"] })
+  assert.equal(JSON.parse(contextTrimFile({}, [])).strategy, "auto")
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-trimfile-"))
+  const s = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, log: {} })
+  s.setEndpoints({ endpoints: [{ name: "Ollama", baseURL: "http://ollama:11434/v1", models: [{ id: "qwen" }] }, { id: "or", name: "OR", baseURL: "https://openrouter.ai/api/v1", models: [{ id: "x" }] }] })
+  const read = () => JSON.parse(fs.readFileSync(`${dir}/config/clank/context.json`, "utf8"))
+  assert.deepEqual(read(), { strategy: "auto", local: ["clank"] })
+  s.setCompaction({ strategy: "summarize" })
+  assert.deepEqual(read(), { strategy: "summarize", local: ["clank"] })
 })
 
 test("settings: a runtime window from the endpoint shrinks a stored context, never grows it", () => {

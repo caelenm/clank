@@ -272,6 +272,7 @@ function publicSettings() {
     endpoints: settings.endpoints(),
     providerID: PROVIDER_ID,
     defaultModel: s.defaultModel,
+    chatModel: s.chatModel ?? "",
     smallModel: s.smallModel,
     remotes: s.remotes.map((r) => ({ ...r, hasToken: Boolean(settings.token(r)) })),
     stt: { provider: s.stt.provider, baseURL: s.stt.baseURL, model: s.stt.model, hasKey: s.stt.hasKey },

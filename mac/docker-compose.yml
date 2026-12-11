@@ -125,6 +125,7 @@ services:
       OPENCODE_TRUSTED_PROJECTS: /etc/clank-policy/trusted-projects.json
       OPENCODE_FLAGS: todo
       OPENCODE_SUBAGENT_LIMIT_FILE: /config/clank/subagents.json
+      OPENCODE_CONTEXT_TRIM_FILE: /config/clank/context.json
       # patches/0006: only the gateway may use opencode's API. The agent's commands run in this
       # container and can read the password above, but they can't connect from the gateway's address.
       OPENCODE_API_ALLOWED_PEERS: clank-gateway
