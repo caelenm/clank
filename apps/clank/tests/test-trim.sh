@@ -8,6 +8,9 @@
 #   - in trim mode, compacting writes its summary without a model call
 #   - on a remote endpoint (Automatic) nothing is trimmed
 #   - the default chat model is saved apart from the code one, which stays opencode's own
+#   - one long request (a Code session reading a big file part by part over 24 steps) stays inside the
+#     window: older steps are stubbed or left out, every tool call keeps its result, automatic
+#     compaction never runs, and context_recall reads a left-out step whole by its messageID
 set -u
 P=caelen-clank
 SERVER=${P}_server_1
@@ -50,7 +53,8 @@ facts() {
         trimmed: users.some((u) => u.includes("[Context trimmed:")),
         original: users.some((u) => u.includes("Original request: marker-1x")),
         markers: users.flatMap((u) => [...u.matchAll(/^marker-(\d+)x/gm)].map((m) => Number(m[1]))),
-        last: (users.at(-1).match(/marker-(\d+)x/) ?? [])[1],
+        // The newest marker in the last user message: a trim notice before it can name earlier ones.
+        last: ([...users.at(-1).matchAll(/marker-(\d+)x/g)].at(-1) ?? [])[1],
         recall: body.tools.some((t) => t.function?.name === "context_recall"),
         messages: body.messages,
       }))
@@ -131,6 +135,55 @@ last=$(facts | tail -1 | json 'JSON.stringify({t:j.trimmed,n:j.markers.length})'
 [ "$last" = '{"t":false,"n":9}' ] && pass "the 9th request has all 9 turns" || fail "remote: $last"
 
 endpoint self
+echo "6. One long request: 24 steps reading a big file in a Code session"
+DIR=/workspace/local/trim
+docker exec "$SERVER" sh -c "mkdir -p $DIR && node -e 'for(let i=1;i<=6000;i++)console.log(\"line \"+String(i).padStart(5,\"0\")+\" of big.txt \"+\"x\".repeat(60))' > $DIR/big.txt"
+code_sid=$(api POST /api/session "{\"location\":{\"directory\":\"$DIR\"},\"agent\":\"build\",\"model\":{\"id\":\"mock-free\",\"providerID\":\"clank\"}}" | json '(j.data ?? j).id')
+steps=$(node -e 'for(let k=0;k<24;k++)console.log(`#tool read ${JSON.stringify({path:process.argv[1]+"/big.txt",offset:k*200+1,limit:200})}`)' "$DIR")
+clear_requests
+prompt "$code_sid" "Read big.txt part by part.
+$steps"
+# Answer any permission prompt once, until the request is done (as test-git.sh does).
+n=0
+for _ in $(seq 1 180); do
+  for id in $(api GET "/api/session/$code_sid/permission" | json '(Array.isArray(j)?j:(j.data??[])).map(r=>r.id).join(" ")'); do
+    api POST "/api/session/$code_sid/permission/$id/reply" '{"decision":"once"}' >/dev/null
+  done
+  n=$(api GET "/api/session/$code_sid/message?type=assistant&limit=200&order=asc" | json 'j.data.filter(m=>m.finish && m.finish!=="tool-calls").length')
+  [ "${n:-0}" -ge 1 ] && break
+  sleep 1
+done
+[ "${n:-0}" -ge 1 ] && pass "the request finished" || fail "the long request did not finish"
+facts > /tmp/trim-long.jsonl
+node -e '
+const [file, window] = [process.argv[1], Number(process.argv[2])]
+const all = require("fs").readFileSync(file, "utf8").split("\n").filter(Boolean).map(JSON.parse)
+const out = (ok, msg) => console.log(`${ok ? "PASS" : "FAIL"} ${msg}`)
+const calls = (r) => r.messages.flatMap((m) => (m.tool_calls ?? []).map((c) => c.id))
+const results = (r) => r.messages.filter((m) => m.role === "tool").map((m) => m.tool_call_id)
+out(all.length >= 25, `${all.length} requests to the model (24 tool steps and the answer)`)
+const max = Math.max(...all.map((r) => r.size))
+out(max < window * 3.5 * 0.9, `every request fits the window (largest ${max} of ${Math.round(window * 3.5)} bytes)`)
+out(all.some((r) => r.trimmed && JSON.stringify(r.messages).includes("earlier step")), "older steps of the request are stubbed or left out, and the notice says so")
+out(all.every((r) => calls(r).every((id) => results(r).includes(id)) && results(r).every((id) => calls(r).includes(id))), "every tool call has its result in every request")
+out(JSON.stringify(all.at(-1).messages).includes("line 04601 of big.txt"), "the newest read is whole in the last request")
+' /tmp/trim-long.jsonl "$WINDOW" > /tmp/trim-long-report.txt
+while read -r line; do case $line in PASS*) pass "${line#PASS }" ;; *) fail "${line#FAIL }" ;; esac; done < /tmp/trim-long-report.txt
+compactions=$(api GET "/api/session/$code_sid/message?type=compaction&limit=5" | json '(j.data ?? []).length')
+[ "${compactions:-0}" = 0 ] && pass "automatic compaction never ran: trimming kept it in the window" || fail "$compactions compaction(s) ran"
+first_step=$(api GET "/api/session/$code_sid/message?type=assistant&limit=200&order=asc" | json 'j.data.find(m=>m.content.some(p=>p.type==="tool"&&p.name==="read")).id')
+prompt "$code_sid" "#tool context_recall {\"messageID\":\"$first_step\"}"
+got=""
+for _ in $(seq 1 60); do
+  for id in $(api GET "/api/session/$code_sid/permission" | json '(Array.isArray(j)?j:(j.data??[])).map(r=>r.id).join(" ")'); do
+    api POST "/api/session/$code_sid/permission/$id/reply" '{"decision":"once"}' >/dev/null
+  done
+  got=$(api GET "/api/session/$code_sid/message?type=assistant&limit=200&order=asc" | json 'JSON.stringify(j.data.flatMap(m=>m.content).filter(p=>p.type==="tool"&&p.name==="context_recall").map(p=>p.state))')
+  echo "$got" | grep -q '"status":"completed"' && break
+  sleep 1
+done
+echo "$got" | grep -q 'line 00001 of big.txt' && pass "context_recall reads the first step whole by its messageID" || fail "recall by messageID: ${got:0:300}"
+
 echo
 [ "$failures" = 0 ] && echo "all passed" || echo "$failures failed"
 exit "$failures"

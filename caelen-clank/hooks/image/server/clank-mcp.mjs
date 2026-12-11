@@ -14,6 +14,7 @@
 //   kiwix_search     look up facts in offline Wikipedia (Kiwix); kiwix.mjs SOURCES can add others
 //   kiwix_list       the offline sources, and the book each reads
 //   watch_ci         after a push to Gitea, get told when CI finishes and about PR comments/reviews
+//   file_outline     a file's functions, classes and headings with line ranges, to read big files in parts
 //
 // The server can't reach the gateway (that's the point of the sandbox), so requests go through
 // files. Nothing is installed or opened unless the user clicks Allow.
@@ -24,6 +25,7 @@ import readline from "node:readline"
 import { execFileSync } from "node:child_process"
 import { proxiedGet } from "./proxied.mjs"
 import { DEFAULT_SOURCE, SOURCES, kiwixList, kiwixSearch } from "./kiwix.mjs"
+import { outline } from "./outline.mjs"
 
 const WORKSPACE = process.env.CLANK_WORKSPACE ?? "/workspace"
 const SHARED = path.join(WORKSPACE, "shared")
@@ -149,6 +151,14 @@ const TOOLS = [
       "arrives in this session. Don't poll CI yourself afterwards. Works when the user turned on watching for that Gitea " +
       "(Settings → Git); the answer says if not.",
     inputSchema: obj({ dir: { type: "string", description: "Absolute path of the repository (e.g. /workspace/owner/repo)." } }, ["dir"]),
+  },
+  {
+    name: "file_outline",
+    description:
+      "Map one file before reading it: its functions, classes, types and headings, each with its line range, plus its " +
+      "line count and fingerprint. Use it on any file over a few hundred lines, then read only the parts you need with " +
+      "the read tool's offset and limit, and change them with edit. This keeps big files from filling your context.",
+    inputSchema: obj({ path: { type: "string", description: "Absolute path of the file under /workspace." } }, ["path"]),
   },
   {
     name: "remember",
@@ -506,6 +516,10 @@ async function call(name, args, sessionID) {
       const status = readStatus()
       const list = await kiwixList({ base: status.kiwix?.url })
       return text(list, { sources: list }, /^(No offline library|The offline library)/.test(list))
+    }
+    case "file_outline": {
+      const r = outline(workspaceFile(args.path))
+      return text(r.text, { entries: r.entries, lines: r.lines, fingerprint: r.fingerprint })
     }
     case "watch_ci": {
       const r = await watchCi(args, sessionID)

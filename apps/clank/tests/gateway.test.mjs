@@ -827,7 +827,7 @@ test("skills: the built-in Compact plugin matches its SKILL.md and can't be remo
   assert.equal(p.id, "builtin")
   assert.equal(p.title, "Built-in skills")
   assert.equal(p.state, "builtin")
-  assert.deepEqual(p.skills.map((x) => x.name), ["compact", "kiwix", "wiki", "document", "slides", "sheet", "frontend-design", "diagram-design"])
+  assert.deepEqual(p.skills.map((x) => x.name), ["compact", "large-files", "kiwix", "wiki", "document", "slides", "sheet", "frontend-design", "diagram-design"])
   assert.deepEqual(
     s.skills(),
     BUILTIN_PLUGIN.skills.map((x) => ({ plugin: "builtin", pluginTitle: "Built-in skills", name: x.name, description: x.description })),
