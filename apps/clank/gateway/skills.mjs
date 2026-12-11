@@ -13,7 +13,7 @@
 //
 // ${CLAUDE_PLUGIN_ROOT} and ${CLAUDE_SKILL_DIR} in the plugin's text files become the real paths.
 //
-// One plugin is built in: Compact, Kiwix and Wiki (server/etc-opencode/skills/, in the server
+// One plugin is built in: Compact, Large files, Kiwix and Wiki (server/etc-opencode/skills/, in the server
 // image). It can't be removed, and it is listed first, as "Built-in · on".
 import fs from "node:fs"
 import path from "node:path"
@@ -26,11 +26,15 @@ export const SKILLS_CATALOG = JSON.parse(fs.readFileSync(new URL("./skills-catal
 export const BUILTIN_PLUGIN = {
   id: "builtin",
   title: "Built-in skills",
-  description: "Built in: the Compact guide for long conversations, offline Wikipedia (Kiwix) behind /kiwix and /wiki, and the Cowork skills /document, /slides and /sheet (open formats), /frontend-design for distinctive UI work, and /diagram-design for diagrams (Cathryn Lavery's diagram-design: HTML and SVG, PNG with rsvg-convert).",
+  description: "Built in: the Compact guide for long conversations, Large files for building files bigger than the model's context, offline Wikipedia (Kiwix) behind /kiwix and /wiki, and the Cowork skills /document, /slides and /sheet (open formats), /frontend-design for distinctive UI work, and /diagram-design for diagrams (Cathryn Lavery's diagram-design: HTML and SVG, PNG with rsvg-convert).",
   skills: [
     {
       name: "compact",
       description: "When to suggest /compact, and how to write a summary that the next model turn can carry on from.",
+    },
+    {
+      name: "large-files",
+      description: "How to build or change a file bigger than your context (a long single-file app, a big module, a long document) and how to keep long builds on track when older steps get trimmed.",
     },
     {
       name: "kiwix",

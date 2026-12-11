@@ -26,6 +26,14 @@ const text = (content) =>
       ? content.map((p) => (typeof p === "string" ? p : (p.text ?? ""))).join("")
       : ""
 
+const safeParse = (text) => {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return text
+  }
+}
+
 function plan(body) {
   const messages = body.messages ?? []
   const lastUser = messages.findLastIndex((m) => m.role === "user")
@@ -45,8 +53,18 @@ function plan(body) {
     directives.unshift({ name: asked, args: JSON.stringify({ text: "hello" }) })
   // Requests without tools (session titles, summaries) just get text.
   if (!(body.tools ?? []).length) return { think, text: `echo: ${user.replace(/[#<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 60)}` }
-  if (toolResults.length < directives.length) {
-    const d = directives[toolResults.length]
+  // Which directives are done: by count of tool results, or, when every directive is distinct, by the newest one
+  // already called. Context trimming can leave older steps out of the request, so counting alone would start over.
+  let done = toolResults.length
+  const key = (name, args) => `${name} ${JSON.stringify(typeof args === "string" ? safeParse(args) : args)}`
+  const keys = directives.map((d) => key(d.name, d.args))
+  if (new Set(keys).size === keys.length && keys.length > 1) {
+    const called = after.flatMap((m) => m.tool_calls ?? []).map((c) => key(c.function?.name, c.function?.arguments ?? "{}"))
+    const newest = Math.max(-1, ...called.map((c) => keys.indexOf(c)))
+    if (newest >= 0) done = newest + 1
+  }
+  if (done < directives.length) {
+    const d = directives[done]
     return { think, tool: d }
   }
   if (directives.length) {

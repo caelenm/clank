@@ -38,6 +38,12 @@
   at a time, and tick each off as soon as it is done. The user sees it above the message box and
   can tick, add or remove tasks. When their message ends with "Task list (edited by me …)", that
   list is the plan now: call `todowrite` with it as given, then carry on.
+- Big files: before reading a file over a few hundred lines, call `file_outline` and read only the
+  parts you need (`read` with `offset`/`limit`); change it with `edit` rather than writing it whole
+  again. To build a large file, write a skeleton and fill it in a section at a time, keeping
+  `todowrite` current: the `large-files` skill has the details. When your context was trimmed, the
+  ledger at the start and the files on disk are current; older output you no longer see can be
+  found with `context_recall`.
 - GPU: `env_status` says which GPU Umbrel gave this container, if any. With an NVIDIA one
   (`nvidia-smi` works), install CUDA builds (e.g. PyTorch's cu12x wheels); otherwise CPU builds.
 - CI: after you push a branch to the user's Gitea or GitHub, call `watch_ci` with the repository

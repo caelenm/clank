@@ -1,9 +1,9 @@
 diff --git a/packages/core/src/plugin/context-trim.ts b/packages/core/src/plugin/context-trim.ts
 new file mode 100644
-index 0000000..d7937ad
+index 0000000..a191920
 --- /dev/null
 +++ b/packages/core/src/plugin/context-trim.ts
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,211 @@
 +export * as ContextTrimPlugin from "./context-trim.js"
 +
 +/**
@@ -22,40 +22,17 @@ index 0000000..d7937ad
 +import { define, type Context } from "@opencode/plugin/effect/plugin"
 +import type { SessionHooks } from "@opencode/plugin/effect/session"
 +import { Effect, Schema } from "effect"
-+import fs from "node:fs"
 +import { Permission } from "../permission.js"
 +import { ContextTrim } from "../session/context-trim.js"
 +import { SessionSearch } from "../session/search.js"
 +import { OptimizePlugin } from "./optimize.js"
 +
-+export type Strategy = "auto" | "trim" | "summarize"
-+export interface Settings {
-+  readonly strategy: Strategy
-+  readonly local: ReadonlyArray<string>
-+}
-+
-+const NONE: Settings = { strategy: "summarize", local: [] }
-+let cached: { file: string; mtime: number; settings: Settings } | undefined
-+
-+/** The settings file, re-read when it changes. A missing or unreadable file leaves everything to compaction. */
-+export function settings(file = process.env.OPENCODE_CONTEXT_TRIM_FILE): Settings {
-+  if (!file) return NONE
-+  try {
-+    const mtime = fs.statSync(file).mtimeMs
-+    if (cached?.file === file && cached.mtime === mtime) return cached.settings
-+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { strategy?: unknown; local?: unknown }
-+    const strategy: Strategy = raw.strategy === "trim" || raw.strategy === "summarize" ? raw.strategy : "auto"
-+    const local = Array.isArray(raw.local) ? raw.local.filter((x): x is string => typeof x === "string") : []
-+    cached = { file, mtime, settings: { strategy, local } }
-+    return cached.settings
-+  } catch {
-+    return NONE
-+  }
-+}
-+
++export type Strategy = ContextTrim.Strategy
++export type Settings = ContextTrim.Settings
++/** The settings file, re-read when it changes (session/context-trim.ts, so compaction can read it too). */
++export const settings = ContextTrim.settings
 +/** Whether requests to this provider are trimmed. */
-+export const trims = (providerID: string, s: Settings = settings()) =>
-+  s.strategy === "trim" || (s.strategy === "auto" && s.local.includes(providerID))
++export const trims = ContextTrim.trims
 +
 +/** The model's input window: its input limit when it has one, never more than the context. */
 +const inputWindow = (limit: { readonly context: number; readonly input?: number }) =>
@@ -67,9 +44,19 @@ index 0000000..d7937ad
 +const PAGE = 50
 +const MAX_PAGES = 40
 +
++/** Characters of one message returned per call when reading it whole. */
++export const READ_PAGE = 6_000
++
 +export const RecallInput = Schema.Struct({
-+  query: Schema.String.annotate({
++  query: Schema.optionalKey(Schema.String).annotate({
 +    description: "Words to look for, separated by spaces. A message matches when it has all of them (any case).",
++  }),
++  messageID: Schema.optionalKey(Schema.String).annotate({
++    description:
++      "Read this message whole instead of searching: its text, tool calls and their full output, as a trimmed step or a cut tool output names it.",
++  }),
++  offset: Schema.optionalKey(Schema.Number).annotate({
++    description: `With messageID: the character to start from, for the next page (each page is up to ${READ_PAGE} characters).`,
 +  }),
 +})
 +
@@ -79,7 +66,11 @@ index 0000000..d7937ad
 +  time: Schema.String,
 +  snippet: Schema.String,
 +})
-+export const RecallOutput = Schema.Struct({ matches: Schema.Array(RecallMatch) })
++export const RecallOutput = Schema.Struct({
++  matches: Schema.Array(RecallMatch),
++  text: Schema.optionalKey(Schema.String),
++  next: Schema.optionalKey(Schema.Number),
++})
 +type RecallMatch = typeof RecallMatch.Type
 +
 +/** The text around the first term, about SNIPPET characters each side. */
@@ -88,6 +79,13 @@ index 0000000..d7937ad
 +  const start = Math.max(0, at - SNIPPET)
 +  const end = Math.min(text.length, at + term.length + SNIPPET)
 +  return `${start > 0 ? "…" : ""}${text.slice(start, end).replace(/\s+/g, " ").trim()}${end < text.length ? "…" : ""}`
++}
++
++/** One page of a message read whole: the text, and where the next page starts if there is one. */
++export function page(text: string, offset = 0) {
++  const start = Math.max(0, Math.min(text.length, Math.floor(offset)))
++  const end = Math.min(text.length, start + READ_PAGE)
++  return { text: text.slice(start, end), start, end, total: text.length, next: end < text.length ? end : undefined }
 +}
 +
 +/** Messages of a read page as searchable text, tool calls' input and output included. */
@@ -124,6 +122,9 @@ index 0000000..d7937ad
 +        })
 +        if (out.state) states.set(event.sessionID, out.state)
 +        else states.delete(event.sessionID)
++        // Compaction runs on a trimmed provider only when trimming could not make the request fit.
++        if (ContextTrim.isOverfull(out.size, size)) ContextTrim.overfull.add(event.sessionID)
++        else ContextTrim.overfull.delete(event.sessionID)
 +        if (!out.trimmed) return
 +        // Edit in place: the request is built from this array.
 +        event.messages.splice(0, event.messages.length, ...out.messages)
@@ -137,6 +138,7 @@ index 0000000..d7937ad
 +        event.result = { summary: ContextTrim.digest(event.messages, size) }
 +        // The boundary's turn is about to be folded into the checkpoint.
 +        states.delete(event.sessionID)
++        ContextTrim.overfull.delete(event.sessionID)
 +      }).pipe(Effect.catch(() => Effect.void)),
 +    )
 +
@@ -160,13 +162,21 @@ index 0000000..d7937ad
 +      return matches
 +    })
 +
++    const readWhole = Effect.fn("ContextTrimPlugin.readWhole")(function* (sessionID: SessionSearch.ReadInput["sessionID"], messageID: string, offset: number) {
++      const id = messageID as NonNullable<SessionSearch.ReadInput["messageID"]>
++      const read = yield* search.read({ sessionID, messageID: id, direction: "around", limit: 3, full: true })
++      const message = read.messages.find((m) => m.messageID === id)
++      if (!message) return undefined
++      return { message, ...page(searchable(message), offset) }
++    })
++
 +    yield* ctx.tool
 +      .transform((editor) => {
 +        editor.add({
 +          name: RECALL,
 +          options: { codemode: false },
 +          description:
-+            "Search this conversation's full history, including turns left out of your context to keep it short and tool output that was cut. Give the words to look for; a message matches when it has all of them. Returns up to 20 matches, newest first, with the text around each.",
++            "Search this conversation's full history, including turns and steps left out of your context to keep it short and tool output that was cut. Give the words to look for; a message matches when it has all of them. Returns up to 20 matches, newest first, with the text around each and its messageID. Give a messageID instead to read that message whole, a page at a time.",
 +          input: RecallInput,
 +          output: RecallOutput,
 +          execute: (input, context) =>
@@ -175,16 +185,30 @@ index 0000000..d7937ad
 +              .pipe(
 +                Effect.mapError((error) => new ToolFailure({ message: "context_recall is not allowed here", error })),
 +                Effect.flatMap(() =>
-+                  recall(context.sessionID, input.query).pipe(
-+                    Effect.mapError((error) => new ToolFailure({ message: error.message, error })),
-+                  ),
++                  input.messageID
++                    ? readWhole(context.sessionID, input.messageID, input.offset ?? 0).pipe(
++                        Effect.mapError((error) => new ToolFailure({ message: error.message, error })),
++                        Effect.map((found) =>
++                          found
++                            ? {
++                                output: { matches: [], text: found.text, ...(found.next !== undefined ? { next: found.next } : {}) },
++                                content: `[${found.message.time} ${found.message.type} ${found.message.messageID}: characters ${found.start}–${found.end} of ${found.total}${found.next !== undefined ? `; call again with offset ${found.next} for more` : ""}]\n${found.text}`,
++                              }
++                            : { output: { matches: [] }, content: `No message ${input.messageID} in this conversation.` },
++                        ),
++                      )
++                    : recall(context.sessionID, input.query ?? "").pipe(
++                        Effect.mapError((error) => new ToolFailure({ message: error.message, error })),
++                        Effect.map((matches) => ({
++                          output: { matches },
++                          content: matches.length
++                            ? matches.map((m) => `[${m.time} ${m.type} ${m.messageID}]\n${m.snippet}`).join("\n\n")
++                            : input.query
++                              ? `Nothing in this conversation has all of: ${input.query}`
++                              : "Give a query to search, or a messageID to read.",
++                        })),
++                      ),
 +                ),
-+                Effect.map((matches) => ({
-+                  output: { matches },
-+                  content: matches.length
-+                    ? matches.map((m) => `[${m.time} ${m.type} ${m.messageID}]\n${m.snippet}`).join("\n\n")
-+                    : `Nothing in this conversation has all of: ${input.query}`,
-+                })),
 +              ),
 +        })
 +      })
@@ -211,12 +235,48 @@ index 69abf02..5b5c970 100644
    VerbosityPlugin.Plugin,
    IdentityPlugin.Plugin,
    EditTool.Plugin,
+diff --git a/packages/core/src/session/compaction.ts b/packages/core/src/session/compaction.ts
+index 1064e4b..e63034b 100644
+--- a/packages/core/src/session/compaction.ts
++++ b/packages/core/src/session/compaction.ts
+@@ -27,6 +27,7 @@ import { Model } from "../model.js"
+ import { State } from "../state.js"
+ import { Token } from "../util/token.js"
+ import type { SessionContext } from "./context.js"
++import { ContextTrim } from "./context-trim.js"
+ import { SessionEvent } from "./event.js"
+ import { SessionHistory } from "./history.js"
+ import type { SessionMessage } from "./message.js"
+@@ -342,6 +343,14 @@ export const layer = Layer.effect(
+ 
+       // Only the user compacts when automatic compaction is off, overflow included.
+       if (trigger.reason !== "manual" && !settings.auto) return { status: "skipped" }
++      // clank (patches/0007): on a trimmed provider trimming owns the window, and automatic compaction runs only when
++      // the last trimmed request still did not fit. Overflow and /compact are unchanged.
++      if (
++        trigger.reason === "auto" &&
++        ContextTrim.trims(context.model.ref.providerID) &&
++        !ContextTrim.overfull.has(context.session.id)
++      )
++        return { status: "skipped" }
+       if (
+         trigger.reason === "auto" &&
+         !due(context, calculateCeiling(context.model.limit, settings.buffer), trigger.estimate)
+@@ -397,6 +406,8 @@ export const layer = Layer.effect(
+       if (!settings.background || !settings.auto) return
+       const context = yield* load
+       if (context.model.compaction?.type === "native") return
++      // clank (patches/0007): no background summary for a trimmed provider; its compaction needs no model call.
++      if (ContextTrim.trims(context.model.ref.providerID)) return
+       // An unknown window has an infinite ceiling (a fixed one with a target, patches/0004). Past it it still starts: at the
+       // end of a turn, the next prompt then swaps it in instead of waiting for a summary.
+       const ceiling = calculateCeiling(context.model.limit, settings.buffer)
 diff --git a/packages/core/src/session/context-trim.ts b/packages/core/src/session/context-trim.ts
 new file mode 100644
-index 0000000..8031d82
+index 0000000..d7a2b41
 --- /dev/null
 +++ b/packages/core/src/session/context-trim.ts
-@@ -0,0 +1,311 @@
+@@ -0,0 +1,729 @@
 +export * as ContextTrim from "./context-trim.js"
 +
 +/**
@@ -224,38 +284,55 @@ index 0000000..8031d82
 + *
 + * A reimplementation of the turn-window strategy of hdoer/opencode-context-trimmer (MIT,
 + * https://github.com/hdoer/opencode-context-trimmer), counted in tokens against the model's window rather than in
-+ * turns, for small local windows:
++ * turns, for small local windows, and extended to long single-request builds:
 + *
-+ * - A turn is one or more user messages and every assistant and tool message after them. Whole turns are kept,
-+ *   shortened or dropped, so a tool call never loses its result.
-+ * - Once the request passes `TRIGGER` of the window, a boundary is picked that brings it under `TARGET`: the newest
-+ *   turns stay whole, older ones are shortened to what the user said and the assistant's final text, and the rest are
-+ *   dropped, leaving short notes of what the user asked ("breadcrumbs") and the session's first request.
-+ * - The boundary then stays put until the next trigger, so the start of the prompt is the same byte for byte from one
-+ *   request to the next and a local server (llama.cpp, Ollama, LM Studio) reuses its prompt cache.
-+ * - Long tool output in whole turns other than the current one is cut to its head and tail.
++ * - A turn is one or more user messages and every assistant and tool message after them. A step is one assistant
++ *   message and the tool results that answer it. Turns and steps are kept, shortened or dropped whole, so a tool call
++ *   never loses its result.
++ * - Once the request passes `TRIGGER` of the window, a boundary is picked that brings it under `TARGET`: the current
++ *   turn stays, older turns are kept whole, shortened to what the user said and the assistant's final text, or dropped.
++ *   When the current turn alone is too big (one request that runs for many steps), its older steps are stubbed: the
++ *   agent's words and its tool calls stay, file contents and long output make way for one line saying what was there
++ *   and where to get it back. The oldest stubs are dropped when even they do not fit.
++ * - A file's content is kept once: a read or write that a later read or write of the same file replaces is stubbed.
++ * - What is left out is summed up in a ledger at the start: the first request and later ones, the files touched, the
++ *   last commands and how they ended, the agent's todo list and its own notes from the steps left out.
++ * - The boundary, the stubs and the ledger then stay put until the next trigger, so the start of the prompt is the same
++ *   byte for byte from one request to the next and a local server (llama.cpp, Ollama, LM Studio) reuses its cache.
++ * - Long tool output and written file content in whole turns other than the current one are cut to head and tail.
 + *
-+ * Nothing here is stored: the full history stays in the session, and `context_recall` searches it.
++ * Nothing here is stored: the full history stays in the session, and `context_recall` searches and pages through it.
 + */
 +
++import fs from "node:fs"
 +import { AssistantMessage, Message, ToolMessage, ToolResultPart, UserMessage, type TextPart } from "@opencode/ai/effect"
 +
 +/** Trim once the request is past this share of the window... */
 +export const TRIGGER = 0.6
 +/** ...back to about this share. */
 +export const TARGET = 0.35
-+/** All breadcrumbs together, as a share of the window. */
++/** The notice and ledger together, as a share of the window. */
++export const LEDGER_SHARE = 0.08
++/** Kept for callers of the first version: the old breadcrumb share. */
 +export const BREADCRUMB_SHARE = 0.05
 +/** One breadcrumb, in tokens. */
 +export const BREADCRUMB_TOKENS = 60
-+/** The newest turns always kept whole. */
++/** The newest turns kept whole when they fit. */
 +export const MIN_FULL_TURNS = 2
++/** The newest steps of the current turn always kept whole. */
++export const MIN_FULL_STEPS = 3
 +/** A model whose window is unknown is treated as this big (patches/0004 compacts it at 32k too). */
 +export const UNKNOWN_WINDOW = 32_000
 +/** UTF-8 bytes per token: a cheap estimate, no tokenizer. */
 +export const BYTES_PER_TOKEN = 3.5
 +/** Media is counted at a flat size rather than by its (base64) bytes. */
 +const MEDIA_TOKENS = 800
++/** In a stubbed step: the agent's words, one tool result, one long tool input. */
++const STUB_TEXT_TOKENS = 100
++const STUB_RESULT_TOKENS = 50
++const STUB_INPUT_TOKENS = 120
++/** Past this share of the window after trimming, compaction may run (see `overfull`). */
++const OVERFULL = 0.9
 +export const NOTICE_ID = "clank-context-trim"
 +
 +const encoder = new TextEncoder()
@@ -264,11 +341,67 @@ index 0000000..8031d82
 +/** The most tokens one stale tool result keeps: 3% of the window, between 200 and 1,500. */
 +export const toolCap = (window: number) => Math.max(200, Math.min(1_500, Math.floor(window * 0.03)))
 +
++// ---------------------------------------------------------------------------------------------------------------------
++// Settings (OPENCODE_CONTEXT_TRIM_FILE, written by clank's gateway). Here rather than in the plugin so compaction can
++// ask without importing the plugin.
++
++export type Strategy = "auto" | "trim" | "summarize"
++export interface Settings {
++  readonly strategy: Strategy
++  readonly local: ReadonlyArray<string>
++}
++
++const NONE: Settings = { strategy: "summarize", local: [] }
++let cachedSettings: { file: string; mtime: number; settings: Settings } | undefined
++
++/** The settings file, re-read when it changes. A missing or unreadable file leaves everything to compaction. */
++export function settings(file = process.env.OPENCODE_CONTEXT_TRIM_FILE): Settings {
++  if (!file) return NONE
++  try {
++    const mtime = fs.statSync(file).mtimeMs
++    if (cachedSettings?.file === file && cachedSettings.mtime === mtime) return cachedSettings.settings
++    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { strategy?: unknown; local?: unknown }
++    const strategy: Strategy = raw.strategy === "trim" || raw.strategy === "summarize" ? raw.strategy : "auto"
++    const local = Array.isArray(raw.local) ? raw.local.filter((x): x is string => typeof x === "string") : []
++    cachedSettings = { file, mtime, settings: { strategy, local } }
++    return cachedSettings.settings
++  } catch {
++    return NONE
++  }
++}
++
++/** Whether requests to this provider are trimmed. */
++export const trims = (providerID: string, s: Settings = settings()) =>
++  s.strategy === "trim" || (s.strategy === "auto" && s.local.includes(providerID))
++
++/**
++ * Sessions whose last trimmed request was still past `OVERFULL` of the window: only for them does automatic compaction
++ * run on a trimmed provider. Everywhere else trimming owns the window.
++ */
++export const overfull = new Set<string>()
++
++// ---------------------------------------------------------------------------------------------------------------------
++
++export interface StepState {
++  /** The turn whose steps are stubbed. */
++  readonly turnId: string
++  /** Its first step kept whole: the steps before it are stubbed... */
++  readonly wholeFrom: string
++  /** ...from this one on; the ones before are left out. Undefined: none left out. */
++  readonly keepFrom?: string
++}
++
 +export interface State {
 +  /** The id of the first message of the first turn kept. */
 +  readonly boundaryId: string
 +  /** How many turns from the boundary on are shortened. */
 +  readonly reduced: number
++  /** Steps of one long turn that are stubbed or left out. */
++  readonly steps?: StepState
++  /** Tool calls whose file content a later read or write of the same file replaces. */
++  readonly superseded?: ReadonlyArray<string>
++  /** The notice and ledger, written when the boundary moved. */
++  readonly ledger?: string
 +}
 +
 +export interface Input {
@@ -286,6 +419,8 @@ index 0000000..8031d82
 +  readonly messages: Message[]
 +  readonly state: State | undefined
 +  readonly trimmed: boolean
++  /** The request's estimated size, overhead included. */
++  readonly size: number
 +}
 +
 +interface Turn {
@@ -293,7 +428,15 @@ index 0000000..8031d82
 +  readonly messages: ReadonlyArray<Message>
 +}
 +
-+const textOf = (part: { readonly type: string; readonly text?: unknown }) => (part.type === "text" && typeof part.text === "string" ? part.text : "")
++interface Step {
++  readonly id: string
++  readonly messages: ReadonlyArray<Message>
++}
++
++type Part = { readonly type: string; readonly text?: unknown }
++type ToolCall = { readonly type: "tool-call"; readonly id: string; readonly name: string; readonly input: unknown }
++
++const textOf = (part: Part) => (part.type === "text" && typeof part.text === "string" ? part.text : "")
 +
 +/** A compaction checkpoint lowered into a user message (to-llm-message.ts): pinned, never trimmed. */
 +const isCheckpoint = (message: Message) =>
@@ -309,7 +452,7 @@ index 0000000..8031d82
 +/** An estimate of one message's size in tokens. */
 +export const messageTokens = (message: Message): number => {
 +  let total = 4
-+  for (const part of message.content as ReadonlyArray<{ readonly type: string; readonly text?: unknown }>) {
++  for (const part of message.content as ReadonlyArray<Part>) {
 +    if (part.type === "text" || part.type === "reasoning") total += tokens(typeof part.text === "string" ? part.text : "")
 +    else if (part.type === "media") total += MEDIA_TOKENS
 +    else if (part.type === "tool-result") total += tokens(resultText(part as ToolResultPart)) + 8
@@ -320,6 +463,33 @@ index 0000000..8031d82
 +}
 +
 +const sum = (messages: ReadonlyArray<Message>) => messages.reduce((n, m) => n + messageTokens(m), 0)
++
++/** A short, stable fingerprint of a file's content (FNV-1a), so the agent can tell versions apart. */
++export const fingerprint = (text: string) => {
++  let hash = 0x811c9dc5
++  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193)
++  return (hash >>> 0).toString(16).padStart(8, "0")
++}
++
++const lineCount = (text: string) => (text ? text.split("\n").length - (text.endsWith("\n") ? 1 : 0) : 0)
++
++const clip = (text: string, budget: number) => {
++  const flat = text.replace(/\s+/g, " ").trim()
++  if (tokens(flat) <= budget) return flat
++  let out = flat.slice(0, Math.floor(budget * BYTES_PER_TOKEN))
++  while (out && tokens(out) > budget) out = out.slice(0, -16)
++  return `${out.trimEnd()} …`
++}
++
++/** Head and tail of a long text, with a note of what was cut. The same input always gives the same output. */
++const headTail = (text: string, cap: number, note: string) => {
++  if (tokens(text) <= cap) return text
++  const keep = Math.floor(cap * BYTES_PER_TOKEN)
++  const head = text.slice(0, Math.floor(keep * 0.7))
++  const tail = text.slice(text.length - Math.floor(keep * 0.3))
++  const cut = text.length - head.length - tail.length
++  return `${head}\n[… ${cut} characters cut ${note} …]\n${tail}`
++}
 +
 +/**
 + * Pinned messages (a leading checkpoint), then turns. A turn starts at a user message that follows anything but a
@@ -338,6 +508,21 @@ index 0000000..8031d82
 +    else turns.at(-1)!.messages.push(message)
 +  }
 +  return { pinned, turns }
++}
++
++/**
++ * A turn's leading messages (what the user said), then its steps: each assistant message with the tool and system
++ * messages after it. A step's id is its assistant message's, which is the session message `context_recall` reads.
++ */
++export function steps(turn: Turn): { head: Message[]; steps: Step[] } {
++  const head: Message[] = []
++  const out: { id: string; messages: Message[] }[] = []
++  turn.messages.forEach((message, i) => {
++    if (message.role === "assistant") out.push({ id: message.id ?? `${turn.id}#${i}`, messages: [message] })
++    else if (out.length === 0) head.push(message)
++    else out.at(-1)!.messages.push(message)
++  })
++  return { head, steps: out }
 +}
 +
 +/** What the user said in a turn: their messages' text, with a note for attachments left out. */
@@ -364,78 +549,329 @@ index 0000000..8031d82
 +  return out
 +}
 +
++const withResult = (part: ToolResultPart, text: string) =>
++  ToolResultPart.make({
++    id: part.id,
++    name: part.name,
++    namespace: part.namespace,
++    result: text,
++    resultType: "text",
++    providerExecuted: part.providerExecuted,
++    providerMetadata: part.providerMetadata,
++  })
++
 +/** Cuts one long tool result to its head and tail. The same input always gives the same output. */
 +export function capResult(part: ToolResultPart, cap: number): ToolResultPart {
 +  if (part.result.type === "error") return part
 +  const text = resultText(part)
 +  if (tokens(text) <= cap) return part
-+  const keep = Math.floor(cap * BYTES_PER_TOKEN)
-+  const head = text.slice(0, Math.floor(keep * 0.7))
-+  const tail = text.slice(text.length - Math.floor(keep * 0.3))
-+  const cut = text.length - head.length - tail.length
-+  return ToolResultPart.make({
-+    id: part.id,
-+    name: part.name,
-+    namespace: part.namespace,
-+    result: `${head}\n[… ${cut} characters cut from this old tool output; context_recall can find them …]\n${tail}`,
-+    resultType: "text",
-+    providerExecuted: part.providerExecuted,
-+    providerMetadata: part.providerMetadata,
++  return withResult(part, headTail(text, cap, "from this old tool output; context_recall can find them"))
++}
++
++// ---------------------------------------------------------------------------------------------------------------------
++// File tools: what each call read or wrote. The names and inputs are opencode's own (tool/plugin/read.ts, write.ts,
++// edit.ts, patch.ts, shell.ts, todo.ts).
++
++const record = (input: unknown): Record<string, unknown> =>
++  input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : {}
++const str = (value: unknown) => (typeof value === "string" ? value : undefined)
++
++interface FileOp {
++  readonly callId: string
++  readonly kind: "read" | "write" | "edit" | "patch"
++  readonly path: string
++  /** For a read: which part of the file, so only a read of the same part replaces it. */
++  readonly range: string
++  readonly content?: string
++}
++
++const patchPaths = (text: string) =>
++  [...text.matchAll(/^\*\*\* (Add|Update|Delete) File: (.+)$/gm)].map((m) => ({ op: m[1]!, path: m[2]!.trim() }))
++
++function fileOps(call: ToolCall): FileOp[] {
++  const input = record(call.input)
++  const path = str(input.path) ?? str(input.filePath)
++  if (call.name === "read" && path) {
++    const offset = input.offset ?? ""
++    const limit = input.limit ?? ""
++    return [{ callId: call.id, kind: "read", path, range: offset === "" && limit === "" ? "" : `${offset}:${limit}` }]
++  }
++  if (call.name === "write" && path) return [{ callId: call.id, kind: "write", path, range: "", content: str(input.content) ?? "" }]
++  if (call.name === "edit" && path) return [{ callId: call.id, kind: "edit", path, range: "" }]
++  if (call.name === "patch") return patchPaths(str(input.patchText) ?? "").map((p) => ({ callId: call.id, kind: "patch" as const, path: p.path, range: "" }))
++  return []
++}
++
++const callsOf = (message: Message): ToolCall[] =>
++  message.role === "assistant" ? (message.content as ReadonlyArray<Part>).filter((p): p is ToolCall => p.type === "tool-call") : []
++
++const resultsOf = (message: Message): ToolResultPart[] =>
++  message.role === "tool" ? (message.content as ReadonlyArray<Part>).filter((p): p is ToolResultPart => p.type === "tool-result") : []
++
++/**
++ * Tool calls whose file content is replaced by a later one: a write by any later read or write of the same file, a
++ * read by a later write or a later read of the same part. Reads that failed hold no content and replace nothing.
++ */
++export function supersede(messages: ReadonlyArray<Message>): string[] {
++  const failed = new Set(messages.flatMap(resultsOf).filter((p) => p.result.type === "error").map((p) => p.id))
++  const ops = messages.flatMap(callsOf).flatMap(fileOps).filter((op) => !failed.has(op.callId))
++  const out = new Set<string>()
++  const written = new Set<string>()
++  const read = new Map<string, Set<string>>()
++  for (const op of ops.toReversed()) {
++    const ranges = read.get(op.path) ?? new Set<string>()
++    if (op.kind === "write") {
++      if (written.has(op.path) || ranges.has("")) out.add(op.callId)
++      written.add(op.path)
++    } else if (op.kind === "read") {
++      if (written.has(op.path) || ranges.has(op.range) || ranges.has("")) out.add(op.callId)
++      ranges.add(op.range)
++      read.set(op.path, ranges)
++    }
++  }
++  return [...out]
++}
++
++/** A call's input with long file content or strings cut, for an old turn or a stub. */
++function trimInput(call: ToolCall, cap: number, mode: "cap" | "superseded" | "stub", note: string): ToolCall {
++  const input = record(call.input)
++  if (call.name === "write" && typeof input.content === "string") {
++    const content = input.content
++    const summary = `[${lineCount(content)} lines, fingerprint ${fingerprint(content)}]`
++    if (mode === "superseded") return { ...call, input: { ...input, content: `${summary} replaced by a later read or write of ${str(input.path) ?? "this file"}; the file on disk is current` } }
++    if (mode === "stub") return { ...call, input: { ...input, content: `${summary} written here and left out to save room; the file on disk has the current version` } }
++    if (tokens(content) <= cap) return call
++    return { ...call, input: { ...input, content: `${summary}\n${headTail(content, cap, note)}` } }
++  }
++  if (tokens(JSON.stringify(call.input) ?? "") <= cap) return call
++  const each = Math.max(40, Math.floor(cap / Math.max(1, Object.keys(input).length)))
++  const next = Object.fromEntries(
++    Object.entries(input).map(([key, value]) => [key, typeof value === "string" ? headTail(value, each, note) : value]),
++  )
++  return { ...call, input: next }
++}
++
++// ---------------------------------------------------------------------------------------------------------------------
++// Rendering
++
++interface Context {
++  readonly window: number
++  readonly cap: number
++  readonly superseded: ReadonlySet<string>
++}
++
++/** The read call behind a result, for its path and range. */
++const callIndex = (messages: ReadonlyArray<Message>) => new Map(messages.flatMap(callsOf).map((call) => [call.id, call]))
++
++const readNote = (call: ToolCall | undefined) => {
++  const input = record(call?.input)
++  const range = input.offset !== undefined || input.limit !== undefined ? ` (offset ${input.offset ?? 0}, limit ${input.limit ?? "default"})` : ""
++  return `${str(input.path) ?? "a file"}${range}`
++}
++
++/** Superseded file content stubbed, the rest as it is. Messages that do not change are returned as they are. */
++function applySuperseded(messages: ReadonlyArray<Message>, ctx: Context, cap: number | undefined, note: string): Message[] {
++  const calls = callIndex(messages)
++  return messages.map((message) => {
++    if (message.role === "assistant") {
++      let changed = false
++      const content = message.content.map((part) => {
++        if (part.type !== "tool-call") return part
++        const sup = ctx.superseded.has(part.id)
++        if (!sup && cap === undefined) return part
++        const next = trimInput(part as ToolCall, cap ?? Infinity, sup ? "superseded" : "cap", note)
++        if (next !== part) changed = true
++        return next
++      })
++      return changed ? new AssistantMessage({ ...message, content: content as AssistantMessage["content"] }) : message
++    }
++    if (message.role === "tool") {
++      let changed = false
++      const content = message.content.map((part) => {
++        if (part.type !== "tool-result") return part
++        let next = part
++        if (ctx.superseded.has(part.id) && part.result.type !== "error")
++          next = withResult(part, `[${readNote(calls.get(part.id))} was read here; a later read or write of it replaces this]`)
++        else if (cap !== undefined) next = capResult(part, cap)
++        if (next !== part) changed = true
++        return next
++      })
++      return changed ? new ToolMessage({ ...message, content }) : message
++    }
++    return message
 +  })
 +}
 +
-+/** A whole turn, with long tool output cut unless it is the current turn. */
-+function whole(turn: Turn, current: boolean, cap: number): ReadonlyArray<Message> {
-+  if (current) return turn.messages
-+  return turn.messages.map((message) => {
-+    if (message.role !== "tool") return message
-+    const content = message.content.map((part) => capResult(part, cap))
-+    return content.every((part, i) => part === message.content[i]) ? message : new ToolMessage({ ...message, content })
++/** One step stubbed: the agent's words and calls stay, file content and long output give way to a line each. */
++export function stub(step: Step): Message[] {
++  const calls = callIndex(step.messages)
++  const recall = `context_recall messageID ${step.id}`
++  return step.messages.flatMap((message): Message[] => {
++    if (message.role === "assistant") {
++      const text = message.content.map(textOf).filter((t) => t.trim()).join("\n")
++      const content = [
++        ...(text ? [{ type: "text" as const, text: clip(text, STUB_TEXT_TOKENS) }] : []),
++        ...callsOf(message).map((call) => trimInput(call, STUB_INPUT_TOKENS, "stub", `from this earlier step; ${recall} has it`)),
++      ]
++      return content.length ? [new AssistantMessage({ ...message, content: content as AssistantMessage["content"] })] : []
++    }
++    if (message.role === "tool") {
++      const content = resultsOf(message).map((part) => {
++        const call = calls.get(part.id)
++        const text = resultText(part)
++        if (part.result.type === "error") return withResult(part, `Error: ${clip(text, STUB_RESULT_TOKENS)}`)
++        if (part.name === "read") return withResult(part, `[${readNote(call)}: ${lineCount(text)} lines read here, left out to save room; read it again if you need it]`)
++        if (part.name === "shell") {
++          const lines = text.split("\n").filter((l) => l.trim())
++          return withResult(part, tokens(text) <= STUB_RESULT_TOKENS ? text : `[… ${lines.length} lines; the last ones:]\n${clip(lines.slice(-3).join("\n"), STUB_RESULT_TOKENS)}`)
++        }
++        return withResult(part, tokens(text) <= STUB_RESULT_TOKENS ? text : `${clip(text, STUB_RESULT_TOKENS)} [cut; ${recall} has all of it]`)
++      })
++      return [new ToolMessage({ ...message, content })]
++    }
++    return [message]
 +  })
 +}
 +
-+const clip = (text: string, budget: number) => {
-+  const flat = text.replace(/\s+/g, " ").trim()
-+  if (tokens(flat) <= budget) return flat
-+  let out = flat.slice(0, Math.floor(budget * BYTES_PER_TOKEN))
-+  while (out && tokens(out) > budget) out = out.slice(0, -16)
-+  return `${out.trimEnd()} …`
++/** A whole turn: long tool output and written content cut unless it is the current turn, superseded content stubbed. */
++function whole(turn: Turn, current: boolean, ctx: Context, stepState: StepState | undefined): Message[] {
++  const note = "from this old tool call; context_recall can find them"
++  if (!stepState || stepState.turnId !== turn.id) return applySuperseded(turn.messages, ctx, current ? undefined : ctx.cap, note)
++  const { head, steps: all } = steps(turn)
++  const wholeAt = all.findIndex((s) => s.id === stepState.wholeFrom)
++  const keep = stepState.keepFrom ? all.findIndex((s) => s.id === stepState.keepFrom) : 0
++  if (wholeAt < 0 || keep < 0) return applySuperseded(turn.messages, ctx, current ? undefined : ctx.cap, note)
++  const stubbed = all.slice(keep, wholeAt).flatMap(stub)
++  const rest = applySuperseded(all.slice(wholeAt).flatMap((s) => s.messages), ctx, current ? undefined : ctx.cap, note)
++  // Steps left out are counted in the notice at the start, not in a message of their own: a user message in the
++  // middle of a tool loop would read as a new instruction.
++  return [...head, ...stubbed, ...rest]
 +}
 +
-+/** The notice and breadcrumbs for what was dropped. Depends only on the dropped turns, so it is stable. */
-+export function notice(dropped: ReadonlyArray<Turn>, window: number, recall: boolean): string {
-+  const users = dropped.flatMap((turn) => turn.messages.filter((m) => m.role === "user" && !isCheckpoint(m)).map(userText)).filter(Boolean)
-+  const lines = [
-+    `[Context trimmed: ${dropped.length} earlier turn${dropped.length === 1 ? " was" : "s were"} left out of this request to fit the model's context, and older turns below are shortened to the request and the final answer.${recall ? " Use the context_recall tool to search the full conversation for anything you need from them." : ""}]`,
-+  ]
-+  const first = users[0]
-+  let budget = Math.max(BREADCRUMB_TOKENS, Math.floor(window * BREADCRUMB_SHARE))
-+  if (first) {
-+    const original = clip(first, Math.min(600, Math.max(BREADCRUMB_TOKENS, Math.floor(window * 0.03))))
-+    lines.push(`Original request: ${original}`)
-+    budget -= tokens(original)
++// ---------------------------------------------------------------------------------------------------------------------
++// The ledger
++
++/** The last exit code a shell result reports; 0 when it reports none and did not fail. */
++const exitOf = (part: ToolResultPart) => {
++  if (part.result.type === "error") return "error"
++  const match = [...resultText(part).matchAll(/^Exit code: (\S+)$/gm)].at(-1)
++  return match ? match[1]! : "0"
++}
++
++const lastLine = (text: string) =>
++  text
++    .split("\n")
++    .map((l) => l.trim())
++    .filter((l) => l && !/^Exit code:/.test(l))
++    .at(-1) ?? ""
++
++/** Lines within a budget, newest first kept, in their original order. */
++const within = (lines: ReadonlyArray<string>, budget: number) => {
++  const out: string[] = []
++  for (const line of lines.toReversed()) {
++    if (budget - tokens(line) < 0) break
++    budget -= tokens(line)
++    out.unshift(line)
 +  }
-+  const crumbs: string[] = []
-+  for (const text of users.slice(1).toReversed()) {
-+    const crumb = clip(text, BREADCRUMB_TOKENS)
-+    if (budget - tokens(crumb) < 0) break
-+    budget -= tokens(crumb)
-+    crumbs.unshift(crumb)
++  return out
++}
++
++/**
++ * What the agent needs to carry on, from the whole conversation, within `budget` tokens: the requests, the files
++ * touched, the last commands, the todo list, and the agent's own notes from the messages it no longer sees.
++ */
++export function ledger(all: ReadonlyArray<Message>, hidden: ReadonlyArray<Message>, budget: number): string {
++  const sections: string[] = []
++  const users = all.filter((m) => m.role === "user" && !isCheckpoint(m) && m.id !== NOTICE_ID).map(userText).filter(Boolean)
++  const share = (n: number) => Math.max(60, Math.floor(budget * n))
++
++  if (users[0]) sections.push(`Original request: ${clip(users[0], Math.min(600, share(0.2)))}`)
++  // Later requests the model no longer sees; the ones in kept turns are there in full.
++  const unseen = new Set(hidden.filter((m) => m.role === "user").map(userText))
++  const later = within(
++    users.flatMap((t, i) => (i > 0 && unseen.has(t) ? [`${i + 1}. ${clip(t, BREADCRUMB_TOKENS)}`] : [])),
++    share(0.15),
++  )
++  if (later.length) sections.push(["Later requests left out:", ...later].join("\n"))
++
++  const todos = all.flatMap(callsOf).filter((c) => c.name === "todowrite").at(-1)
++  const list = Array.isArray(record(todos?.input).todos) ? (record(todos?.input).todos as unknown[]).map(record) : []
++  if (list.length) {
++    const mark = { completed: "x", in_progress: "~", cancelled: "-", pending: " " } as Record<string, string>
++    const lines = list.map((t) => `- [${mark[str(t.status) ?? "pending"] ?? " "}] ${clip(str(t.content) ?? "", 40)}`)
++    sections.push(["Your todo list:", ...within(lines, share(0.25))].join("\n"))
 +  }
-+  if (crumbs.length) lines.push("Later requests left out:", ...crumbs.map((c, i) => `${i + 1}. ${c}`))
-+  return lines.join("\n")
++
++  const failed = new Set(all.flatMap(resultsOf).filter((p) => p.result.type === "error").map((p) => p.id))
++  const files = new Map<string, { ops: string[]; lines?: number; print?: string }>()
++  for (const op of all.flatMap(callsOf).flatMap(fileOps)) {
++    if (failed.has(op.callId)) continue
++    const entry = files.get(op.path) ?? { ops: [] }
++    entry.ops.push(op.kind)
++    if (op.content !== undefined) Object.assign(entry, { lines: lineCount(op.content), print: fingerprint(op.content) })
++    files.delete(op.path)
++    files.set(op.path, entry)
++  }
++  if (files.size) {
++    const lines = [...files].map(([path, f]) => {
++      const counts = Object.entries(f.ops.reduce<Record<string, number>>((n, k) => ({ ...n, [k]: (n[k] ?? 0) + 1 }), {}))
++      const ops = counts.map(([k, n]) => (n > 1 ? `${k} ×${n}` : k)).join(", ")
++      return `- ${path}: ${ops}${f.lines !== undefined ? `; last written ${f.lines} lines (${f.print})` : ""}`
++    })
++    sections.push(["Files (last touched last):", ...within(lines, share(0.2))].join("\n"))
++  }
++
++  const results = new Map(all.flatMap(resultsOf).map((p) => [p.id, p]))
++  const commands = all
++    .flatMap(callsOf)
++    .filter((c) => c.name === "shell" && results.has(c.id))
++    .map((c) => {
++      const result = results.get(c.id)!
++      const exit = exitOf(result)
++      const tail = exit === "0" ? "" : `: ${clip(lastLine(resultText(result)), 30)}`
++      return `- \`${clip(str(record(c.input).command) ?? "", 30)}\` → ${exit === "0" ? "ok" : `exit ${exit}`}${tail}`
++    })
++  if (commands.length) sections.push(["Last commands:", ...within(commands.slice(-8), share(0.15))].join("\n"))
++
++  const notes = hidden
++    .filter((m) => m.role === "assistant")
++    .map((m) => m.content.map(textOf).join(" ").trim())
++    .filter(Boolean)
++    .map((t) => `- ${clip(t, 40)}`)
++  const used = tokens(sections.join("\n"))
++  const room = budget - used
++  if (notes.length && room > 60) sections.push(["Your notes from the steps left out:", ...within(notes, room - 10)].join("\n"))
++
++  return sections.join("\n")
++}
++
++/** The notice and ledger for a state. Only depends on what was left out when the boundary moved, so it is stable. */
++function notice(input: { dropped: number; reduced: number; stubbed: number; left: number; recall: boolean; ledger: string }) {
++  const parts = [
++    input.dropped ? `${input.dropped} earlier turn${input.dropped === 1 ? " was" : "s were"} left out` : "",
++    input.reduced ? `${input.reduced} shortened to the request and the final answer` : "",
++    input.stubbed ? `${input.stubbed} earlier step${input.stubbed === 1 ? "" : "s"} of the current request shortened` : "",
++    input.left ? `${input.left} earlier step${input.left === 1 ? "" : "s"} of the current request left out` : "",
++  ].filter(Boolean)
++  const head = `[Context trimmed: ${parts.join("; ") || "older output cut"}, to fit the model's context. Files on disk are always current: read them rather than relying on old output.${input.recall ? " Use the context_recall tool to search the full conversation, or to read a message whole by its messageID." : ""}]`
++  return input.ledger ? `${head}\n${input.ledger}` : head
 +}
 +
 +/** Builds the request for a state: pinned, notice, shortened turns, whole turns. */
-+function render(pinned: Message[], turns: Turn[], boundary: number, reduced: number, window: number, recall: boolean): Message[] {
-+  const cap = toolCap(window)
++function render(pinned: Message[], turns: Turn[], boundary: number, state: State, ctx: Context, recall: boolean): Message[] {
 +  const kept = turns.slice(boundary).flatMap((turn, i) => {
 +    const index = boundary + i
-+    if (i < reduced && index < turns.length - 1) return shorten(turn)
-+    return [...whole(turn, index === turns.length - 1, cap)]
++    if (i < state.reduced && index < turns.length - 1) return shorten(turn)
++    return whole(turn, index === turns.length - 1, ctx, state.steps)
 +  })
-+  if (boundary === 0 && reduced === 0) return [...pinned, ...kept]
-+  const text = notice(turns.slice(0, boundary), window, recall)
++  const stepTurn = state.steps ? turns.find((t) => t.id === state.steps!.turnId) : undefined
++  const all = stepTurn ? steps(stepTurn).steps : []
++  const wholeAt = all.findIndex((s) => s.id === state.steps?.wholeFrom)
++  const keepAt = state.steps?.keepFrom ? all.findIndex((s) => s.id === state.steps!.keepFrom) : 0
++  const stubbed = wholeAt > 0 && keepAt >= 0 ? wholeAt - keepAt : 0
++  const left = wholeAt > 0 && keepAt > 0 ? keepAt : 0
++  if (boundary === 0 && state.reduced === 0 && !stubbed && !left && !state.superseded?.length) return [...pinned, ...kept]
++  const text = notice({ dropped: boundary, reduced: state.reduced, stubbed, left, recall, ledger: state.ledger ?? "" })
 +  const at = kept.findIndex((m) => m.role === "user")
 +  if (at < 0) return [...pinned, new UserMessage({ id: NOTICE_ID, role: "user", content: [{ type: "text", text }] }), ...kept]
 +  const first = kept[at] as UserMessage
@@ -443,18 +879,45 @@ index 0000000..8031d82
 +  return [...pinned, ...kept]
 +}
 +
-+/** The boundary and number of shortened turns that bring the request under `budget` tokens. */
-+function choose(pinned: Message[], turns: Turn[], window: number, budget: number): State {
-+  const cap = toolCap(window)
++/** The steps of the current turn to stub and leave out so it fits `budget`. */
++function chooseSteps(turn: Turn, budget: number, ctx: Context): StepState | undefined {
++  const { head, steps: all } = steps(turn)
++  if (all.length <= MIN_FULL_STEPS) return undefined
++  let used = sum(head) + 40
++  let i = all.length - 1
++  for (; i >= 0; i--) {
++    const size = sum(applySuperseded(all[i]!.messages, ctx, undefined, ""))
++    if (all.length - 1 - i >= MIN_FULL_STEPS && used + size > budget) break
++    used += size
++  }
++  const wholeFrom = i + 1
++  if (wholeFrom <= 0) return undefined
++  for (; i >= 0; i--) {
++    const size = sum(stub(all[i]!))
++    if (used + size > budget) break
++    used += size
++  }
++  const keepFrom = i + 1
++  return { turnId: turn.id, wholeFrom: all[wholeFrom]!.id, keepFrom: keepFrom > 0 ? all[keepFrom]!.id : undefined }
++}
++
++/** The boundary, shortened turns and stubbed steps that bring the request under `budget` tokens. */
++function choose(pinned: Message[], turns: Turn[], ctx: Context, budget: number): Omit<State, "ledger" | "superseded"> {
 +  const last = turns.length - 1
 +  let used = sum(pinned)
-+  let full = 0
++  const current = sum(whole(turns[last]!, true, ctx, undefined))
++  if (used + current > budget) {
++    const stepState = chooseSteps(turns[last]!, budget - used, ctx)
++    return { boundaryId: turns[last]!.id, reduced: 0, steps: stepState }
++  }
++  used += current
++  let full = 1
 +  let short = 0
-+  let i = last
-+  // Whole turns, newest first: the newest MIN_FULL_TURNS always.
++  let i = last - 1
++  // Whole turns, newest first, while they fit.
 +  for (; i >= 0; i--) {
-+    const size = sum(whole(turns[i]!, i === last, cap))
-+    if (last - i >= MIN_FULL_TURNS && used + size > budget) break
++    const size = sum(whole(turns[i]!, false, ctx, undefined))
++    if (used + size > budget) break
 +    used += size
 +    full++
 +  }
@@ -469,12 +932,28 @@ index 0000000..8031d82
 +  return { boundaryId: turns[boundary]!.id, reduced: short }
 +}
 +
++/** Every message that a state leaves out or shortens: what the ledger's notes come from. */
++function hiddenBy(turns: Turn[], boundary: number, state: Omit<State, "ledger" | "superseded">): Message[] {
++  // Dropped turns only: a shortened turn still shows the request and the final answer.
++  const out = turns.slice(0, boundary).flatMap((t) => t.messages)
++  const stepTurn = state.steps ? turns.find((t) => t.id === state.steps!.turnId) : undefined
++  if (stepTurn) {
++    const all = steps(stepTurn).steps
++    // Steps left out entirely; stubbed ones still show the agent's words.
++    const at = state.steps!.keepFrom ? all.findIndex((s) => s.id === state.steps!.keepFrom) : 0
++    out.push(...all.slice(0, Math.max(0, at)).flatMap((s) => s.messages))
++  }
++  return out
++}
++
 +/** Trims `messages` for one request. Fails open: any surprise sends them unchanged. */
 +export function apply(input: Input): Output {
 +  const window = input.window > 0 ? input.window : UNKNOWN_WINDOW
 +  const { pinned, turns } = group(input.messages)
-+  const unchanged = { messages: [...input.messages], state: undefined, trimmed: false }
-+  if (turns.length <= MIN_FULL_TURNS) return unchanged
++  const unchanged = { messages: [...input.messages], state: undefined, trimmed: false, size: input.overhead + sum(input.messages) }
++  if (turns.length === 0) return unchanged
++  const single = turns.length <= MIN_FULL_TURNS && steps(turns.at(-1)!).steps.length <= MIN_FULL_STEPS
++  if (single && unchanged.size <= window * TRIGGER) return unchanged
 +  let state = input.state
 +  let boundary = 0
 +  if (state) {
@@ -482,21 +961,33 @@ index 0000000..8031d82
 +    // Its turn is gone (compaction, an edit, a revert): start over.
 +    if (boundary < 0) (state = undefined), (boundary = 0)
 +  }
-+  let messages = state ? render(pinned, turns, boundary, state.reduced, window, input.recall) : [...input.messages]
++  const ctxOf = (s: State | undefined): Context => ({ window, cap: toolCap(window), superseded: new Set(s?.superseded ?? []) })
++  let messages = state ? render(pinned, turns, boundary, state, ctxOf(state), input.recall) : [...input.messages]
 +  if (input.overhead + sum(messages) > window * TRIGGER) {
-+    const allowance = Math.floor(window * BREADCRUMB_SHARE) + 200
-+    const next = choose(pinned, turns, window, Math.max(0, window * TARGET - input.overhead - allowance))
++    // The last step is what the model is answering: nothing in it is replaced.
++    const lastStep = steps(turns.at(-1)!).steps.at(-1)
++    const older = lastStep ? input.messages.slice(0, input.messages.length - lastStep.messages.length) : input.messages
++    const superseded = supersede(older)
++    const ctx = ctxOf({ boundaryId: "", reduced: 0, superseded })
++    // Room for the notice and ledger: no more than they can take, at most `LEDGER_SHARE` of the window.
++    const allowance = Math.min(Math.floor(window * LEDGER_SHARE), tokens(ledger(input.messages, input.messages, Math.floor(window * LEDGER_SHARE)))) + 200
++    const next = choose(pinned, turns, ctx, Math.max(0, window * TARGET - input.overhead - allowance))
 +    boundary = turns.findIndex((turn) => turn.id === next.boundaryId)
-+    state = next
-+    messages = render(pinned, turns, boundary, next.reduced, window, input.recall)
++    const hidden = hiddenBy(turns, boundary, next)
++    const book = hidden.length ? ledger(input.messages, hidden, Math.floor(window * LEDGER_SHARE)) : ""
++    state = { ...next, superseded, ledger: book }
++    messages = render(pinned, turns, boundary, state, ctx, input.recall)
 +  }
 +  if (!state) return unchanged
-+  return { messages, state, trimmed: true }
++  return { messages, state, trimmed: true, size: input.overhead + sum(messages) }
 +}
 +
++/** Whether a trimmed request is still too big for the window, so compaction should step in. */
++export const isOverfull = (size: number, window: number) => size > (window > 0 ? window : UNKNOWN_WINDOW) * OVERFULL
++
 +/**
-+ * The summary a compaction gets in trim mode, with no model call: an earlier summary if there is one, the first
-+ * request, and the user's later requests, newest kept first, within about 10% of the window.
++ * The summary a compaction gets in trim mode, with no model call: an earlier summary if there is one, then the ledger
++ * of the whole conversation, within about 10% of the window.
 + */
 +export function digest(messages: ReadonlyArray<Message>, window: number): string {
 +  const size = window > 0 ? window : UNKNOWN_WINDOW
@@ -511,29 +1002,16 @@ index 0000000..8031d82
 +      budget -= tokens(earlier)
 +    }
 +  }
-+  const users = messages.filter((m) => m.role === "user" && !isCheckpoint(m)).map(userText).filter(Boolean)
-+  if (users[0]) {
-+    const original = clip(users[0], Math.min(600, Math.floor(budget / 3)))
-+    parts.push(`Original request: ${original}`)
-+    budget -= tokens(original)
-+  }
-+  const later: string[] = []
-+  for (const text of users.slice(1).toReversed()) {
-+    const crumb = clip(text, BREADCRUMB_TOKENS * 2)
-+    if (budget - tokens(crumb) < 0) break
-+    budget -= tokens(crumb)
-+    later.unshift(crumb)
-+  }
-+  if (later.length) parts.push("The user's later requests, oldest first:", ...later.map((c, i) => `${i + 1}. ${c}`))
++  parts.push(ledger(messages, messages, budget))
 +  parts.push("(Written without a model call: the full conversation is still in the session, and context_recall can search it.)")
-+  return parts.join("\n")
++  return parts.filter(Boolean).join("\n")
 +}
 diff --git a/packages/core/test/session-context-trim.test.ts b/packages/core/test/session-context-trim.test.ts
 new file mode 100644
-index 0000000..d19c250
+index 0000000..ffddacd
 --- /dev/null
 +++ b/packages/core/test/session-context-trim.test.ts
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,322 @@
 +// clank (patches/0007): trimming history for local models without a model call.
 +import { afterEach, describe, expect, test } from "bun:test"
 +import fs from "node:fs"
@@ -659,6 +1137,155 @@ index 0000000..d19c250
 +    expect(text).toContain("Original request: request number 1")
 +    expect(text).toContain("request number 5")
 +    expect(ContextTrim.tokens(text)).toBeLessThan(800 + 100)
++  })
++})
++
++/** One long request: build a single file over many steps, the way an agent does it on its own. */
++const code = (from: number, n: number) => Array.from({ length: n }, (_, k) => `export const value${from + k} = compute(${from + k}) // line ${from + k} of app.ts`).join("\n")
++const step = (n: number): Message[] => {
++  const id = `s${n}`
++  const say = (calls: AssistantMessage["content"]) => assistant(id, [{ type: "text", text: `Step ${n}: working on part ${n} of app.ts.` }, ...calls])
++  const done = (callId: string, name: string, text: string, error = false) =>
++    new ToolMessage({ role: "tool", content: [ToolResultPart.make({ id: callId, name, result: text, resultType: error ? "error" : "text" })] })
++  const c = `c${n}`
++  if (n === 1) return [say([{ type: "tool-call", id: c, name: "write", input: { path: "app.ts", content: code(0, 300) } }]), done(c, "write", "Wrote app.ts")]
++  if (n % 10 === 0)
++    return [
++      say([{ type: "tool-call", id: c, name: "todowrite", input: { todos: [{ content: "Write the parser", status: "completed" }, { content: `Write part ${n}`, status: "in_progress" }, { content: "Add tests", status: "pending" }] } }]),
++      done(c, "todowrite", "1/3 completed"),
++    ]
++  if (n % 7 === 0)
++    return [say([{ type: "tool-call", id: c, name: "shell", input: { command: "bun test" } }]), done(c, "shell", `${"ok test\n".repeat(40)}error: expected 3, got ${n}\nExit code: 1`)]
++  if (n % 5 === 0)
++    return [say([{ type: "tool-call", id: c, name: "read", input: { path: "app.ts", offset: 1, limit: 200 } }]), done(c, "read", code(0, 200))]
++  return [
++    say([{ type: "tool-call", id: c, name: "edit", input: { path: "app.ts", oldString: `// end ${n - 1}`, newString: `${code(300 + n * 40, 40)}\n// end ${n}` } }]),
++    done(c, "edit", "Edited app.ts"),
++  ]
++}
++const build = (steps: number) => [user("u1", "Build app.ts: a single-file app, all of it in one go."), ...Array.from({ length: steps }, (_, i) => step(i + 1)).flat()]
++
++describe("context trim: one long request", () => {
++  const WINDOW = 32_000
++  const OVERHEAD = 3_000
++  const go = (messages: Message[], state?: ContextTrim.State) =>
++    ContextTrim.apply({ messages, window: WINDOW, overhead: OVERHEAD, recall: true, state })
++
++  test("80 steps of one request stay inside the window, with every call answered", () => {
++    expect(ContextTrim.tokens(JSON.stringify(build(80)))).toBeGreaterThan(WINDOW * 2)
++    let state: ContextTrim.State | undefined
++    let triggers = 0
++    for (let n = 1; n <= 80; n++) {
++      const messages = build(n)
++      const out = go(messages, state)
++      if (out.state && JSON.stringify(out.state) !== JSON.stringify(state)) triggers++
++      state = out.state
++      expect(out.size).toBeLessThanOrEqual(WINDOW * ContextTrim.TRIGGER + 2_000)
++      expect(ContextTrim.isOverfull(out.size, WINDOW)).toBe(false)
++      expect(paired(out.messages)).toBe(true)
++      // The step being answered is exactly as it happened.
++      const last = step(n)
++      expect(out.messages.slice(-last.length)).toEqual(last)
++    }
++    // It trims now and then, not on every step.
++    expect(triggers).toBeGreaterThan(0)
++    expect(triggers).toBeLessThan(20)
++  })
++
++  test("between triggers each request starts with the previous one, byte for byte", () => {
++    let state: ContextTrim.State | undefined
++    let previous: Message[] | undefined
++    let checked = 0
++    for (let n = 1; n <= 80; n++) {
++      const out = go(build(n), state)
++      if (previous && out.state && JSON.stringify(out.state) === JSON.stringify(state)) {
++        expect(JSON.stringify(out.messages.slice(0, previous.length))).toBe(JSON.stringify(previous))
++        checked++
++      }
++      state = out.state
++      previous = out.messages
++    }
++    expect(checked).toBeGreaterThan(40)
++  })
++
++  test("older steps are stubbed: calls stay, file content and long output give way to a line", () => {
++    const out = go(build(80))
++    expect(out.state?.steps?.turnId).toBe("u1")
++    const text = JSON.stringify(out.messages)
++    // The first write's 300 lines are not in the request, but a note of them is.
++    expect(text).not.toContain("line 250 of app.ts") // only in the first write; reads cover lines 1–200
++    expect(text).toContain("last written 300 lines")
++    // Stubbed steps keep the agent's words and calls, with the edit content cut.
++    expect(text).toContain("Edited app.ts")
++    expect(text).toMatch(/characters cut from this earlier step; context_recall messageID s\d+ has it/)
++    // The user's request is still the first thing the model reads.
++    const first = out.messages.find((m) => m.role === "user")!
++    const notice = first.content.map((p) => (p.type === "text" ? p.text : "")).join("\n")
++    expect(notice).toContain("Original request: Build app.ts")
++    expect(notice).toContain("earlier step")
++  })
++
++  test("the ledger keeps the plan: files, failing commands, the todo list and the agent's notes", () => {
++    const out = go(build(80))
++    const first = out.messages.find((m) => m.role === "user")!
++    const notice = first.content.map((p) => (p.type === "text" ? p.text : "")).join("\n")
++    expect(notice).toContain("- app.ts: write, edit")
++    expect(notice).toContain("last written 300 lines")
++    expect(notice).toMatch(/`bun test` → exit 1: error: expected 3, got \d+/)
++    expect(notice).toContain("Your todo list:")
++    expect(notice).toContain("[~] Write part")
++    expect(notice).toContain("Your notes from the steps left out:")
++    expect(ContextTrim.tokens(notice)).toBeLessThan(WINDOW * ContextTrim.LEDGER_SHARE + 200)
++  })
++
++  test("a read or write that a later one replaces is stubbed, the newest is kept", () => {
++    const messages = [
++      user("u1", "Rewrite a.ts twice"),
++      assistant("a1", [{ type: "tool-call", id: "w1", name: "write", input: { path: "a.ts", content: "old\n".repeat(2_000) } }]),
++      result("w1", "Wrote a.ts"),
++      assistant("a2", [{ type: "tool-call", id: "r1", name: "read", input: { path: "a.ts" } }]),
++      result("r1", "old\n".repeat(2_000)),
++      assistant("a3", [{ type: "tool-call", id: "w2", name: "write", input: { path: "a.ts", content: "new\n".repeat(2_000) } }]),
++      result("w2", "Wrote a.ts"),
++      assistant("a4", [{ type: "text", text: "Done." }]),
++    ]
++    expect(ContextTrim.supersede(messages).toSorted()).toEqual(["r1", "w1"])
++    const out = ContextTrim.apply({ messages, window: 8_000, overhead: 500, recall: true, state: undefined })
++    const text = JSON.stringify(out.messages)
++    // w1 is stubbed or, with this little room, left out: its old content is gone either way.
++    expect(text).toContain("a later read or write of it replaces this")
++    expect(text).toContain("new\\nnew")
++    expect(text).not.toContain("old\\nold")
++    expect(paired(out.messages)).toBe(true)
++  })
++
++  test("a read of another part of a file does not replace it", () => {
++    const messages = [
++      assistant("a1", [{ type: "tool-call", id: "r1", name: "read", input: { path: "a.ts", offset: 1, limit: 100 } }]),
++      result("r1", "x"),
++      assistant("a2", [{ type: "tool-call", id: "r2", name: "read", input: { path: "a.ts", offset: 101, limit: 100 } }]),
++      result("r2", "y"),
++    ]
++    expect(ContextTrim.supersede(messages)).toEqual([])
++  })
++
++  test("short chats are left alone", () => {
++    const messages = build(3)
++    const out = go(messages)
++    expect(out.trimmed).toBe(false)
++    expect(out.messages).toEqual(messages)
++  })
++})
++
++describe("context_recall pages", () => {
++  test("a message read whole comes in pages with the next offset", () => {
++    const text = "z".repeat(ContextTrimPlugin.READ_PAGE * 2 + 10)
++    const first = ContextTrimPlugin.page(text)
++    expect(first.text.length).toBe(ContextTrimPlugin.READ_PAGE)
++    expect(first.next).toBe(ContextTrimPlugin.READ_PAGE)
++    const last = ContextTrimPlugin.page(text, ContextTrimPlugin.READ_PAGE * 2)
++    expect(last.text.length).toBe(10)
++    expect(last.next).toBeUndefined()
 +  })
 +})
 +
