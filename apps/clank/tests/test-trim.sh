@@ -155,8 +155,11 @@ file=$(docker exec "$SERVER" sh -c 'cat "$OPENCODE_CONTEXT_TRIM_FILE"')
 clear_requests
 sid=$(new_chat)
 for i in $(seq 1 9); do prompt "$sid" "$(turn_text "$i")"; replies "$sid" "$i" || { fail "no reply to turn $i"; break; }; done
-last=$(facts | tail -1 | json 'JSON.stringify({t:j.trimmed,n:j.markers.length})')
-[ "$last" = '{"t":false,"n":9}' ] && pass "the 9th request has all 9 turns" || fail "remote: $last $(facts | tail -1 | json 'JSON.stringify({markers:j.markers,roles:j.messages.map(m=>m.role[0]).join("")})') finishes: $(api GET "/api/session/$sid/message?type=assistant&limit=50&order=asc" | json 'j.data.map(m=>m.finish).join(",")')"
+# The request that carries the newest turn. Not simply the last one logged: with no budget a remote endpoint still
+# summarizes, and opencode's background summary (precompute) of an earlier turn can reach the model after it.
+newest() { facts | node -e 'const all=require("fs").readFileSync(0,"utf8").split("\n").filter(Boolean).map(JSON.parse);const n=Math.max(...all.map(r=>Number(r.last)||0));const r=all.filter(r=>Number(r.last)===n).at(-1);console.log(JSON.stringify({t:r.trimmed,n:r.markers.length,markers:r.markers,roles:r.messages.map(m=>m.role[0]).join("")}))'; }
+last=$(newest | json 'JSON.stringify({t:j.t,n:j.n})')
+[ "$last" = '{"t":false,"n":9}' ] && pass "the 9th request has all 9 turns" || fail "remote: $(newest) finishes: $(api GET "/api/session/$sid/message?type=assistant&limit=50&order=asc" | json 'j.data.map(m=>m.finish).join(",")')"
 
 echo "5b. The same on a 200k-window remote model with an input budget of 12,000 tokens per request"
 BUDGET=12000
