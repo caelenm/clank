@@ -22,13 +22,21 @@ printf '#!/bin/sh\nexit 0\n' >bin/sleep
 cp bin/sleep bin/curl
 chmod +x bin/*
 cd "host ü/docker"
-unset CLANK_BUILD_FROM_SOURCE CLANK_ROLLBACK
+unset COMPOSE_PROFILES CLANK_BUILD_FROM_SOURCE CLANK_ROLLBACK
 if bash clank.sh >log 2>&1; then exit 1; fi
 grep -q CLANK_BUILD_FROM_SOURCE log
 test "$(grep -c ' pull$' "$LOG")" = 3
 ! grep -q '^build ' "$LOG"
 CLANK_BUILD_FROM_SOURCE=1 bash clank.sh >/dev/null
-test "$(grep -c '^build ' "$LOG")" = 4
+test "$(grep -c '^build ' "$LOG")" = 3
+grep -q '^COMPOSE_PROFILES=core$' .env
+! grep -q clank-speech "$LOG"
+# Simulate upgrading a pre-profile installation.
+sed -i '/^COMPOSE_PROFILES=/d' .env
+CLANK_BUILD_FROM_SOURCE=1 bash clank.sh >/dev/null
+grep -q '^COMPOSE_PROFILES=voice$' .env
+test "$(grep -c '^build ' "$LOG")" = 7
+grep -q 'build --target speech' "$LOG"
 CACHED=1 bash clank.sh >/dev/null
 grep -q CLANK_HEALTHY_VERSION .env
 old=$(cat VERSION)

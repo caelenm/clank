@@ -27,7 +27,7 @@ function fixture(fetchImpl, mode = "max") {
     { role: "tool", tool_call_id: "one", content: "path/file.ts:21 ok\n".repeat(400) },
     { role: "tool", tool_call_id: "two", content: "latest" },
   ] })
-  return { source, dest, body, usage, state, approve, ...compactor }
+  return { source, dest, body, usage, state, settings, approve, ...compactor }
 }
 const response = () => Response.json({ choices: [{ message: { content: "path/file.ts:21 ok" } }], usage: { prompt_tokens: 2000, completion_tokens: 12 } })
 
@@ -283,4 +283,48 @@ test("older cached tool notes consolidate without breaking call ids or newest re
   assert.equal(result.checkpoints, 1)
   assert.deepEqual(copy.messages.map(m => m.tool_call_id), b.messages.map(m => m.tool_call_id))
   assert.deepEqual(copy.messages.at(-1), b.messages.at(-1))
+})
+
+test("restart reuses verified code notes, ignores incognito and expires persisted rows", async t => {
+  const { summaryStore } = await import("../gateway/compact.mjs")
+  const stateDir = mkdtempSync(join(tmpdir(), "notes-"))
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }))
+  let time = 1, calls = 0
+  const f = fixture()
+  const now = () => time
+  const request = async (_, path) => ({ data: { id: path.split("/").pop(), location: {directory: "/workspace"},
+    metadata: { clankSurface: "code", clankIncognito: path.endsWith("private") } } })
+  async function restart(id) {
+    const store = summaryStore({ stateDir, request, now })
+    const c = createCompactor({ settings: f.settings, store, now, fetchImpl: async () => { calls++; return response() } })
+    assert.ok((await c.prepare(f.source, f.body(), undefined, id)).avoided)
+    store.close()
+  }
+  await restart("ses_code")
+  await restart("ses_code")
+  assert.equal(calls, 1)
+  assert.doesNotMatch(readFileSync(join(stateDir, "summary-cache.json"), "utf8"), /look for the result|ses_code/)
+  await restart("ses_private")
+  await restart("ses_private")
+  assert.equal(calls, 3)
+  time += 86400001
+  await restart("ses_code")
+  assert.equal(calls, 4)
+})
+
+test("automatic helper output adapts to effective speed and respects manual selection", async () => {
+  const f = fixture()
+  f.source.helperMaxOutput = 0
+  const limits = []
+  let time = 1
+  const c = createCompactor({ settings: f.settings, now: () => time, fetchImpl: async (_, init) => {
+    limits.push(JSON.parse(init.body).max_tokens)
+    time += 5000
+    return response()
+  } })
+  for (const id of ["a", "b", "c"]) {
+    if (id === "c") f.source.helperMaxOutput = 128
+    await c.prepare(f.source, f.body(), undefined, id)
+  }
+  assert.deepEqual(limits, [128, 64, 128])
 })

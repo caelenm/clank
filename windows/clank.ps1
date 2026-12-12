@@ -132,15 +132,25 @@ function Initialize-Clank {
     $p = 8517; while (-not (Test-PortFree $p) -and $p -lt 8600) { $p += 2 }
     $config["CLANK_PORT"] = "$p"; $config["CLANK_HOST_PORT"] = "$($p + 1)"; $changed = $true
   }
+  if (-not $config["COMPOSE_PROFILES"]) {
+    $config["COMPOSE_PROFILES"] = if ($config["CLANK_VERSION"]) { "voice" } else { "core" }
+    $changed = $true
+  }
   if ($config["CLANK_VERSION"] -ne $Version) { $config["CLANK_VERSION"] = $Version; $changed = $true }
   if ($changed) { Write-ClankEnv $EnvFile $config }
   if (-not (Test-Path $FoldersFile)) { Write-ClankFoldersOverride -Grants @() -DataDir $DataDir }
   return $config
 }
 
+function Test-VoiceEnabled($config) {
+  $profiles = if ($env:COMPOSE_PROFILES) { $env:COMPOSE_PROFILES } else { $config["COMPOSE_PROFILES"] }
+  return (-not $profiles -or $profiles -match '(^|,)(voice|\*)(,|$)')
+}
+
 function Test-ImagesPresent($config) {
   $reg = if ($config["CLANK_REGISTRY"]) { $config["CLANK_REGISTRY"] } else { "ghcr.io/caelenm" }
   foreach ($n in "server", "gateway", "egress", "speech") {
+    if ($n -eq "speech" -and -not (Test-VoiceEnabled $config)) { continue }
     if ((Invoke-Docker image inspect --format "{{.Id}}" "$reg/clank-${n}:$Version").Code -ne 0) { return $false }
   }
   return $true
@@ -169,7 +179,7 @@ function Build-Images($config) {
   $checkout = Join-Path (Split-Path $PSScriptRoot -Parent) "apps\clank"
   if (-not (Test-Path (Join-Path $checkout "Dockerfile"))) { $checkout = "" }
   $out = Invoke-WithProgress "Building clank $Version on this PC (first run only, 20-40 minutes)..." {
-    param($docker, $version, $reg, $src, $log, $checkout)
+    param($docker, $version, $reg, $src, $log, $checkout, $voice)
     $ErrorActionPreference = "Continue"
     $context = $checkout
     if (-not $context) {
@@ -182,6 +192,7 @@ function Build-Images($config) {
       $context = Join-Path $src "apps\clank"
     }
     foreach ($t in "egress", "gateway", "speech", "server") {
+      if ($t -eq "speech" -and -not $voice) { continue }
       & $docker image inspect "$reg/clank-${t}:$version" *> $null
       if ($LASTEXITCODE -eq 0) { continue }
       # Twice: a build that dies because Docker Desktop restarted under it gets one more go.
@@ -193,7 +204,7 @@ function Build-Images($config) {
       }
     }
     if (-not $checkout) { Remove-Item -Recurse -Force $src -ErrorAction SilentlyContinue }
-  } @($Docker, $Version, $reg, $src, $log, $checkout)
+  } @($Docker, $Version, $reg, $src, $log, $checkout, (Test-VoiceEnabled $config))
   return $out
 }
 

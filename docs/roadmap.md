@@ -4,17 +4,25 @@ The 0.4.33 development branch adds [input savings](efficiency.md), endpoint pres
 
 ## Coding workflow
 
-In a Code session with a Plan task list, edit the tasks and completion criteria, then choose **Approve plan and build**. Clank stores the approved plan in session metadata and sends the checklist to Build. When the open session goes idle it records a checkpoint with the objective, next task, recent reply, changed file names and branch. Resume checks the directory and branch and flags changed file counts. It cannot detect every external edit. Check the diff first.
+In a Code session with a Plan task list, edit the tasks and completion criteria, then choose **Approve plan and build**. Clank stores the approved plan in session metadata and sends the checklist to Build. The gateway can also capture a checkpoint after a background response. The idle session records a checkpoint with the objective, next task, recent reply, changed file names and branch. Resume checks the directory and branch and flags changed file counts. It cannot detect every external edit. Check the diff first.
 
 Use **Fork** on a user message to branch the conversation before that message. Both sessions use the same files. **Keep files** rewinds the conversation only. The existing rewind action also restores agent edits. For independent review choose a reviewer under Settings → Agents and enter `/review`. Confirm the model and directory before it opens a Plan session. Without a reviewer the command drafts a prompt.
 
-## Remaining release work
+## Remaining work in delivery order
 
-- Measure successful task completion, actual input charges and end-to-end latency across OpenRouter and local hardware. Include failed tools, model changes, restart recovery and interruptions. Keep cost estimates distinct from provider usage.
-- Extend compaction to hierarchical checkpoints. Evaluate summary fidelity before replacing more historical context. Add automatic contention detection across multiple inference servers sharing hardware.
-- Move checkpoint production into the session service for background work. Add conflict-checked file-only recovery, per-file acceptance and discard, and test-result links.
-- Validate page loading and idle CPU on large histories. Profile container layers before extracting optional document, browser and voice components.
-- Exercise installer upgrades, backups and recovery on AMD64 and ARM64. Test the desktop runtime matrix with shared folders and local inference. Keep existing Docker support until managed WSL2, Lima and rootless Linux environments pass the same isolation and lifecycle tests.
-- Complete project instruction visibility, capability-guided tool selection, and setup diagnostics for unsupported models and host networking.
+Each row describes a separately testable change. Keep current Docker launchers and session formats usable during rollout. Run M2 and M3 independently once the measurement fixtures are ready.
+
+| Milestone | Next changes | Release evidence |
+| --- | --- | --- |
+| M1 · Baseline | Extend the trimmer replay with timed chat, 40-step, 80-step and 500-message fixtures. Record startup, prompt latency, tool overhead, browser CPU and memory, container resources and installation bytes. | Commit raw local measurements, hardware and versions alongside the runner. Run each OpenCode patch against the pinned upstream source in CI. |
+| M2 · Installation | Verify the published digest manifest in each launcher. Keep a complete previous manifest and restore it on failed startup. Profile the document and browser layers after optional speech. | Anonymous AMD64 and ARM64 installs, interrupted pulls, failed upgrades and backup restores retain settings, files and sessions. No default source builds. |
+| M3 · Efficiency | Compare the five modes in [the replay](efficiency.md) with simulated 16 tok/s, real local and explicitly capped OpenRouter runs. Add streamed first-token timing, contention by device, cancellation on rewind, summary fidelity checks and end-to-end savings including the OpenCode stage. | Max reduces paid inputs by at least 30% over 0.4.32 with at most five percentage points of completion loss. Check 0/3/15 second wait limits, exact diagnostic recall and zero unauthorized or paid helper calls during pricing changes, rate limits and offline transitions. |
+| M4 · Local models | Connect capability profiles to tool selection and task sizing. Show active instruction sources, precedence, model unload warnings and host connectivity fixes. | Test all six connection presets, a chat-only model, failed authentication, small windows and an interrupted model switch. |
+| M5 · Coding | Extend the existing tracked-file discard to conflict-aware file-only rewind, per-file acceptance and test-result links. Revalidate file contents at resume. | Restart during a build, redirect work, edit files externally, then exercise fork and each rewind mode. Preserve unrelated edits and original history. |
+| M6 · Performance | Profile paged history and implement viewport rendering, incremental streaming and shared activity events where traces show remaining costs. | With 500 messages, halve initial rendering time and cut idle polling by 75% from M1. Preserve the scroll anchor and test hidden-tab reconnects. |
+| M7 · Runtime | Prototype isolated WSL2, Lima and rootless Linux runners alongside existing Docker and remote connections. Implement lifecycle, limits, logs, migration and removal. | Test startup under 15 seconds warm, isolation, local inference, shared folders with Unicode and spaces, backup and rollback on each desktop before changing defaults. |
+| M8 · Stabilization | Run one release candidate on Windows, macOS, Linux, Docker and Umbrel. Publish the compatibility matrix, migration notes and redacted Doctor samples. | Complete install → local model → plan → edit → review → recover → reconcile usage. Also smoke-test Chat, Cowork, voice, knowledge and MCP. Record failures by platform before promotion. |
+
+The [synthetic input estimates](efficiency.md) cover trimming only. Live charges, completed task quality and desktop timing targets still need measurements.
 
 See [Contributing](../CONTRIBUTING.md) for build and verification instructions.

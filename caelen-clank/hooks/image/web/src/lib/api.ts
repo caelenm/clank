@@ -207,8 +207,10 @@ export type SpeechModel = {
   note?: string
 }
 export type SpeechModels = {
+  // Local voice is an optional desktop component.
   models: SpeechModel[]
   service: {
+    optional?: boolean
     ok: boolean
     loaded?: string[]
     active?: string[]

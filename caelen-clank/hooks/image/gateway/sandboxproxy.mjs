@@ -80,8 +80,8 @@ export function route(url, { endpoints, remote, mcp = () => undefined }) {
 const METERED = /\/(chat\/completions|completions)$/
 
 /** `usage` (usage.mjs) records the input tokens each model call used. */
-export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, checkpoints, fromServer, log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
-  const compactor = createCompactor({ settings, usage, fetchImpl })
+export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, store, checkpoints, fromServer, log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
+  const compactor = createCompactor({ settings, usage, fetchImpl, store })
   const server = http.createServer(async (req, res) => {
     const fail = (status, message) => {
       if (!res.headersSent) res.writeHead(status, { "content-type": "text/plain; charset=utf-8" })

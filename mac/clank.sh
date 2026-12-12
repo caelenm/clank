@@ -99,6 +99,10 @@ port_free() { ! lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 
 initialize() {
   local p
+  if [ -z "$(clank_env_get COMPOSE_PROFILES)" ]; then
+    if [ -n "$(clank_env_get CLANK_VERSION)" ]; then clank_env_set COMPOSE_PROFILES voice
+    else clank_env_set COMPOSE_PROFILES core; fi
+  fi
   [ -n "$(clank_env_get APP_PASSWORD)" ] || clank_env_set APP_PASSWORD "$(clank_secret)"
   [ -n "$(clank_env_get CLANK_HOST_TOKEN)" ] || clank_env_set CLANK_HOST_TOKEN "$(clank_secret)"
   if [ -z "$(clank_env_get CLANK_PORT)" ]; then
@@ -120,7 +124,7 @@ registry() {
 images_present() {
   local n reg
   reg=$(registry)
-  for n in server gateway egress speech; do
+  for n in $TARGETS; do
     docker image inspect "$reg/clank-$n:$VERSION" >/dev/null 2>&1 || return 1
   done
 }
@@ -145,7 +149,7 @@ build_images() {
   local context="$HERE/../apps/clank" reg t try
   [ -f "$context/Dockerfile" ] || { echo "no source to build from ($context)"; return 1; }
   reg=$(registry)
-  for t in egress gateway speech server; do
+  for t in $TARGETS; do
     docker image inspect "$reg/clank-$t:$VERSION" >/dev/null 2>&1 && continue
     # Twice: a build that dies because Docker Desktop restarted under it gets one more go.
     for try in 1 2; do
@@ -160,6 +164,13 @@ start_clank() {
   local port
   local previous
   previous=$(clank_env_get CLANK_VERSION)
+  local profiles
+  profiles=${COMPOSE_PROFILES:-$(clank_env_get COMPOSE_PROFILES)}
+  if [ -z "$profiles" ] && [ -n "$previous" ]; then profiles=voice; fi
+  case ",$profiles," in
+    *,voice,*|*,\*,*) TARGETS="server gateway egress speech" ;;
+    *) TARGETS="server gateway egress" ;;
+  esac
   if [ "${CLANK_ROLLBACK:-0}" = 1 ]; then
     VERSION=$(clank_env_get CLANK_PREVIOUS_VERSION)
     [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "No previous version recorded."

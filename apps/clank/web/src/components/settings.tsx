@@ -405,6 +405,7 @@ function EndpointPage() {
                   <Show when={destination(i())}>{(dest) => <>
                     <label>Summary length</label>
                     <select value={String(e.helperMaxOutput)} onChange={ev => setForm("endpoints", i(), "helperMaxOutput", Number(ev.currentTarget.value))}>
+                      <option value="0">Auto · 64–128 based on response speed</option>
                       <option value="64">64 tokens · ~4s at 16 tok/s</option>
                       <option value="128">128 tokens · ~8s at 16 tok/s</option>
                     </select>

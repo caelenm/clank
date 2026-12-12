@@ -39,6 +39,7 @@ import { createIncognito, isIncognito } from "./incognito.mjs"
 import { createLocalAuth, hostAllowed, parseAllowedHosts, LOCKED_HTML, PAIR_HTML, PAIR_JS } from "./localauth.mjs"
 import { createFolders } from "./folders.mjs"
 import { checkpointWriter } from "./checkpoints.mjs"
+import { summaryStore } from "./compact.mjs"
 import { createSandboxProxy } from "./sandboxproxy.mjs"
 import { createUsage } from "./usage.mjs"
 
@@ -969,6 +970,9 @@ async function handleSpeak(req, res) {
 
 // Local speech models: list (with download progress), download, remove.
 route("GET", /^\/clank\/api\/speech\/models$/, async () => {
+  if (env.CLANK_PROFILES && !env.CLANK_PROFILES.split(",").some(p => p === "voice" || p === "*")) {
+    return { models: speechModels.list(), service: { ok: false, optional: true, error: "Local speech is optional. Set COMPOSE_PROFILES=voice in Clank's .env and restart Clank to install it." } }
+  }
   const service = await speech.models().then(
     (r) => ({
       ok: true,
@@ -1491,7 +1495,7 @@ server.keepAliveTimeout = 65_000
 
 await guard.start()
 if (env.CLANK_SANDBOX_URL !== "")
-  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, mcp, oauth: mcpOAuth, usage: tokenUsage, checkpoints: checkpointWriter({ request: serverApi.request, branches: dir => git.branches(dir), log }), fromServer: (address) => guard.fromServer(address), log }).start()
+  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, mcp, oauth: mcpOAuth, usage: tokenUsage, store: summaryStore({ stateDir: env.CLANK_STATE_DIR ?? "/state", request: serverApi.request }), checkpoints: checkpointWriter({ request: serverApi.request, branches: dir => git.branches(dir), log }), fromServer: (address) => guard.fromServer(address), log }).start()
 // Installed packs decide which extra registries "Registries only" opens; the server may still be starting.
 ;(async () => {
   for (let i = 0; i < 30; i++) {

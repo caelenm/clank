@@ -16,7 +16,6 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="$DIR/.env"
 VERSION="$(tr -d '[:space:]' < "$DIR/VERSION")"
-TARGETS="server gateway egress speech"
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'clank: %s\n' "$*" >&2; exit 1; }
@@ -65,6 +64,10 @@ setup() {
   docker info >/dev/null 2>&1 || fail "Can't use Docker as $(id -un). Add yourself to the docker group (then log in again) or run with sudo."
   docker compose version >/dev/null 2>&1 || fail "Docker Compose v2 is needed (the docker compose plugin)."
   [ -f "$ENV_FILE" ] || say "Setting up clank in $DIR/.env"
+  if [ -z "$(env_get COMPOSE_PROFILES)" ]; then
+    if [ -n "$(env_get CLANK_VERSION)" ]; then env_set COMPOSE_PROFILES voice
+    else env_set COMPOSE_PROFILES core; fi
+  fi
   [ -n "$(env_get APP_PASSWORD)" ] || env_set APP_PASSWORD "$(secret)"
   [ -n "$(env_get CLANK_PORT)" ] || env_set CLANK_PORT 8517
   [ -n "$(env_get CLANK_BIND)" ] || env_set CLANK_BIND 0.0.0.0
@@ -114,6 +117,13 @@ pair() {
 up() {
   local previous
   previous=$(env_get CLANK_VERSION)
+  local profiles
+  profiles=${COMPOSE_PROFILES:-$(env_get COMPOSE_PROFILES)}
+  if [ -z "$profiles" ] && [ -n "$previous" ]; then profiles=voice; fi
+  case ",$profiles," in
+    *,voice,*|*,\*,*) TARGETS="server gateway egress speech" ;;
+    *) TARGETS="server gateway egress" ;;
+  esac
   if [ "${CLANK_ROLLBACK:-0}" = 1 ]; then
     VERSION=$(env_get CLANK_PREVIOUS_VERSION)
     [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "No previous version recorded."

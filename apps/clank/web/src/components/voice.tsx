@@ -62,7 +62,9 @@ export function ModelCard(props: { kind: "stt" | "tts" }) {
           {onGpu() ? `Running on the GPU (${speech()!.service.gpu ?? "NVIDIA"}).` : "Running on the CPU."} clank uses the best downloaded model for it.
         </div>
       </Show>
-      <For each={models()}>{(m) => <OneModel model={m} recommended={Boolean(m.gpu) === onGpu()} />}</For>
+      <Show when={!speech()?.service.optional} fallback={<p class="muted">{speech()?.service.error}</p>}>
+        <For each={models()}>{(m) => <OneModel model={m} recommended={Boolean(m.gpu) === onGpu()} />}</For>
+      </Show>
     </Show>
   )
 }
