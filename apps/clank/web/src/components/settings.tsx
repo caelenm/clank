@@ -2,7 +2,7 @@ import { createResource, createSignal, For, Match, onMount, Show, Switch as Swit
 import { createStore, produce } from "solid-js/store"
 import { app, errorText } from "../lib/state"
 import { gateway, opencode, type CiSupport, type Endpoint, type Remote } from "../lib/api"
-import { formatCost, relativeTime, repoName } from "../lib/format"
+import { formatCost, formatTokens, relativeTime, repoName } from "../lib/format"
 import { Icon } from "./icons"
 import { confirm, Modal, Switch } from "./ui"
 import { VoicePage } from "./voice"
@@ -406,7 +406,8 @@ function EndpointPage() {
  * keeps what is left under 25% of the window (patches/0004).
  */
 function CompactionSettings() {
-  const c = () => app.settings()?.compaction ?? { auto: true, percent: 90, model: "", strategy: "auto" as ContextStrategy }
+  const c = () =>
+    app.settings()?.compaction ?? { auto: true, percent: 90, model: "", strategy: "auto" as ContextStrategy, budget: 24000, promptBudget: 300000 }
   const strategy = () => c().strategy ?? "auto"
   // Every endpoint's models (the shared list); a bare id saved before is the first endpoint's.
   const models = () => app.endpointModels()
@@ -420,7 +421,15 @@ function CompactionSettings() {
     const m = models().find((x) => x.providerID === app.settings()?.providerID && x.id === app.settings()?.compactionModel)
     return m ? m.name : "the session's model"
   }
-  async function set(patch: Partial<{ auto: boolean; percent: number; model: string; strategy: ContextStrategy }>) {
+  const [budget, setBudget] = createSignal(String(c().budget ?? 24000))
+  const [promptBudget, setPromptBudget] = createSignal(String(c().promptBudget ?? 300000))
+  /** Commits one of the two input limits; the gateway says what's allowed if it isn't. */
+  const commitLimit = (key: "budget" | "promptBudget", value: string, reset: (v: string) => void) => {
+    const n = Number(value.replace(/[,_\s]/g, ""))
+    if (n === (c()[key] ?? undefined)) return
+    void set({ [key]: n }).then(() => reset(String(c()[key] ?? 0)))
+  }
+  async function set(patch: Partial<{ auto: boolean; percent: number; model: string; strategy: ContextStrategy; budget: number; promptBudget: number }>) {
     try {
       const next = await gateway.setCompaction(patch)
       app.setSettings(next)
@@ -458,7 +467,11 @@ function CompactionSettings() {
         <div class="field" style={{ margin: 0 }}>
           <label>Strategy</label>
           <select value={strategy()} onChange={(e) => void set({ strategy: e.currentTarget.value as ContextStrategy })}>
-            <option value="auto" selected={strategy() === "auto"}>Automatic: trim self-hosted endpoints, summarize remote ones</option>
+            <option value="auto" selected={strategy() === "auto"}>
+              {(c().budget ?? 0) > 0
+                ? "Automatic: trim self-hosted endpoints to their context, remote ones to the input per request"
+                : "Automatic: trim self-hosted endpoints, summarize remote ones"}
+            </option>
             <option value="trim" selected={strategy() === "trim"}>Trim everywhere (no model call)</option>
             <option value="summarize" selected={strategy() === "summarize"}>Summarize everywhere</option>
           </select>
@@ -466,6 +479,49 @@ function CompactionSettings() {
         <p class="hint muted" style={{ "font-size": "12.5px", margin: "10px 0 0" }}>
           Trimming starts at 60% of the model's context and brings it back to about 35%. Your first message and short notes of what was dropped stay in.
         </p>
+      </div>
+      <div class="card" style={{ "margin-bottom": "12px" }}>
+        <b style={{ "font-size": "14px" }}>Input limits for remote endpoints</b>
+        <div class="muted" style={{ "font-size": "13px", margin: "4px 0 10px" }}>
+          Every step of a task (each file read, command or edit) sends the whole conversation again, so input tokens add up fast on an API that charges
+          for them. These keep each request and each prompt small. Self-hosted endpoints don't count. 0 turns a limit off.
+        </div>
+        <div class="grid2">
+          <div class="field">
+            <label>Input per request</label>
+            <div class="row" style={{ gap: "6px", "font-size": "14px", "flex-wrap": "nowrap" }}>
+              <input
+                class="input"
+                inputmode="numeric"
+                style={{ width: "110px" }}
+                value={budget()}
+                onInput={(e) => setBudget(e.currentTarget.value)}
+                onChange={() => commitLimit("budget", budget(), setBudget)}
+              />
+              <span class="muted">tokens</span>
+            </div>
+            <div class="hint muted" style={{ "font-size": "12px" }}>
+              Older steps are shortened to what the model wrote about them, and file reads and command output are sized to fit. Default 24,000.
+            </div>
+          </div>
+          <div class="field">
+            <label>Input per prompt</label>
+            <div class="row" style={{ gap: "6px", "font-size": "14px", "flex-wrap": "nowrap" }}>
+              <input
+                class="input"
+                inputmode="numeric"
+                style={{ width: "110px" }}
+                value={promptBudget()}
+                onInput={(e) => setPromptBudget(e.currentTarget.value)}
+                onChange={() => commitLimit("promptBudget", promptBudget(), setPromptBudget)}
+              />
+              <span class="muted">tokens</span>
+            </div>
+            <div class="hint muted" style={{ "font-size": "12px" }}>
+              Past it the model stops, says where it got to, and waits: reply <i>continue</i> to go on. Default 300,000.
+            </div>
+          </div>
+        </div>
       </div>
       <div class="card">
         <div class="row" style={{ "justify-content": "space-between", "flex-wrap": "nowrap" }}>
@@ -1089,12 +1145,106 @@ function PermissionsPage() {
 
 // ---------------------------------------------------------------------------------------------
 
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+/**
+ * Input tokens on remote endpoints this week, against an allowance the user types in (an API plan
+ * with a weekly input cap). Counted by the gateway from the usage each model call reports.
+ */
+function TokenAllowance() {
+  const [tokens, { mutate }] = createResource(() => gateway.tokens())
+  const u = () => app.settings()?.usage ?? { weeklyCap: 0, resetDay: 1 }
+  const [cap, setCap] = createSignal(String(u().weeklyCap || ""))
+  async function save(patch: { weeklyCap?: number; resetDay?: number }) {
+    try {
+      const next = await gateway.setTokens(patch)
+      app.setSettings(next.settings)
+      mutate(next.tokens)
+    } catch (e) {
+      app.toast(errorText(e), true)
+      setCap(String(u().weeklyCap || ""))
+    }
+  }
+  const max = () => Math.max(...(tokens()?.days ?? []).map((d) => d.input), 1)
+  return (
+    <>
+      <p class="lede">Input tokens sent to remote endpoints, counted from what each model call reports. Self-hosted endpoints aren't counted.</p>
+      <Show when={tokens()}>
+        {(t) => (
+          <div class="card" style={{ "margin-bottom": "12px" }}>
+            <div class="row" style={{ "justify-content": "space-between" }}>
+              <b>This week</b>
+              <span>
+                {formatTokens(t().week.input)} in · {t().week.requests} calls
+                {t().weeklyCap > 0 ? ` · ${Math.round((t().share ?? 0) * 100)}% of ${formatTokens(t().weeklyCap)}` : ""}
+              </span>
+            </div>
+            <Show when={t().weeklyCap > 0}>
+              <div style={{ height: "8px", "border-radius": "4px", background: "var(--line, #ddd)", margin: "8px 0" }}>
+                <div
+                  style={{
+                    height: "8px",
+                    "border-radius": "4px",
+                    width: `${Math.min(100, (t().share ?? 0) * 100)}%`,
+                    background: (t().share ?? 0) >= 0.8 ? "var(--clank-red, #c33)" : "var(--clank-blue)",
+                  }}
+                />
+              </div>
+            </Show>
+            <div class="muted" style={{ "font-size": "13px" }}>
+              Since {t().week.since} · today {formatTokens(t().today.input)} in
+              {t().last && !t().last!.local ? ` · last call ${formatTokens(t().last!.input)} in` : ""}
+            </div>
+            <table class="tbl" style={{ margin: "10px 0 0" }}>
+              <tbody>
+                <For each={[...t().days].reverse().slice(0, 7)}>
+                  {(d) => (
+                    <tr>
+                      <td style={{ width: "110px" }}>{d.day}</td>
+                      <td><div style={{ height: "8px", "border-radius": "4px", background: "var(--clank-blue)", width: `${Math.max(2, (d.input / max()) * 100)}%` }} /></td>
+                      <td class="num" style={{ width: "90px" }}>{formatTokens(d.input)}</td>
+                    </tr>
+                  )}
+                </For>
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Show>
+      <div class="grid2" style={{ "margin-bottom": "18px" }}>
+        <div class="field">
+          <label>Weekly input allowance</label>
+          <div class="row" style={{ gap: "6px", "font-size": "14px", "flex-wrap": "nowrap" }}>
+            <input
+              class="input"
+              inputmode="numeric"
+              placeholder="none"
+              style={{ width: "130px" }}
+              value={cap()}
+              onInput={(e) => setCap(e.currentTarget.value)}
+              onChange={() => void save({ weeklyCap: Number(cap().replace(/[,_\s]/g, "") || 0) })}
+            />
+            <span class="muted">tokens</span>
+          </div>
+        </div>
+        <div class="field">
+          <label>Resets on</label>
+          <select value={String(u().resetDay)} onChange={(e) => void save({ resetDay: Number(e.currentTarget.value) })}>
+            <For each={WEEKDAYS}>{(d, i) => <option value={String(i())} selected={u().resetDay === i()}>{d} (UTC)</option>}</For>
+          </select>
+        </div>
+      </div>
+    </>
+  )
+}
+
 function UsagePage() {
   const [usage] = createResource(() => gateway.usage())
   const max = () => Math.max(...(usage()?.days ?? []).map((d) => d.cost), 0.000001)
   return (
     <>
       <h3>Usage</h3>
+      <TokenAllowance />
       <p class="lede">From the cost stored on each model call (reported by the endpoint, or from your rates). USD.</p>
       <Show when={usage.loading}><div class="muted">Loading…</div></Show>
       <Show when={usage.error}><div class="notice err">{errorText(usage.error)}</div></Show>

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { app, CHATS, errorText, surfaceOf, WORKSPACE } from "../lib/state"
 import { gateway, opencode } from "../lib/api"
 import { costLine, formatCost, formatTokens, lastResponse, slug, sourceLabel } from "../lib/format"
@@ -35,6 +35,11 @@ export function Composer(props: { sessionID?: string }) {
   const [sel, setSel] = createSignal(0)
   const [plusAnchor, setPlusAnchor] = createSignal<HTMLElement>()
   const [costOpen, setCostOpen] = createSignal(false)
+  // This week's input on remote endpoints (gateway/usage.mjs), fetched when the popover opens.
+  const [week] = createResource(
+    () => (costOpen() ? Date.now() : undefined),
+    () => gateway.tokens().catch(() => undefined),
+  )
   const [recording, setRecording] = createSignal<MediaRecorder>()
 
   const session = () => (props.sessionID ? app.data.session.get(props.sessionID) : undefined)
@@ -468,7 +473,23 @@ export function Composer(props: { sessionID?: string }) {
                 <dd>{sourceLabel(l().turn.source)}</dd>
                 <dt>Session total</dt>
                 <dd>{formatCost(app.data.session.cost(props.sessionID!))}</dd>
+                <Show when={week()}>
+                  {(w) => (
+                    <>
+                      <dt>Input this week (remote)</dt>
+                      <dd>
+                        {formatTokens(w().week.input)}
+                        {w().weeklyCap > 0 ? ` of ${formatTokens(w().weeklyCap)} (${Math.round((w().share ?? 0) * 100)}%)` : ""}
+                      </dd>
+                    </>
+                  )}
+                </Show>
               </dl>
+              <Show when={(week()?.share ?? 0) >= 0.8}>
+                <div class="notice err" style={{ "margin-top": "8px", "font-size": "12.5px" }}>
+                  Most of this week's input allowance is used. Settings → Model endpoints → Compaction can lower the input per request or per prompt.
+                </div>
+              </Show>
             </div>
           )}
         </Show>

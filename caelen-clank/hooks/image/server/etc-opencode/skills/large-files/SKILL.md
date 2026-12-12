@@ -13,8 +13,10 @@ file on disk is the source of truth and your context holds only the part you are
 ## Reading a big file
 
 1. Call `clank_file_outline` first: it lists functions, classes and headings with their line
-   ranges, plus the line count and a fingerprint.
-2. Read only the part you need with `read` and `offset`/`limit` (around 200 lines at a time).
+   ranges, plus the line count and a fingerprint. A `read` of a whole file too big for your input
+   budget returns this outline instead of the file.
+2. Read only the part you need with `read` and `offset`/`limit` (around 150 lines at a time; a
+   read longer than your budget allows stops early and says where to continue).
    Use `grep` to find a name before reading around it.
 3. Don't read the whole file again to check one change: read the lines you changed.
 
@@ -36,6 +38,9 @@ file on disk is the source of truth and your context holds only the part you are
   touched (with line counts and fingerprints), the last commands and how they ended, your todo
   list and notes from the steps left out. Trust it, and the files on disk, over your memory of
   older output.
+- After a read or a command, write a line or two of what you learned (names, line numbers, the
+  error). On a remote endpoint with an input budget, only the newest step's raw output stays;
+  older steps keep what you wrote about them.
 - Earlier output that was cut can be found again: `context_recall` with words to search, or with a
   `messageID` (named in the trimmed step) to read that message whole, a page at a time.
 - Before you say the work is done, run the tests or the build once more on the file as it is on

@@ -1,0 +1,178 @@
+// Input tokens spent on remote model endpoints: per request, per day and per week, so Settings and
+// the session's top bar can show what a prompt and the week cost against an API's weekly allowance.
+//
+// The sandbox port (sandboxproxy.mjs) relays every model call. `meter()` watches a response as it
+// streams by, without holding it back, and records the `usage` the endpoint reports: the last one
+// in a stream (`stream_options.include_usage`), or the JSON body's. Nothing else of the response
+// is kept. Self-hosted endpoints are counted apart: they cost nothing per token.
+//
+// Stored in the gateway's state volume (`usage.json`): days, newest last, at most DAYS of them.
+import fs from "node:fs"
+import path from "node:path"
+import { Transform } from "node:stream"
+
+export const DAYS = 60
+/** A JSON (not streamed) response bigger than this isn't parsed for usage. */
+const MAX_JSON = 4 * 1024 * 1024
+/** A streamed line bigger than this isn't parsed (usage chunks are small). */
+const MAX_LINE = 256 * 1024
+
+/** The `usage` of an OpenAI-compatible response or stream chunk, as plain numbers, or undefined. */
+export function readUsage(json) {
+  const u = json?.usage
+  if (!u || typeof u !== "object") return undefined
+  const n = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : 0)
+  const input = n(u.prompt_tokens ?? u.input_tokens)
+  const output = n(u.completion_tokens ?? u.output_tokens)
+  const cached = n(u.prompt_tokens_details?.cached_tokens ?? u.cache_read_input_tokens ?? u.input_tokens_details?.cached_tokens)
+  if (!input && !output) return undefined
+  return { input, output, cached }
+}
+
+/**
+ * A pass-through stream that calls `done(usage)` once the response ends, with the last usage it
+ * saw (or undefined). `kind` is "sse" for event streams, else the body is read as one JSON.
+ */
+export function meter(kind, done) {
+  let last
+  let model
+  let buffer = ""
+  let size = 0
+  let skip = false
+  const line = (text) => {
+    if (!text.startsWith("data:") || !text.includes('"usage"')) return
+    const data = text.slice(5).trim()
+    if (data === "[DONE]") return
+    try {
+      const json = JSON.parse(data)
+      last = readUsage(json) ?? last
+      if (typeof json.model === "string") model = json.model
+    } catch {}
+  }
+  return new Transform({
+    transform(chunk, _enc, callback) {
+      if (kind === "sse") {
+        buffer += chunk.toString("utf8")
+        let at
+        while ((at = buffer.indexOf("\n")) >= 0) {
+          line(buffer.slice(0, at).trim())
+          buffer = buffer.slice(at + 1)
+        }
+        if (buffer.length > MAX_LINE) buffer = ""
+      } else if (!skip) {
+        size += chunk.length
+        if (size > MAX_JSON) (skip = true), (buffer = "")
+        else buffer += chunk.toString("utf8")
+      }
+      callback(null, chunk)
+    },
+    flush(callback) {
+      try {
+        if (kind === "sse") line(buffer.trim())
+        else if (!skip && buffer) {
+          const json = JSON.parse(buffer)
+          last = readUsage(json)
+          if (typeof json.model === "string") model = json.model
+        }
+      } catch {}
+      try {
+        done(last, model)
+      } catch {}
+      callback()
+    },
+  })
+}
+
+const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10)
+
+/**
+ * The start of the current week, as a day string: the latest `resetDay` (0 = Sunday … 6 =
+ * Saturday, UTC) on or before `now`.
+ */
+export function weekStart(now, resetDay = 1) {
+  const d = new Date(now)
+  const back = (d.getUTCDay() - resetDay + 7) % 7
+  return dayOf(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - back))
+}
+
+export function createUsage({ stateDir, now = () => Date.now(), log = console }) {
+  const file = stateDir ? path.join(stateDir, "usage.json") : undefined
+  let data = { days: [], last: undefined }
+  try {
+    if (file) {
+      const raw = JSON.parse(fs.readFileSync(file, "utf8"))
+      if (Array.isArray(raw.days)) data = { days: raw.days.filter((d) => typeof d?.day === "string"), last: raw.last }
+    }
+  } catch {}
+  let timer
+  const save = () => {
+    if (!file || timer) return
+    // Coalesced: a busy agent loop records a request every few seconds.
+    timer = setTimeout(() => {
+      timer = undefined
+      try {
+        fs.writeFileSync(`${file}.tmp`, JSON.stringify(data))
+        fs.renameSync(`${file}.tmp`, file)
+      } catch (e) {
+        log.warn?.(`usage: ${e.message}`)
+      }
+    }, 2_000)
+    timer.unref?.()
+  }
+
+  return {
+    /** One model call's usage. `local`: a self-hosted endpoint. */
+    record({ providerID, model, local = false, usage }) {
+      if (!usage) return
+      const at = now()
+      const day = dayOf(at)
+      let today = data.days.at(-1)
+      if (today?.day !== day) {
+        today = { day, input: 0, output: 0, cached: 0, requests: 0, local: { input: 0, output: 0, requests: 0 } }
+        data.days.push(today)
+        if (data.days.length > DAYS) data.days.splice(0, data.days.length - DAYS)
+      }
+      if (local) {
+        today.local.input += usage.input
+        today.local.output += usage.output
+        today.local.requests++
+      } else {
+        today.input += usage.input
+        today.output += usage.output
+        today.cached += usage.cached
+        today.requests++
+      }
+      data.last = { at, providerID, model, local, ...usage }
+      save()
+    },
+    /** Totals for remote endpoints: today, this week (from `resetDay`) and the last request. */
+    summary({ resetDay = 1, weeklyCap = 0 } = {}) {
+      const at = now()
+      const today = dayOf(at)
+      const start = weekStart(at, resetDay)
+      const sum = (days) =>
+        days.reduce((t, d) => ({ input: t.input + d.input, output: t.output + d.output, cached: t.cached + d.cached, requests: t.requests + d.requests }), {
+          input: 0,
+          output: 0,
+          cached: 0,
+          requests: 0,
+        })
+      const week = sum(data.days.filter((d) => d.day >= start))
+      return {
+        today: sum(data.days.filter((d) => d.day === today)),
+        week: { ...week, since: start },
+        weeklyCap,
+        share: weeklyCap > 0 ? week.input / weeklyCap : undefined,
+        last: data.last,
+        days: data.days.slice(-14).map((d) => ({ day: d.day, input: d.input, output: d.output, requests: d.requests })),
+      }
+    },
+    flush() {
+      if (timer) clearTimeout(timer), (timer = undefined)
+      if (!file) return
+      try {
+        fs.writeFileSync(file, JSON.stringify(data))
+      } catch {}
+    },
+  }
+}

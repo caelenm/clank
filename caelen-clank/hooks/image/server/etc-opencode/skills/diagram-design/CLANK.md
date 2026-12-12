@@ -9,8 +9,10 @@ Left out:
   the four import references name an example file that isn't here.
 - `scripts/report_issue.py`: it files GitHub issues with details from the user's machine.
 
-Changed: section 13 of SKILL.md (no issue reporter) and a new section 14 (fonts, PNG via
-rsvg-convert, sharing files in clank). Everything else is as published.
+Changed: section 13 of SKILL.md (no issue reporter), a new section 14 (fonts, PNG via
+rsvg-convert, sharing files in clank), and a shorter `description` (the original lists every
+diagram type, about 300 tokens that rode along in every model request). Everything else is as
+published.
 
 To update: copy `skills/diagram-design/` from a newer commit, drop the same files, re-apply sections
 13 and 14, and update the commit above.

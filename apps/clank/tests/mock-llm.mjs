@@ -11,6 +11,8 @@
 //   "#think"                    adds reasoning_content before the text
 //   "call the <x> tool"         calls tool <x> when it is offered (Settings' tool-calling check)
 //   "#has <word>"               replies "has <word>: yes" or "no": is it in the system prompt?
+//   tool_choice "none"          (a harness note ended the tool loop) replies with the line the note
+//                               asks to start with (`Start with one line: "…"`), or "no tools"
 //   anything else               replies "echo: <text>"
 // Every request is appended to $MOCK_LLM_LOG (JSON lines) when set.
 import http from "node:http"
@@ -46,6 +48,11 @@ function plan(body) {
   if (has) {
     const system = messages.filter((m) => m.role === "system").map((m) => text(m.content)).join("\n")
     return { think, text: `has ${has}: ${system.includes(has) ? "yes" : "no"}` }
+  }
+  // Tools off for this step (opencode's max-steps note, clank's input limit per prompt): answer as told.
+  if (body.tool_choice === "none") {
+    const note = text(messages.at(-1)?.content)
+    return { think, text: /Start with one line: "([^"]+)"/.exec(note)?.[1] ?? "no tools" }
   }
   // Settings' tool-calling check: "Call the ping tool ..." with that tool offered.
   const asked = /call the (\w+) tool/i.exec(user)?.[1]
