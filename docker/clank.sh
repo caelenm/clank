@@ -112,14 +112,35 @@ pair() {
 }
 
 up() {
+  local previous
+  previous=$(env_get CLANK_VERSION)
+  if [ "${CLANK_ROLLBACK:-0}" = 1 ]; then
+    VERSION=$(env_get CLANK_PREVIOUS_VERSION)
+    [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "No previous version recorded."
+    images_present || fail "Previous images are no longer cached."
+    say "Using the previous release $VERSION"
+  elif [ -n "$previous" ] && [ "$previous" != "$VERSION" ] && [ "$previous" = "$(env_get CLANK_HEALTHY_VERSION)" ]; then
+    env_set CLANK_PREVIOUS_VERSION "$previous"
+  fi
   setup
   if ! images_present; then
     say "Downloading clank $VERSION (a few GB, first time only)..."
-    compose pull --quiet --ignore-pull-failures || true
-    images_present || build_images
+    for attempt in 1 2 3; do
+      say "Downloading clank $VERSION (attempt $attempt of 3)"
+      compose pull || true
+      images_present && break
+      [ "$attempt" = 3 ] || sleep 2
+    done
+    if ! images_present; then
+      [ "${CLANK_BUILD_FROM_SOURCE:-0}" = 1 ] || fail "Images unavailable for $VERSION. Check registry access and disk space, then retry. Set CLANK_BUILD_FROM_SOURCE=1 to opt into a 20-40 minute build."
+      build_images
+    fi
   fi
   compose up -d --remove-orphans
   say "clank $VERSION is running on port $(env_get CLANK_PORT)."
+  if command -v curl >/dev/null && curl -fsS --retry 10 --retry-connrefused --retry-delay 2 -m 3 -o /dev/null "http://127.0.0.1:$(env_get CLANK_PORT)/manifest.webmanifest"; then
+    env_set CLANK_HEALTHY_VERSION "$VERSION"
+  fi
   # The gateway takes a moment to write its state folder.
   local i; for i in 1 2 3 4 5 6 7 8 9 10; do docker exec clank-gateway true >/dev/null 2>&1 && break; sleep 1; done
   pair

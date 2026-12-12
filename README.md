@@ -33,6 +33,13 @@ Linux.
   box.
 - **Goes where you go.** Install it on your phone as an app and pick up any session where you left it.
 
+## Model setup and input costs
+
+Start with a connection preset in **Settings → Model endpoints** or enter an OpenAI-compatible URL.
+Use a local context profile to limit the working window. For APIs that bill by input, try
+[the three savings levels](docs/efficiency.md). A second model is optional. Clank asks for explicit
+approval before sending code or task excerpts to an optional compactor.
+
 ## Why clank
 
 - **Your models.** Use Ollama on your own GPU, any hosted OpenAI-compatible API, or both side by side.
@@ -74,6 +81,9 @@ The desktop installers set up Docker if needed and add clank to your apps. On a 
 [windows/](windows/README.md), [mac/](mac/README.md), [linux/](linux/README.md) and
 [docker/](docker/README.md).
 
+Desktop and Docker host installs try the prebuilt images three times. For a deliberate source
+build, set `CLANK_BUILD_FROM_SOURCE=1` in the launcher environment. Umbrel builds its own images.
+
 ## Update and uninstall
 
 **Update:** run the install command again. On a Docker host, run `./clank.sh update` in
@@ -87,7 +97,13 @@ The desktop installers set up Docker if needed and add clank to your apps. On a 
 
 Folders you shared are never touched, and Docker stays installed.
 
+If an upgrade fails, set `CLANK_ROLLBACK=1` for one launch to select the previous recorded
+healthy image version when still cached. Remove it to retry the current release. This changes
+the running images only. Keep backups of data before upgrading.
+
 ## Contributing
+
+See [developer setup and release checks](CONTRIBUTING.md) and [the roadmap](docs/roadmap.md).
 
 Edit `main`. The `umbrel`, `windows`, `mac` and `linux` branches are downstreams: when CI passes
 on `main`, [downstream.yml](.github/workflows/downstream.yml) merges it into each of them. Files

@@ -158,11 +158,25 @@ build_images() {
 
 start_clank() {
   local port
+  local previous
+  previous=$(clank_env_get CLANK_VERSION)
+  if [ "${CLANK_ROLLBACK:-0}" = 1 ]; then
+    VERSION=$(clank_env_get CLANK_PREVIOUS_VERSION)
+    [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "No previous version recorded."
+    images_present || fail "Previous images are no longer cached."
+    say "Using the previous release $VERSION"
+  elif [ -n "$previous" ] && [ "$previous" != "$VERSION" ] && [ "$previous" = "$(clank_env_get CLANK_HEALTHY_VERSION)" ]; then
+    clank_env_set CLANK_PREVIOUS_VERSION "$previous"
+  fi
   initialize
   if ! images_present; then
-    with_progress "Downloading clank $VERSION (a few GB the first time)..." \
-      compose pull --quiet --ignore-pull-failures || true
+    for attempt in 1 2 3; do
+      with_progress "Downloading clank $VERSION (attempt $attempt of 3)..." compose pull || true
+      images_present && break
+      [ "$attempt" = 3 ] || sleep 2
+    done
     if ! images_present; then
+      [ "${CLANK_BUILD_FROM_SOURCE:-0}" = 1 ] || fail "Missing images for $VERSION. Check registry access, disk space and Docker. See $LOG. Retry or explicitly set CLANK_BUILD_FROM_SOURCE=1 for a 20-40 minute build."
       with_progress "Building clank $VERSION on $COMPUTER (first run only, 20-40 minutes)..." build_images \
         || fail "Couldn't download or build clank. See $LOG"
       images_present || fail "Couldn't download or build clank. See $LOG"
@@ -173,7 +187,10 @@ start_clank() {
   # Ready when the gateway serves its UI (it answers 503 until it has found the sandbox).
   port=$(clank_env_get CLANK_PORT)
   for _ in $(seq 180); do
-    curl -fsS -m 3 -o /dev/null "http://127.0.0.1:$port/manifest.webmanifest" 2>/dev/null && return 0
+    curl -fsS -m 3 -o /dev/null "http://127.0.0.1:$port/manifest.webmanifest" 2>/dev/null && {
+      clank_env_set CLANK_HEALTHY_VERSION "$VERSION"
+      return 0
+    }
     sleep 1
   done
   fail "clank started but isn't answering. See: clank.sh logs gateway"

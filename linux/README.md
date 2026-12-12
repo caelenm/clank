@@ -17,8 +17,7 @@ curl -fsSL https://raw.githubusercontent.com/caelenm/clank/linux/linux/get.sh | 
    (get.docker.com, which adds Docker's apt/dnf repository) and adds you to the `docker` group.
    It asks for your password (sudo) for that, and for nothing else.
 3. It adds **clank** to your app menu, and the command `clank` (in `~/.local/bin`), then starts
-   clank. The first time, it downloads clank's containers (a few GB), or builds them here if they
-   can't be downloaded (20-40 minutes, once). Then clank's window opens. Add a model endpoint in
+   clank. The first time, it downloads clank's containers (a few GB). If three download attempts fail, check registry access and disk space. Set `CLANK_BUILD_FROM_SOURCE=1` to opt into a 20–40 minute local build. Then clank's window opens. Add a model endpoint in
    Settings → Model endpoints.
 
 Run the same command again to update.

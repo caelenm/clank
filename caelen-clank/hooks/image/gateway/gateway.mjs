@@ -38,6 +38,7 @@ import { installKillSwitch } from "./killswitch.mjs"
 import { createIncognito, isIncognito } from "./incognito.mjs"
 import { createLocalAuth, hostAllowed, parseAllowedHosts, LOCKED_HTML, PAIR_HTML, PAIR_JS } from "./localauth.mjs"
 import { createFolders } from "./folders.mjs"
+import { checkpointWriter } from "./checkpoints.mjs"
 import { createSandboxProxy } from "./sandboxproxy.mjs"
 import { createUsage } from "./usage.mjs"
 
@@ -427,15 +428,6 @@ async function probeEndpoint(e, all = false) {
   return out
 }
 
-/** After endpoints are saved: ask the ones in efficiency mode about the models not asked yet. */
-function probeNewlyEfficient() {
-  for (const e of settings.endpoints())
-    if (e.efficiency && e.baseURL)
-      void probeEndpoint(e).then((results) => {
-        for (const r of results) if (r.error) log.warn(`efficiency: couldn't ask ${e.name || e.id} ${r.model} about reasoning: ${r.error}`)
-      })
-}
-
 /** Cloned repos: /workspace/<owner>/<repo> (and /workspace/<name>) that hold a .git folder. */
 function scanWorkspace() {
   const found = []
@@ -793,7 +785,6 @@ route("PUT", /^\/clank\/api\/endpoints$/, async (req) => {
   settings.setEndpoints(await readJson(req))
   // Every location's model list follows at once, not when opencode next notices the file.
   await reloadLocations().catch(() => {})
-  probeNewlyEfficient()
   return publicSettings()
 })
 // Input token efficiency mode: what the endpoint takes in place of earlier steps' reasoning.
@@ -1061,6 +1052,18 @@ route("POST", /^\/clank\/api\/git\/checkout$/, async (req) => {
   const body = await readJson(req)
   const output = await git.checkout(body.dir, body)
   return { output, branches: await git.branches(body.dir) }
+})
+
+route("POST", /^\/clank\/api\/git\/discard-reviewed$/, async req => {
+  const { sessionID, file, patch } = await readJson(req)
+  if (!/^ses_[\w-]+$/.test(sessionID)) throw new UserError("Invalid session")
+  const path = "/api/session/" + sessionID
+  const info = (await serverApi.request("GET", path)).data
+  if (info.metadata?.clankSurface !== "code" || info.revert || isIncognito(info)) throw new UserError("Unavailable in this session")
+  const diff = (await serverApi.request("GET", path + "/diff")).data
+  if (!diff.some(d => d.file === file && d.patch === patch)) throw new UserError("Review the latest diff first", 409)
+  await git.discardReviewed(info.location.directory, file, patch)
+  return { ok: true }
 })
 
 // A Code session's own worktree (Settings → Agents → Isolate each session in a worktree): made
@@ -1488,7 +1491,7 @@ server.keepAliveTimeout = 65_000
 
 await guard.start()
 if (env.CLANK_SANDBOX_URL !== "")
-  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, mcp, oauth: mcpOAuth, usage: tokenUsage, fromServer: (address) => guard.fromServer(address), log }).start()
+  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, mcp, oauth: mcpOAuth, usage: tokenUsage, checkpoints: checkpointWriter({ request: serverApi.request, branches: dir => git.branches(dir), log }), fromServer: (address) => guard.fromServer(address), log }).start()
 // Installed packs decide which extra registries "Registries only" opens; the server may still be starting.
 ;(async () => {
   for (let i = 0; i < 30; i++) {

@@ -1,6 +1,7 @@
 // Settings → Doctor: one row per thing that can be wrong, green / yellow / red, each red row with
 // a fix (a button the UI knows, or a command to copy).
 import fs from "node:fs"
+import { resolveHelper } from "./compact.mjs"
 import { redact } from "./redact.mjs"
 
 const row = (id, title, status, detail, fix) => ({ id, title, status, detail, ...(fix ? { fix } : {}) })
@@ -36,6 +37,13 @@ export function readDenials(file, limit = 20) {
 export async function runDoctor({ settings, endpointModels, shell, packs, speech, mcp, denialsFile, dataDirs }) {
   const s = settings.get()
   const rows = []
+  const endpoints = settings.endpoints?.() ?? []
+  for (const source of endpoints.filter(e => e.efficiency && e.compactor)) {
+    const ready = resolveHelper(source, endpoints, s.offline)
+    rows.push(row("compactor", "Compaction · " + (source.name || source.providerID), ready ? "ok" : "warn",
+      ready ? "Configured and approved. No inference was run." : "Inactive. Check the destination, approval, price and offline mode. OpenRouter requires a pinned :free model.",
+      ready ? undefined : { label: "Model endpoints", page: "endpoint" }))
+  }
   const safely = async (fn) => {
     try {
       return await fn()

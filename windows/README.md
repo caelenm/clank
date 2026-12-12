@@ -15,8 +15,7 @@ irm https://raw.githubusercontent.com/caelenm/clank/windows/windows/get.ps1 | ie
 2. If Docker Desktop is missing, it shows Docker's terms. Type `yes` to accept, and it installs
    Docker Desktop: downloaded from docker.com and checked to be signed by Docker Inc. Windows asks
    for Administrator once. Then restart Windows, or sign out and back in.
-3. Open **clank** from the Start menu. The first time, it downloads clank's containers (a few GB),
-   or builds them on the PC if they can't be downloaded (20-40 minutes, once). Then clank's window
+3. Open **clank** from the Start menu. The first time, it downloads clank's containers (a few GB). If three download attempts fail, check registry access and disk space. Set `CLANK_BUILD_FROM_SOURCE=1` to opt into a 20–40 minute local build. Then clank's window
    opens. Add a model endpoint in Settings → Model endpoints.
 
 Run the same command again to update.

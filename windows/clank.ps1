@@ -198,12 +198,28 @@ function Build-Images($config) {
 }
 
 function Start-Clank {
+  $previous = Read-ClankEnv $EnvFile
+  if ($env:CLANK_ROLLBACK -eq "1") {
+    $script:Version = $previous["CLANK_PREVIOUS_VERSION"]
+    if ($Version -notmatch '^\d+\.\d+\.\d+$' -or -not (Test-ImagesPresent $previous)) { Fail "No previous cached release is available." }
+  } elseif ($previous["CLANK_VERSION"] -and $previous["CLANK_VERSION"] -ne $Version -and $previous["CLANK_VERSION"] -eq $previous["CLANK_HEALTHY_VERSION"]) {
+    $previous["CLANK_PREVIOUS_VERSION"] = $previous["CLANK_VERSION"]
+    Write-ClankEnv $EnvFile $previous
+  }
   $config = Initialize-Clank
   if (-not (Test-ImagesPresent $config)) {
-    $out = Invoke-WithProgress "Downloading clank $Version (a few GB the first time)..." {
-      param($d, $e, $f) & $d compose -p clank --env-file $e -f $f pull --quiet --ignore-pull-failures 2>&1
-    } @($Docker, $EnvFile, $ComposeFile)
+    $out = ""
+    foreach ($attempt in 1..3) {
+      $out = Invoke-WithProgress "Downloading clank $Version (attempt $attempt of 3)..." {
+        param($d, $e, $f) & $d compose -p clank --env-file $e -f $f pull 2>&1
+      } @($Docker, $EnvFile, $ComposeFile)
+      if (Test-ImagesPresent $config) { break }
+      if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
+    }
     if (-not (Test-ImagesPresent $config)) {
+      if ($env:CLANK_BUILD_FROM_SOURCE -ne "1") {
+        Fail "Could not download all images for $Version. Check registry access, disk space and Docker, then retry. To opt into a 20-40 minute local build set CLANK_BUILD_FROM_SOURCE=1 and relaunch.`n$out"
+      }
       $out += Build-Images $config
       if (-not (Test-ImagesPresent $config)) { Fail "Couldn't download or build clank:`n`n$out" }
     }
@@ -215,7 +231,7 @@ function Start-Clank {
   $url = "http://127.0.0.1:$($config['CLANK_PORT'])/manifest.webmanifest"
   $deadline = [DateTime]::Now.AddMinutes(3)
   while ([DateTime]::Now -lt $deadline) {
-    try { if ((Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200) { return $config } } catch {}
+    try { if ((Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200) { if ($config["CLANK_HEALTHY_VERSION"] -ne $Version) { $config["CLANK_HEALTHY_VERSION"] = $Version; Write-ClankEnv $EnvFile $config }; return $config } } catch {}
     Wait-Tick 1000
   }
   Fail "clank started but isn't answering. See: clank.ps1 logs gateway"

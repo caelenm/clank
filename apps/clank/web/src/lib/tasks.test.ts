@@ -25,3 +25,8 @@ test("removing every task stays removed, whether or not the model writes the emp
   // A list the model writes afterwards shows again.
   expect(latestTodos([old, { type: "user", text: cleared }, old])?.[0].content).toBe("a")
 })
+
+test("approval includes per-task acceptance criteria", () => {
+  const text = draftMessage([{ id: "task-1", content: "Fix the parser", status: "pending", acceptance: "All regression tests pass" }])
+  expect(text).toContain("Fix the parser (Done when: All regression tests pass)")
+})

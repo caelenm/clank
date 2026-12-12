@@ -37,6 +37,11 @@ export async function modelInfo(list, { get, base, maxProbes = 40 }) {
     if (!id || info.has(id)) continue
     ids.push(id)
     const x = at(id)
+    if (Array.isArray(m.supported_parameters)) {
+      x.tools = m.supported_parameters.includes("tools")
+      x.parallel = m.supported_parameters.includes("parallel_tool_calls")
+      x.structured = m.supported_parameters.some(k => k === "response_format" || k === "structured_outputs")
+    }
     const mods = m.architecture?.input_modalities ?? m.input_modalities ?? m.modalities?.input
     if (Array.isArray(mods)) (x.vision = mods.includes("image")), (x.visionSource = "endpoint")
     else if (typeof m.architecture?.modality === "string") (x.vision = /image/.test(m.architecture.modality.split("->")[0])), (x.visionSource = "endpoint")
@@ -45,6 +50,9 @@ export async function modelInfo(list, { get, base, maxProbes = 40 }) {
     if (Number(m.top_provider?.max_completion_tokens) > 0) x.output = Number(m.top_provider.max_completion_tokens)
     const p = m.pricing
     if (p && (p.prompt !== undefined || p.completion !== undefined)) {
+      // Missing, malformed or variable prices must not become an automatic free classification.
+      if (![p.prompt, p.completion].every(v => (typeof v === "number" || typeof v === "string" && v.trim()) && Number.isFinite(Number(v)) && Number(v) >= 0)
+        || [p.request, p.internal_reasoning].some(v => v !== undefined && Number(v) !== 0)) x.helperPriceUncertain = true
       x.rates = { input: perMillion(p.prompt), output: perMillion(p.completion), cacheRead: perMillion(p.input_cache_read), cacheWrite: perMillion(p.input_cache_write) }
       x.ratesSource = "endpoint"
     }
@@ -90,6 +98,7 @@ export async function modelInfo(list, { get, base, maxProbes = 40 }) {
       const j = await get(`${origin}/api/show`, { method: "POST", body: JSON.stringify({ model: id }) })
       if (!j) continue
       const x = info.get(id)
+      if (Array.isArray(j.capabilities)) x.tools = j.capabilities.includes("tools")
       if (Array.isArray(j.capabilities)) (x.vision = j.capabilities.includes("vision")), (x.visionSource = "endpoint")
       else if (j.projector_info || /clip|mllama/.test(JSON.stringify(j.details?.families ?? []))) (x.vision = true), (x.visionSource = "endpoint")
       const native = Number(Object.entries(j.model_info ?? {}).find(([k]) => k.endsWith(".context_length"))?.[1]) || 0

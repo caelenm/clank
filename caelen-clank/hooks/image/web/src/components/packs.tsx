@@ -180,6 +180,17 @@ export function DoctorPage(props: { open: (page: string) => void }) {
     <>
       <div class="row" style={{ "justify-content": "space-between" }}>
         <h3>Doctor</h3>
+        <button class="btn small" disabled={!rows()} onClick={() => {
+          // Deliberately omit details, endpoint names, paths, URLs, commands and denial logs.
+          const report = { generated: new Date().toISOString(), checks: rows()?.map(({ id, status }) => ({ check: id.split("-")[0], status })),
+            endpoints: app.settings()?.endpoints.map(e => ({ hosting: e.hosting, models: e.models.length,
+              efficiency: e.efficiency, savingsMode: e.savingsMode, compactorConfigured: !!e.compactor })) }
+          const link = document.createElement("a")
+          link.href = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }))
+          link.download = "clank-doctor.json"
+          link.click()
+          setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+        }}>Download status report</button>
         <button class="btn small" disabled={rows.loading} onClick={() => void refetch()}>
           <Icon name="refresh" size={14} /> {rows.loading ? "Checking…" : "Check again"}
         </button>

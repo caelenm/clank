@@ -5,6 +5,7 @@ import { costLine, formatCost, formatTokens, lastResponse, slug, sourceLabel } f
 import { exportMarkdown } from "../lib/export"
 import { Icon } from "./icons"
 import { confirm, Menu } from "./ui"
+import { openSettings } from "./settings"
 import { Chips } from "./chips"
 import { micBlocked } from "./voice"
 import { draftMessage, latestTodos, setTaskDraft, taskDraft } from "../lib/tasks"
@@ -69,6 +70,37 @@ export function Composer(props: { sessionID?: string }) {
   const commands = createMemo<PaletteItem[]>(() => {
     const fromServer = (app.data.location.command.list({ directory: dir() }) ?? []) as { name: string; description?: string }[]
     const builtins: PaletteItem[] = [
+      { label: "/cost", desc: "Open usage and savings", run: () => openSettings("usage") },
+      { label: "/context", desc: "Inspect context strategy and budgets", run: () => openSettings("endpoint") },
+      { label: "/model", desc: "Manage models and endpoints", run: () => openSettings("endpoint") },
+      { label: "/doctor", desc: "Check runtime and connections", run: () => openSettings("doctor") },
+      { label: "/resume", desc: "Prepare to resume the current task", run: () => {
+        setText("Check the current working tree and saved tasks, then resume from the last verified step. Flag unexpected changes before editing.")
+        textarea.value = text()
+        textarea.focus()
+      } },
+      { label: "/review", desc: "Review current changes", run: async () => {
+        const prompt = "Review the current working tree changes without editing. Check correctness, regressions and missing tests. Cite files and lines for each finding."
+        const ref = app.settings()?.subagents?.reviewer
+        if (ref && props.sessionID && !chat()) {
+          const m = app.endpointModels().find(x => x.ref === ref)
+          const info = session() as any
+          const allowed = m && app.settings()?.endpoints.find(e => e.providerID === m.providerID)?.models.find(x => x.id === m.id)?.modes
+          if (!m || m.blocked || (allowed?.length && !allowed.includes("plan"))) return app.toast("Choose a reviewer that supports Plan in Settings → Agents.", true)
+          if (info?.metadata?.clankIncognito) return app.toast("Separate reviews are unavailable in incognito sessions.", true)
+          if (!await confirm({ title: "Start independent review?", body: m.endpointName + " · " + m.name + " (" + m.hosting + ") will read files in " + dir() + ". The new session shares this working tree.", ok: "Review" })) return
+          try {
+            const id = await create({ location: { directory: info.location.directory }, title: "Review · " + (info.title ?? "changes"),
+              agent: "plan", model: { id: m.id, providerID: m.providerID }, metadata: { clankMode: "plan", clankSurface: "code", clankReviewOf: props.sessionID } })
+            app.navigate("/s/" + encodeURIComponent(id))
+            await app.data.session.prompt({ sessionID: id, text: prompt } as never)
+          } catch (error) { app.toast(errorText(error), true) }
+          return
+        }
+        setText(prompt)
+        textarea.value = text()
+        textarea.focus()
+      } },
       { label: "/compact", desc: "Summarize the conversation to free up context", run: () => compact() },
       { label: "/undo", desc: "Revert the last message and its file changes", run: () => undo() },
       { label: "/redo", desc: "Restore what /undo reverted", run: () => redo() },
@@ -262,7 +294,7 @@ export function Composer(props: { sessionID?: string }) {
     const p = palette()
     if (p?.kind === "/" ) {
       const exact = commands().find((c) => c.label === body)
-      if (exact && ["/compact", "/undo", "/redo", "/share"].includes(exact.label)) {
+      if (exact && ["/compact", "/undo", "/redo", "/share", "/review", "/resume", "/context", "/doctor", "/cost", "/model"].includes(exact.label)) {
         setText("")
         textarea.value = ""
         setPalette(undefined)
@@ -381,7 +413,13 @@ export function Composer(props: { sessionID?: string }) {
     const directory = app.prefs.dir ?? WORKSPACE
     const settings = app.settings()
     const endpoint = settings?.endpoints?.find((e) => e.providerID === model?.providerID)
-    const allowed = endpoint?.models.find((m) => m.id === model?.id)?.modes
+    const facts = endpoint?.models.find((m) => m.id === model?.id)
+    if (facts?.tools === false || (facts?.context && facts.context < 8192)) {
+      const reason = facts.tools === false ? "Tool calling was unavailable for this model." : "This model has a small context window."
+      if (!await confirm({ title: "Limited coding support", body: reason + " You can still use this model for chat or summaries.", ok: "Try anyway" }))
+        throw new Error("Choose another model for coding.")
+    }
+    const allowed = facts?.modes
     const mode = allowed?.length && !allowed.includes(app.prefs.mode) ? allowed[0] : app.prefs.mode
     if (directory !== WORKSPACE) await askTrust(directory)
     // Its own worktree: sessions running at once in one repo never edit the same files. Trust
@@ -481,6 +519,10 @@ export function Composer(props: { sessionID?: string }) {
                         {formatTokens(w().week.input)}
                         {w().weeklyCap > 0 ? ` of ${formatTokens(w().weeklyCap)} (${Math.round((w().share ?? 0) * 100)}%)` : ""}
                       </dd>
+                      <Show when={w().lastRemote?.savings}>{(s) => <>
+                        <dt>Last remote call · estimated savings</dt>
+                        <dd>{formatTokens(s().avoided)} input after trimming · {s().wait} ms waiting {s().reason}</dd>
+                      </>}</Show>
                       <Show when={w().lastRemote?.breakdown}>
                         {(b) => (
                           <>

@@ -1,3 +1,4 @@
+import { pollVisible } from "../lib/poll"
 // Cowork: make real documents, decks and spreadsheets in open formats (.odt, .odp, .ods). A card
 // puts its skill (/document, /slides, /sheet) into the composer; the skill has the model build the
 // file, render it with clank_render_preview, look at the pages, fix them, then share_file it.
@@ -21,8 +22,8 @@ const OPEN_FORMATS = /\.(odt|odp|ods|odg|pdf|csv|typ|md|svg)$/i
 
 export function CoworkView() {
   const [files, { refetch }] = createResource(() => gateway.files("shared"))
-  const timer = setInterval(() => void refetch(), 10_000)
-  onCleanup(() => clearInterval(timer))
+  const timer = pollVisible(() => void refetch(), 10_000)
+  onCleanup(() => timer())
   const recent = () => (files() ?? []).filter((f: FileEntry) => OPEN_FORMATS.test(f.name)).slice(0, 8)
   // Can the model for a new session see images? From the endpoint's metadata (never a model call,
   // so it costs nothing); when nothing is known yet, ask the gateway to read it once.
