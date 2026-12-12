@@ -13,7 +13,7 @@
 #     stopped, and the gateway's tally (/clank/api/tokens) counted the remote calls
 #   - in efficiency mode, the gateway asks each model what it takes in place of earlier reasoning; on a
 #     DeepSeek-style thinking model (which refuses a step sent back without it) a Code task runs through, with
-#     earlier steps' reasoning sent back as one line and the newest whole; big tool output is read by the
+#     earlier steps' reasoning sent back as one line and the newest whole; big shell output is read by the
 #     self-hosted reader first; and the tally splits the input up
 #   - the default chat model is saved apart from the code one, which stays opencode's own
 #   - one long request (a Code session reading a big file part by part over 24 steps) stays inside the
@@ -237,7 +237,7 @@ explore=$(docker exec "$SERVER" sh -c 'cat /config/opencode/opencode.json' | jso
 [ "$explore" = clank-box/mock-free ] && pass "the explore subagent runs on the reader" || fail "explore model: $explore"
 clear_requests
 think_sid=$(api POST /api/session "{\"location\":{\"directory\":\"$DIR\"},\"agent\":\"build\",\"model\":{\"id\":\"mock-deepseek-priced\",\"providerID\":\"clank\"}}" | json '(j.data ?? j).id')
-steps=$(node -e 'for(let k=0;k<5;k++)console.log(`#tool read ${JSON.stringify({path:process.argv[1]+"/big.txt",offset:k*40+1,limit:40})}`);console.log(`#tool grep ${JSON.stringify({pattern:"of big.txt",path:process.argv[1]})}`)' "$DIR")
+steps=$(node -e 'for(let k=0;k<5;k++)console.log(`#tool read ${JSON.stringify({path:process.argv[1]+"/big.txt",offset:k*40+1,limit:40})}`);console.log(`#tool shell ${JSON.stringify({command:"grep -n \"of big.txt\" big.txt | head -300",workdir:process.argv[1]})}`)' "$DIR")
 prompt "$think_sid" "Look through big.txt.
 $steps"
 answer=""
@@ -249,7 +249,8 @@ for _ in $(seq 1 180); do
   [ -n "$answer" ] && break
   sleep 1
 done
-echo "$answer" | grep -q "^stop:done:" && pass "the task ran through all 6 steps: $answer" || fail "answer: ${answer:0:300} $(api GET "/api/session/$think_sid/message?type=assistant&limit=200&order=asc" | json 'JSON.stringify(j.data.map(m=>m.error??m.finish)).slice(0,400)')"
+# Clank runs opencode in full Code Mode: read and shell are offered directly, grep only inside execute.
+echo "$answer" | grep -q "^stop:done: \[" && ! echo "$answer" | grep -q '"error"' && pass "the task ran through all 6 steps: ${answer:0:120}" || fail "answer: ${answer:0:300} $(api GET "/api/session/$think_sid/message?type=assistant&limit=200&order=asc" | json 'JSON.stringify(j.data.map(m=>m.error??m.finish)).slice(0,400)')"
 requests | node -e '
 const lines = require("fs").readFileSync(0, "utf8").split("\n").filter(Boolean).map(JSON.parse)
 const out = (ok, msg) => console.log(`${ok ? "PASS" : "FAIL"} ${msg}`)
@@ -266,14 +267,23 @@ out(system.includes("# Input token efficiency"), "the step-saving instructions a
 const names = last.tools.map((t) => t.function?.name ?? "")
 out(!names.some((n) => /kiwix_search|render_preview|pack_list|doctor$/.test(n)), "rarely needed clank tools are left out")
 const grep = last.messages.filter((m) => m.role === "tool").map((m) => typeof m.content === "string" ? m.content : JSON.stringify(m.content)).at(-1) ?? ""
-out(grep.includes("read by mock-free on a local model"), `the big grep output was read by the reader first: ${grep.slice(0, 160).replace(/\n/g, " ")}`)
-const reader = lines.map((l) => l.body).filter((b) => b.model === "mock-free" && !(b.tools ?? []).length && JSON.stringify(b.messages).includes("Tool: grep"))
+out(grep.includes("read by mock-free on a local model"), `the big shell output was read by the reader first: ${grep.slice(0, 160).replace(/\n/g, " ")}`)
+const reader = lines.map((l) => l.body).filter((b) => b.model === "mock-free" && !(b.tools ?? []).length && JSON.stringify(b.messages).includes("Tool: shell"))
 out(reader.length === 1 && JSON.stringify(reader[0].messages).includes("Look through big.txt"), "the reader was told the task and the call")
 ' > /tmp/trim-think-report.txt
 while read -r line; do case $line in PASS*) pass "${line#PASS }" ;; *) fail "${line#FAIL }" ;; esac; done < /tmp/trim-think-report.txt
 sleep 3
 tokens=$(api GET /clank/api/tokens)
-split=$(echo "$tokens" | json 'const b=j.lastRemote?.breakdown; b ? [b.fixed,b.conversation,b.reasoning,b.toolResults].join(" ")+" = "+(b.fixed+b.conversation+b.reasoning+b.toolResults)+" of "+j.lastRemote.input : "none"')
+# `json` takes one expression; the split is worked out by a script of its own.
+split=$(echo "$tokens" | node -e '
+let s = ""
+process.stdin.on("data", (d) => (s += d)).on("end", () => {
+  const j = JSON.parse(s)
+  const b = j.lastRemote?.breakdown
+  if (!b) return console.log("none")
+  const sum = b.fixed + b.conversation + b.reasoning + b.toolResults
+  console.log(`${b.fixed} fixed, ${b.conversation} conversation, ${b.reasoning} reasoning, ${b.toolResults} tool results = ${sum} of ${j.lastRemote.input}`)
+})')
 echo "$split" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const m=/= (\d+) of (\d+)/.exec(s);process.exit(m&&m[1]===m[2]&&Number(m[1])>0?0:1)})' && pass "the tally split the last call's input (fixed, conversation, reasoning, tool results): $split" || fail "breakdown: $split"
 echo "$tokens" | json 'j.week.breakdown ? "ok" : "none"' | grep -q ok && pass "and this week's" || fail "no weekly breakdown"
 api PUT /clank/api/compaction '{"reader":""}' >/dev/null
