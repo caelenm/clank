@@ -4,7 +4,8 @@ import { gateway, opencode } from "../lib/api"
 import { costLine, formatCost, formatTokens, lastResponse, slug, sourceLabel } from "../lib/format"
 import { exportMarkdown } from "../lib/export"
 import { Icon } from "./icons"
-import { confirm, Menu } from "./ui"
+import { redact } from "../lib/redact"
+import { confirm, Menu, Modal } from "./ui"
 import { openSettings } from "./settings"
 import { Chips } from "./chips"
 import { micBlocked } from "./voice"
@@ -48,6 +49,19 @@ export function Composer(props: { sessionID?: string }) {
   const dir = () => session()?.location.directory ?? (chat() ? CHATS : (app.prefs.dir ?? WORKSPACE))
   const running = () => (props.sessionID ? app.data.session.status(props.sessionID) === "running" : false)
 
+  const [showSources, setShowSources] = createSignal(false)
+  const [sources] = createResource(() => showSources() && props.sessionID, gateway.instructions)
+  const injected = createMemo(() => {
+    if (!showSources() || !props.sessionID) return []
+    const paths = new Set<string>()
+    for (const m of app.data.session.message.list(props.sessionID) ?? []) {
+      if (m.type !== "synthetic") continue
+      const files = (m.metadata as { instruction?: { paths?: unknown } } | undefined)?.instruction?.paths
+      if (Array.isArray(files)) for (const path of files) if (typeof path === "string" && path.startsWith("/")) paths.add(redact(path))
+    }
+    return [...paths]
+  })
+
   // ---- cost line
   const last = createMemo(() => {
     if (!props.sessionID) return undefined
@@ -71,6 +85,7 @@ export function Composer(props: { sessionID?: string }) {
     const fromServer = (app.data.location.command.list({ directory: dir() }) ?? []) as { name: string; description?: string }[]
     const builtins: PaletteItem[] = [
       { label: "/cost", desc: "Open usage and savings", run: () => openSettings("usage") },
+      { label: "/instructions", desc: "Show instruction sources and precedence", run: () => { setShowSources(true) } },
       { label: "/context", desc: "Inspect context strategy and budgets", run: () => openSettings("endpoint") },
       { label: "/model", desc: "Manage models and endpoints", run: () => openSettings("endpoint") },
       { label: "/doctor", desc: "Check runtime and connections", run: () => openSettings("doctor") },
@@ -294,7 +309,7 @@ export function Composer(props: { sessionID?: string }) {
     const p = palette()
     if (p?.kind === "/" ) {
       const exact = commands().find((c) => c.label === body)
-      if (exact && ["/compact", "/undo", "/redo", "/share", "/review", "/resume", "/context", "/doctor", "/cost", "/model"].includes(exact.label)) {
+      if (exact && ["/compact", "/undo", "/redo", "/share", "/review", "/resume", "/instructions", "/context", "/doctor", "/cost", "/model"].includes(exact.label)) {
         setText("")
         textarea.value = ""
         setPalette(undefined)
@@ -481,6 +496,26 @@ export function Composer(props: { sessionID?: string }) {
 
   return (
     <>
+      <Show when={showSources()}>
+        <Modal small label="Instruction sources" onClose={() => setShowSources(false)}>
+          <div class="modal-body" style={{ "overflow-wrap": "anywhere" }}>
+            <h3>Instruction sources</h3>
+            <p>OpenCode loads global guidance first, then project files from the current directory up to the project root, then configured instructions. In each directory AGENTS.md takes precedence over CLAUDE.md.</p>
+            <h4>Last observed system prompt</h4>
+            <Show when={!sources.error} fallback={<p>Unable to check the gateway.</p>}>
+              <For each={sources()?.paths} fallback={<p>{sources.loading ? "Checking…" : "No local file markers recorded."}</p>}>
+                {path => <div><code>{path}</code></div>}
+              </For>
+            </Show>
+            <Show when={injected().length}>
+              <h4>Additional files loaded in session history</h4>
+              <For each={injected()}>{path => <div><code>{path}</code></div>}</For>
+            </Show>
+            <p class="muted">These are hints from metered prompts and loaded history. They can be incomplete or outdated. They do not grant trust to repository integrations.</p>
+            <button class="btn" onClick={() => setShowSources(false)}>Close</button>
+          </div>
+        </Modal>
+      </Show>
       <div class="composer" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); if (e.dataTransfer?.files) void addFiles(e.dataTransfer.files) }}>
         <Show when={last()}>
           {(l) => (

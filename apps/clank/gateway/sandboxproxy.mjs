@@ -80,7 +80,7 @@ export function route(url, { endpoints, remote, mcp = () => undefined }) {
 const METERED = /\/(chat\/completions|completions)$/
 
 /** `usage` (usage.mjs) records the input tokens each model call used. */
-export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, store, checkpoints, fromServer, log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
+export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, store, instructions, checkpoints, fromServer, log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
   const compactor = createCompactor({ settings, usage, fetchImpl, store })
   const server = http.createServer(async (req, res) => {
     const fail = (status, message) => {
@@ -175,9 +175,11 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, s
       const kind = /event-stream/.test(up.headers.get("content-type") ?? "") ? "sse" : "json"
       const local = endpointHosting(r.endpoint) === "self"
       let firstByte
-      const counted = meter(kind, (u, model) =>
-        usage.record({ providerID: r.endpoint.providerID, model, local, usage: u, ...(session && { session, elapsed: Date.now() - started, firstByte }), ...(savings && { savings }), breakdown: u && copy ? inputBreakdown(copy.body(), u.input) : undefined }),
-      )
+      const counted = meter(kind, (u, model) => {
+        const request = u && copy ? copy.body() : undefined
+        if (llm && session) instructions?.observe(session, request)
+        usage.record({ providerID: r.endpoint.providerID, model, local, usage: u, ...(session && { session, elapsed: Date.now() - started, firstByte }), ...(savings && { savings }), breakdown: request ? inputBreakdown(request, u.input) : undefined })
+      })
       counted.once("data", () => { firstByte = Date.now() - started })
       return body.pipe(counted).on("error", () => res.destroy()).pipe(res)
     }

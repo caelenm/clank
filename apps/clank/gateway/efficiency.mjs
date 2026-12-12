@@ -9,6 +9,7 @@
 //   documented, so the endpoint is asked.
 // - `inputBreakdown`: where a request's input tokens went (fixed text, conversation, replayed
 //   reasoning, tool results), for Settings → Usage.
+import { redact } from "./redact.mjs"
 import { Transform } from "node:stream"
 
 /** What earlier steps' reasoning becomes under "placeholder" (patches/0011 Efficiency.PLACEHOLDER). */
@@ -151,4 +152,27 @@ export function requestCopy(limit = MAX_REQUEST) {
       return parsed ?? undefined
     },
   }
+}
+
+// Display-only hints from OpenCode's rendered system text. Never use these
+// paths for access, trust decisions or file reads. Never persist them.
+export function instructionIndex() {
+  const sessions = new Map()
+  function observe(id, body) {
+    if (!id || !Array.isArray(body?.messages)) return
+    const paths = new Set()
+    for (const message of body.messages) {
+      if (message?.role !== "system" && message?.role !== "developer") continue
+      const text = textOf(message.content)
+      for (const [, path] of text.matchAll(/^Instructions from: (\/[^\r\n?#]{1,512})\r?$/gm)) {
+        paths.add(redact(path))
+        if (paths.size === 32) break
+      }
+      if (paths.size === 32) break
+    }
+    sessions.delete(id)
+    if (sessions.size >= 128) sessions.delete(sessions.keys().next().value)
+    sessions.set(id, [...paths])
+  }
+  return { observe, list: id => sessions.get(id) ?? [] }
 }

@@ -390,6 +390,7 @@ export const gateway = {
   setCompaction: (s: Partial<NonNullable<Settings["compaction"]>>) => call<Settings>("PUT", "/compaction", s),
   testSearch: (url: string) => call<{ ok: boolean; results: number }>("POST", "/search/test", { url }),
   setUi: (u: Partial<NonNullable<Settings["ui"]>>) => call<Settings>("PUT", "/ui", u),
+  instructions: (id: string) => call<{ paths: string[] }>("GET", "/instructions/" + encodeURIComponent(id)),
   doctor: () => call<{ rows: DoctorRow[] }>("GET", "/doctor"),
   setPreferences: (p: { newBranchPerSession?: boolean; worktreePerSession?: boolean }) => call<Settings>("PUT", "/preferences", p),
   /** A new Code session's own git worktree, on a new branch oc/<name> (gateway/server-api.mjs). */
