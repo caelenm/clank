@@ -17,8 +17,7 @@ curl -fsSL https://raw.githubusercontent.com/caelenm/clank/mac/mac/get.sh | bash
    Docker Desktop for your Mac's chip. It is downloaded from docker.com and checked to be signed by
    Docker Inc and notarized by Apple. macOS asks for your password once.
 3. It adds **Clank** to your Applications (Launchpad, Spotlight, the Dock) and opens it. The first
-   time, it downloads clank's containers (a few GB), or builds them on the Mac if they can't be
-   downloaded (20-40 minutes, once). A small window shows progress. Then clank's window opens. Add
+   time, it downloads clank's containers (a few GB). If three download attempts fail, check registry access and disk space. Set `CLANK_BUILD_FROM_SOURCE=1` to opt into a 20–40 minute local build. A small window shows progress. Then clank's window opens. Add
    a model endpoint in Settings → Model endpoints.
 
 Run the same command again to update.

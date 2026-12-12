@@ -280,6 +280,7 @@ at run time, no `apt` at run time.
   llama.cpp and LM Studio reuse their prompt cache instead of reprocessing the whole history. If
   summarizing is still due in trim mode, the summary is written without a model call. The gateway
   writes the choice to `OPENCODE_CONTEXT_TRIM_FILE`.
+- **Savings and optional compactor** are configured per endpoint. See [the setup guide and benchmark](../../docs/efficiency.md). Patch 0012 exercises the savings levels in the OpenCode test suite.
 - **Input token efficiency mode** (a switch on each endpoint in Settings → Model endpoints; off by
   default). For APIs that bill input tokens, with no prompt caching, and give output away. Every
   step of an agent loop (each read, command or edit) sends the whole conversation again and is
@@ -300,7 +301,7 @@ at run time, no `apt` at run time.
     thinking model's reasoning is output, but DeepSeek, for one, has every earlier step's reasoning
     sent back while tools are in use, where it is input; the newest step keeps its own. What each
     model takes (left out, one line, or only the original) isn't documented, so the gateway asks it
-    when the mode is turned on, on Test, and on *Check again* (`gateway/efficiency.mjs`): one real
+    on explicit Test or Check replay actions (`gateway/efficiency.mjs`): one real
     tool call, then the same step sent back with its reasoning replaced. A model not asked yet gets
     its reasoning back in full.
   - Fresh tool output is sized to the budget (`patches/0010`): a whole-file `read` of a file too

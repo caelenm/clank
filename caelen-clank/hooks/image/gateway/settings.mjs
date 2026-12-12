@@ -396,6 +396,9 @@ export function egressRules({ clients, allow, requested = [], internet, mode = i
 /** The facts clank keeps from an endpoint's metadata: vision and where it and the prices came from. */
 export function modelFacts(m) {
   const out = {}
+  for (const field of ["tools", "parallel", "structured", "helperPriceUncertain"]) {
+    if (typeof m?.[field] === "boolean") out[field] = m[field]
+  }
   if (typeof m?.vision === "boolean") out.vision = m.vision
   if (["endpoint", "guess", "learned"].includes(m?.visionSource)) out.visionSource = m.visionSource
   if (m?.ratesSource === "endpoint") out.ratesSource = "endpoint"
@@ -760,6 +763,12 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
       baseURL: endpoint.baseURL,
       hosting: endpointHosting(endpoint),
       efficiency: Boolean(endpoint.efficiency),
+      localProfile: endpoint.localProfile ?? "auto",
+      savingsMode: endpoint.savingsMode ?? "background",
+      helperMaxOutput: endpoint.helperMaxOutput === 0 ? 0 : endpoint.helperMaxOutput === 64 ? 64 : 128,
+      compactor: endpoint.compactor ?? "",
+      helperApproval: endpoint.helperApproval ?? "",
+      helperPricing: endpoint.helperPricing ?? "metadata",
       ...(endpoint.replay ? { replay: endpoint.replay } : {}),
       headers: endpoint.headers ?? {},
       models: endpoint.models ?? [],
@@ -770,7 +779,9 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
   /** Every model of every endpoint as "<providerID>/<model>". */
   const allRefs = () => allEndpoints().flatMap(({ providerID, endpoint }) => (endpoint.models ?? []).filter((m) => m.id).map((m) => `${providerID}/${m.id}`))
 
+  let helperChanged
   function writeOpencode() {
+    helperChanged?.()
     const current = readJson(opencodeFile, {})
     const p = state.personalization
     const providers = allEndpoints().map(({ providerID, endpoint, keyFile }) => ({ providerID, endpoint, keyFile }))
@@ -792,6 +803,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
 
   return {
     get: () => state,
+    onHelperChange(fn) { helperChanged = fn },
     files: { keyFile, credFile, gitFile, opencodeFile, rulesFile, sttKeyFile },
     setClients(next) {
       clients = next
@@ -876,6 +888,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
     /** Settings → Internet & sandbox: fully offline mode (allowlist and local services only). */
     setOffline(on) {
       state.offline = Boolean(on)
+      helperChanged?.()
       save()
       writeEgress()
       log.info?.(`fully offline ${state.offline ? "on" : "off"}`)
@@ -981,7 +994,10 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
         // What a refused request taught (learnNoVision) beats a guess from the model's name.
         const facts = m.visionSource === "learned" ? { ...modelFacts(x), vision: m.vision, visionSource: "learned" } : modelFacts(x)
         const next = { ...m, ...facts }
-        if (x.rates && x.ratesSource === "endpoint") next.rates = { ...x.rates }
+        if (x.rates && x.ratesSource === "endpoint") {
+          next.rates = { ...x.rates }
+          next.helperPriceUncertain = Boolean(x.helperPriceUncertain)
+        }
         if (!next.context && Number(x.context) > 0) next.context = Number(x.context)
         // A stored size bigger than the window the server runs (Ollama's num_ctx) is never right:
         // opencode would not compact in time and the server would cut the conversation instead.
@@ -1087,6 +1103,12 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
           baseURL: href,
           ...(hosting ? { hosting } : {}),
           ...(efficiency ? { efficiency } : {}),
+          localProfile: ["auto", "light", "balanced", "fast"].includes(raw.localProfile) ? raw.localProfile : current.localProfile ?? "auto",
+          savingsMode: ["high", "max", "background"].includes(raw.savingsMode) ? raw.savingsMode : current.savingsMode ?? "background",
+          helperMaxOutput: (raw.helperMaxOutput ?? current.helperMaxOutput) === 0 ? 0 : (raw.helperMaxOutput ?? current.helperMaxOutput) === 64 ? 64 : 128,
+          compactor: String(raw.compactor ?? current.compactor ?? ""),
+          helperApproval: efficiency ? String(raw.helperApproval ?? current.helperApproval ?? "") : "",
+          helperPricing: (raw.helperPricing ?? current.helperPricing) === "free" ? "free" : "metadata",
           ...(replay ? { replay } : {}),
           headers,
           models,
@@ -1109,7 +1131,9 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
       if (body.defaultModel === undefined) state.defaultModel = follow(state.defaultModel)
       if (body.smallModel === undefined) state.smallModel = follow(state.smallModel)
       if (body.chatModel === undefined) state.chatModel = follow(state.chatModel)
-      if (state.subagents?.model) state.subagents = { ...state.subagents, model: follow(state.subagents.model) }
+      for (const role of ["model", "explore", "reviewer"]) {
+        if (state.subagents?.[role]) state.subagents[role] = follow(state.subagents[role])
+      }
       if (state.compaction?.model) state.compaction = { ...state.compaction, model: follow(state.compaction.model) }
       const refs = new Set(allEndpoints().flatMap(({ providerID, endpoint }) => (endpoint.models ?? []).map((m) => `${providerID}/${m.id}`)))
       if (body.defaultModel !== undefined) {

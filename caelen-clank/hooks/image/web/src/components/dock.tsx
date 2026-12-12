@@ -3,6 +3,7 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import type { PermissionRequest } from "@opencode/client"
 import { app, errorText, surfaceOf } from "../lib/state"
+import { gateway, opencode } from "../lib/api"
 import { RepoCard, RequestCard } from "./assist"
 import { Composer } from "./composer"
 import { Icon } from "./icons"
@@ -30,6 +31,31 @@ export function TodoCard(props: { sessionID: string; todos: Todo[] | undefined }
     if (!text) return
     edit([...list(), { content: text.slice(0, 200), status: "pending" }])
     setAdding("")
+  }
+  const session = () => app.data.session.get(props.sessionID) as any
+  const planning = () => session()?.agent === "plan" && surfaceOf(session()) === "code"
+  async function approvePlan() {
+    const sessionID = props.sessionID
+    const info = session()
+    const model = info?.model
+    const modes = app.settings()?.endpoints.find(e => e.providerID === model?.providerID)?.models.find(m => m.id === model?.id)?.modes
+    if (modes?.length && !modes.includes("build")) return app.toast("Choose a model that supports Build first.", true)
+    if (!planning() || sending() || app.data.session.status(sessionID) === "running") return
+    const tasks = list().map((t, i) => ({ ...t, id: t.id ?? sessionID + "-" + Date.now() + "-" + i }))
+    setSending(true)
+    try {
+      await gateway.setSessionMode(sessionID, "build")
+      await opencode.session.switchAgent({ sessionID, agent: "build" } as never)
+      await opencode.session.update({ sessionID, metadata: { ...info.metadata, clankMode: "build",
+        clankPlan: { tasks, approvedAt: Date.now(), directory: info.location.directory } } } as never)
+      await app.data.session.prompt({ sessionID, text: "I approve this plan. Implement it and verify each acceptance criterion.\n" + draftMessage(tasks) } as never)
+      setTaskDraft(sessionID, undefined)
+    } catch (e) {
+      app.toast(errorText(e), true)
+    } finally {
+      void app.data.session.sync(sessionID)
+      setSending(false)
+    }
   }
   async function sendNow() {
     const d = draft()
@@ -60,7 +86,12 @@ export function TodoCard(props: { sessionID: string; todos: Todo[] | undefined }
             {(t, i) => (
               <div class={`todo-item ${t.status === "completed" || t.status === "cancelled" ? "done" : ""} ${t.status === "in_progress" ? "now" : ""}`}>
                 <input type="checkbox" checked={t.status === "completed"} disabled={t.status === "cancelled"} onChange={() => toggle(i())} aria-label={`Done: ${t.content}`} />
-                <span class="grow">{t.content}</span>
+                <div class="grow">
+                  <Show when={planning()} fallback={<span>{t.content}</span>}>
+                    <input aria-label="Plan task" maxLength={500} value={t.content} onChange={ev => edit(list().map((x, j) => j === i() ? { ...x, content: ev.currentTarget.value.trim() || x.content } : x))} />
+                    <input aria-label="Acceptance criterion" placeholder="Done when…" maxLength={500} value={t.acceptance ?? ""} onChange={ev => edit(list().map((x, j) => j === i() ? { ...x, acceptance: ev.currentTarget.value.trim() } : x))} />
+                  </Show>
+                </div>
                 <Show when={t.status === "in_progress"}>
                   <span class="badge">now</span>
                 </Show>
@@ -68,6 +99,9 @@ export function TodoCard(props: { sessionID: string; todos: Todo[] | undefined }
               </div>
             )}
           </For>
+          <Show when={planning() && active()}>
+            <button class="btn small primary" disabled={sending() || app.data.session.status(props.sessionID) === "running"} onClick={() => void approvePlan()}>Approve plan and build</button>
+          </Show>
           <div class="todo-add">
             <input placeholder="Add a task" value={adding()} onInput={(e) => setAdding(e.currentTarget.value)} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), add())} />
             <button class="btn small" disabled={!adding().trim()} onClick={add}>Add</button>

@@ -24,6 +24,7 @@ import http from "node:http"
 import { Readable } from "node:stream"
 import { normalizeAddress } from "./netguard.mjs"
 import { endpointHosting, parseUrl } from "./settings.mjs"
+import { createCompactor } from "./compact.mjs"
 import { meter } from "./usage.mjs"
 import { inputBreakdown, requestCopy } from "./efficiency.mjs"
 
@@ -79,7 +80,8 @@ export function route(url, { endpoints, remote, mcp = () => undefined }) {
 const METERED = /\/(chat\/completions|completions)$/
 
 /** `usage` (usage.mjs) records the input tokens each model call used. */
-export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, fromServer, log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
+export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, store, instructions, checkpoints, fromServer, log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
+  const compactor = createCompactor({ settings, usage, fetchImpl, store })
   const server = http.createServer(async (req, res) => {
     const fail = (status, message) => {
       if (!res.headersSent) res.writeHead(status, { "content-type": "text/plain; charset=utf-8" })
@@ -115,15 +117,43 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, f
 
     const controller = new AbortController()
     res.on("close", () => controller.abort())
-    let up
+    let up, savings, started
+    const sid = req.headers["x-opencode-session-id"]
+    const session = typeof sid === "string" && /^ses_[a-zA-Z0-9_-]{1,128}$/.test(sid) ? sid : undefined
+    const llm = r.kind === "llm" && req.method === "POST" && /\/chat\/completions$/.test(r.target.pathname)
+    if (llm && session && checkpoints) res.once("finish", () => checkpoints.schedule(session))
+    if (llm && endpointHosting(r.endpoint) === "self") res.once("close", compactor.primaryStarted())
     const hasBody = req.method !== "GET" && req.method !== "HEAD"
     // A model call's request is copied as it goes, so its input can be split up (efficiency.mjs) once the usage is in.
     const copy = usage && r.kind === "llm" && hasBody && METERED.test(r.target.pathname) ? requestCopy() : undefined
     try {
+      let input = req
+      if (llm && r.endpoint.efficiency && !headers["content-encoding"] && (r.endpoint.compactor || r.endpoint.hosting !== "self")) {
+        const chunks = []
+        let size = 0
+        const iterator = req.iterator({ destroyOnReturn: false })
+        for await (const chunk of iterator) {
+          chunks.push(chunk)
+          size += chunk.length
+          if (size > 4 * 1024 * 1024) break
+        }
+        if (size > 4 * 1024 * 1024) {
+          input = Readable.from((async function* () { yield* chunks; yield* req })())
+        } else {
+          let raw = Buffer.concat(chunks)
+          try {
+            const payload = JSON.parse(raw.toString())
+            savings = await compactor.prepare(r.endpoint, payload, controller.signal, session)
+            if (savings.avoided) raw = Buffer.from(JSON.stringify(payload))
+          } catch { /* Invalid or unsupported requests pass through unchanged. */ }
+          input = Readable.from([raw])
+        }
+      }
+      started = Date.now()
       up = await fetchImpl(r.target, {
         method: req.method,
         headers,
-        body: hasBody ? Readable.toWeb(copy ? req.pipe(copy.stream) : req) : undefined,
+        body: hasBody ? Readable.toWeb(copy ? input.pipe(copy.stream) : input) : undefined,
         duplex: hasBody ? "half" : undefined,
         redirect: "manual",
         signal: controller.signal,
@@ -144,9 +174,13 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, f
       // Counted as it streams by: nothing is held back or kept but the usage numbers.
       const kind = /event-stream/.test(up.headers.get("content-type") ?? "") ? "sse" : "json"
       const local = endpointHosting(r.endpoint) === "self"
-      const counted = meter(kind, (u, model) =>
-        usage.record({ providerID: r.endpoint.providerID, model, local, usage: u, breakdown: u && copy ? inputBreakdown(copy.body(), u.input) : undefined }),
-      )
+      let firstByte
+      const counted = meter(kind, (u, model) => {
+        const request = u && copy ? copy.body() : undefined
+        if (llm && session) instructions?.observe(session, request)
+        usage.record({ providerID: r.endpoint.providerID, model, local, usage: u, ...(session && { session, elapsed: Date.now() - started, firstByte }), ...(savings && { savings }), breakdown: request ? inputBreakdown(request, u.input) : undefined })
+      })
+      counted.once("data", () => { firstByte = Date.now() - started })
       return body.pipe(counted).on("error", () => res.destroy()).pipe(res)
     }
     body.pipe(res)

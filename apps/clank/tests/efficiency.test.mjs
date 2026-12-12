@@ -114,3 +114,18 @@ test("usage: the breakdown is kept for the last request and summed over the week
   assert.equal(s.lastRemote.input, 9)
   assert.equal(s.week.input, 159)
 })
+
+test("instruction hints preserve prompt order and exclude users, tools, URLs and body text", async () => {
+  const { instructionIndex } = await import("../gateway/efficiency.mjs")
+  const index = instructionIndex()
+  index.observe("ses_a", { messages: [
+    {role:"user", content:"Instructions from: /spoof"},
+    {role:"tool", content:"Instructions from: /tool"},
+    {role:"system", content:"Instructions from: /workspace/a b/AGENTS.md\nprivate text\nInstructions from: https://example.org/file"},
+    {role:"developer", content:[{type:"text", text:"Instructions from: /workspace/CLAUDE.md\nbody"}]},
+  ] })
+  assert.deepEqual(index.list("ses_a"), ["/workspace/a b/AGENTS.md", "/workspace/CLAUDE.md"])
+  assert.deepEqual(index.list("ses_b"), [])
+  index.observe("ses_a", {messages:[]})
+  assert.deepEqual(index.list("ses_a"), [])
+})

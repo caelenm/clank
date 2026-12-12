@@ -1,3 +1,4 @@
+import { pollVisible } from "../lib/poll"
 // Files: what the agent shared with you (share_file), and everything it created or changed,
 // newest first, with an inline preview. Also the file card shown in the chat.
 import { createResource, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
@@ -121,8 +122,8 @@ export function FilesView() {
   const [selected, setSelected] = createSignal<FileEntry>()
   const [files, { refetch }] = createResource(tab, (kind) => gateway.files(kind))
   // Pick up files shared while the page is open.
-  const timer = setInterval(() => void refetch(), 10_000)
-  onCleanup(() => clearInterval(timer))
+  const timer = pollVisible(() => void refetch(), 10_000)
+  onCleanup(() => timer())
   const when = (f: FileEntry) => f.shared ?? f.changed ?? f.modified
   // Several files at once, as a zip: tick rows (shift-click ticks a range), then Download.
   const [picked, setPicked] = createSignal<Set<string>>(new Set())

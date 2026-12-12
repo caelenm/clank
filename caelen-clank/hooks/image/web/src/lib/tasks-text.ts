@@ -1,5 +1,5 @@
 // The task list's pure helpers (no Solid, so they test without node_modules).
-export type Todo = { content: string; status: "pending" | "in_progress" | "completed" | "cancelled" }
+export type Todo = { id?: string; acceptance?: string; content: string; status: "pending" | "in_progress" | "completed" | "cancelled" }
 
 const mark = (s: Todo["status"]) => (s === "completed" ? "[x]" : s === "in_progress" ? "[~]" : s === "cancelled" ? "[-]" : "[ ]")
 
@@ -12,7 +12,7 @@ export function draftMessage(todos: Todo[]) {
   if (!todos.length) return `${CLEARED} Call todowrite with an empty list (todos: []) and don't add them back unless I ask.`
   return [
     "Task list (edited by me; adopt it with todowrite, keeping these statuses, and carry on):",
-    ...todos.map((t) => `${mark(t.status)} ${t.content}`),
+    ...todos.map((t) => `${mark(t.status)} ${t.content}${t.acceptance ? ` (Done when: ${t.acceptance})` : ""}`),
   ].join("\n")
 }
 

@@ -84,7 +84,7 @@ diff --git a/packages/core/src/session/context-trim.ts b/packages/core/src/sessi
 index 887dd12..cf7bfc4 100644
 --- a/packages/core/src/session/context-trim.ts
 +++ b/packages/core/src/session/context-trim.ts
-@@ -77,9 +77,35 @@ export interface Settings {
+@@ -77,9 +77,37 @@ export interface Settings {
    readonly budget?: number
    /** clank (patches/0009): the most input tokens all the steps of one prompt may use before tools are turned off; 0 = no limit. */
    readonly promptBudget?: number
@@ -99,6 +99,8 @@ index 887dd12..cf7bfc4 100644
 +   * earlier steps' reasoning, as the gateway found by asking it. A model not listed gets "full".
 +   */
 +  readonly replay?: Readonly<Record<string, Replay>>
++  readonly savings?: Record<string, unknown>
++  readonly profiles?: Record<string, unknown>
 +  /** clank (patches/0011): a self-hosted model that reads big tool results for efficient providers. */
 +  readonly reader?: Reader
  }
@@ -121,7 +123,7 @@ index 887dd12..cf7bfc4 100644
  let cachedSettings: { file: string; mtime: number; settings: Settings } | undefined
  
  /** The settings file, re-read when it changes. A missing or unreadable file leaves everything to compaction. */
-@@ -88,13 +114,35 @@ export function settings(file = process.env.OPENCODE_CONTEXT_TRIM_FILE): Setting
+@@ -88,13 +116,37 @@ export function settings(file = process.env.OPENCODE_CONTEXT_TRIM_FILE): Setting
    try {
      const mtime = fs.statSync(file).mtimeMs
      if (cachedSettings?.file === file && cachedSettings.mtime === mtime) return cachedSettings.settings
@@ -133,6 +135,8 @@ index 887dd12..cf7bfc4 100644
 +      promptBudget?: unknown
 +      efficient?: unknown
 +      replay?: unknown
++      savings?: Record<string, unknown>
++      profiles?: Record<string, unknown>
 +      reader?: unknown
 +    }
      const strategy: Strategy = raw.strategy === "trim" || raw.strategy === "summarize" ? raw.strategy : "auto"
@@ -154,12 +158,12 @@ index 887dd12..cf7bfc4 100644
 +    cachedSettings = {
 +      file,
 +      mtime,
-+      settings: { strategy, local, budget, promptBudget: count(raw.promptBudget), efficient, replay, ...(reader ? { reader } : {}) },
++      settings: { strategy, local, budget, promptBudget: count(raw.promptBudget), efficient, replay, savings: raw.savings, profiles: raw.profiles, ...(reader ? { reader } : {}) },
 +    }
      return cachedSettings.settings
    } catch {
      return NONE
-@@ -104,17 +152,29 @@ export function settings(file = process.env.OPENCODE_CONTEXT_TRIM_FILE): Setting
+@@ -104,17 +156,38 @@ export function settings(file = process.env.OPENCODE_CONTEXT_TRIM_FILE): Setting
  /** Whether this provider is a self-hosted endpoint (no per-token cost; a prompt cache worth keeping). */
  export const isLocal = (providerID: string, s: Settings = settings()) => s.local.includes(providerID)
  
@@ -167,8 +171,12 @@ index 887dd12..cf7bfc4 100644
 +export const isEfficient = (providerID: string, s: Settings = settings()) => (s.efficient ?? []).includes(providerID)
 +
 +/** clank (patches/0011): the per-request budget for this provider: an efficient remote one's, else none. */
-+export const budgetFor = (providerID: string, s: Settings = settings()) =>
-+  isEfficient(providerID, s) && !isLocal(providerID, s) ? (s.budget ?? 0) : 0
++export function budgetFor(providerID: string, s: Settings = settings()) {
++  if (!isEfficient(providerID, s) || isLocal(providerID, s) || !s.budget) return 0
++  const mode = s.savings?.[providerID]
++  const factor = mode === "max" ? 0.5 : mode === "high" ? 0.75 : 1
++  return Math.min(s.budget, Math.max(MIN_BUDGET, Math.floor(s.budget * factor)))
++}
 +
 +/** clank (patches/0011): the input limit for one prompt to this provider: an efficient remote one's, else none. */
 +export const promptLimitFor = (providerID: string, s: Settings = settings()) =>
@@ -188,13 +196,18 @@ index 887dd12..cf7bfc4 100644
  export function windowFor(providerID: string, window: number, s: Settings = settings()) {
 -  if (isLocal(providerID, s) || !s.budget) return window
 -  return window > 0 ? Math.min(window, s.budget) : s.budget
++  if (isLocal(providerID, s)) {
++    const profile = s.profiles?.[providerID]
++    const cap = profile === "light" ? 16384 : profile === "balanced" ? 32768 : profile === "fast" ? 131072 : 0
++    return cap && window > 0 ? Math.min(window, cap) : window
++  }
 +  const budget = budgetFor(providerID, s)
 +  if (!budget) return window
 +  return window > 0 ? Math.min(window, budget) : budget
  }
  
  /** How trimming paces itself for a provider. */
-@@ -145,11 +205,11 @@ export const BATCH: Mode = { trigger: TRIGGER, target: TARGET, minFullSteps: MIN
+@@ -145,11 +218,11 @@ export const BATCH: Mode = { trigger: TRIGGER, target: TARGET, minFullSteps: MIN
   */
  export const STEADY: Mode = { trigger: 0.95, target: 0.8, minFullSteps: 1, stubText: 400, wholeShare: 0.35 }
  
@@ -301,7 +314,7 @@ index 0000000..2b1475d
 +- Batch: put independent reads, searches and commands in one step as several tool calls, or in one \`execute\` script that does them all and prints only the lines you need.
 +- Write every file of a change in one step. Write new files whole; for existing ones, edit the parts that change.
 +- Run the build and the tests in one command that prints only failures and errors.
-+- After a result, write down the facts you will need (names, line numbers, the error): older tool output is removed from your context.${
++- After meaningful results, briefly note findings, changed paths and lines, decisions, tests, exact unresolved errors and the next step. Older tool output may be removed.${
 +  explore
 +    ? `
 +- For wide questions about the code ("where is X handled", "what calls Y", "how does Z work"), ask the explore subagent: it reads on a free local model and answers briefly.`

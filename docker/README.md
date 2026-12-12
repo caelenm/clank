@@ -20,8 +20,7 @@ The first time, it:
 1. Writes `.env` next to the script (readable only by you), with a random server password, the
    port (8517), and the names clank answers to: `localhost`, this server's hostname,
    `hostname.local` and its LAN addresses.
-2. Downloads clank's images from GHCR (a few GB). If they can't be downloaded, it builds them here
-   from `apps/clank` instead, which takes 20-40 minutes once.
+2. Downloads clank's images from GHCR (a few GB). If three attempts fail, check registry access and disk space. Set `CLANK_BUILD_FROM_SOURCE=1` to opt into a 20–40 minute local build.
 3. Starts clank and prints a sign-in link for each name. Open one in your browser within a minute.
    It works once, and that browser stays signed in.
 

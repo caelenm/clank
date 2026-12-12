@@ -69,6 +69,12 @@ export function normalizeSubagents(input, current) {
     if (!Number.isInteger(max) || max < SUBAGENT_LIMITS.min || max > SUBAGENT_LIMITS.max) throw new UserError(`At most ${SUBAGENT_LIMITS.min} to ${SUBAGENT_LIMITS.max} subagents at once`)
     next.max = max
   }
+  for (const role of ["explore", "reviewer"]) {
+    if (input[role] === undefined) continue
+    const pick = String(input[role]).trim()
+    if (pick.length > 200 || /[\s"{}]/.test(pick)) throw new UserError("Pick a model from the list")
+    next[role] = pick
+  }
   if (input.model !== undefined) {
     const model = String(input.model).trim()
     if (model.length > 200 || /[\s"{}]/.test(model)) throw new UserError("Pick a model from the list")
@@ -215,7 +221,8 @@ export function featureConfig(config, { subagents, search, compaction, endpoint,
   const wanted = subagents.enabled ? resolve(subagents.model) : undefined
   for (const id of SUBAGENT_AGENTS) {
     const a = { ...(agents[id] ?? {}) }
-    const pick = id === "explore" && reader ? reader.ref : wanted
+    const explore = subagents.enabled && known.has(subagents.explore) ? subagents.explore : reader?.ref
+    const pick = id === "explore" && explore ? explore : wanted
     if (pick) a.model = pick
     else if (clanks(a.model)) delete a.model
     if (Object.keys(a).length) agents[id] = a
@@ -258,6 +265,10 @@ export function contextTrimFile(compaction, endpoints = [], reader) {
   // Input token efficiency mode (patches/0011): its endpoints, what each takes in place of earlier reasoning, and the reader.
   const inMode = endpoints.filter(({ endpoint }) => endpoint?.baseURL && endpoint.efficiency)
   const efficient = inMode.map(({ providerID }) => providerID)
+  const profiles = Object.fromEntries(endpoints.filter(({ providerID, endpoint }) => local.includes(providerID) && ["light", "balanced", "fast"].includes(endpoint.localProfile))
+    .map(({ providerID, endpoint }) => [providerID, endpoint.localProfile]))
+  const savings = Object.fromEntries(inMode.filter(({ endpoint }) => ["high", "max"].includes(endpoint.savingsMode))
+    .map(({ providerID, endpoint }) => [providerID, endpoint.savingsMode]))
   const replay = Object.fromEntries(
     inMode.flatMap(({ providerID, endpoint }) =>
       Object.entries(endpoint.replay ?? {})
@@ -266,7 +277,7 @@ export function contextTrimFile(compaction, endpoints = [], reader) {
     ),
   )
   const read = reader ? { reader: { baseURL: reader.baseURL, model: reader.model, context: reader.context } } : {}
-  return JSON.stringify({ strategy, local, budget, promptBudget, efficient, replay, ...read }) + "\n"
+  return JSON.stringify({ strategy, local, budget, promptBudget, efficient, replay, ...(Object.keys(profiles).length && { profiles }), ...(Object.keys(savings).length && { savings }), ...read }) + "\n"
 }
 
 /** What the server's subagent limit file holds. */
