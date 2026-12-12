@@ -6,10 +6,14 @@
 // in a stream (`stream_options.include_usage`), or the JSON body's. Nothing else of the response
 // is kept. Self-hosted endpoints are counted apart: they cost nothing per token.
 //
+// Each remote request's input is also split up (efficiency.mjs inputBreakdown: fixed text,
+// conversation, replayed reasoning, tool results), kept for the last request and summed per day.
+//
 // Stored in the gateway's state volume (`usage.json`): days, newest last, at most DAYS of them.
 import fs from "node:fs"
 import path from "node:path"
 import { Transform } from "node:stream"
+import { BREAKDOWN_KEYS } from "./efficiency.mjs"
 
 export const DAYS = 60
 /** A JSON (not streamed) response bigger than this isn't parsed for usage. */
@@ -101,7 +105,7 @@ export function createUsage({ stateDir, now = () => Date.now(), log = console })
   try {
     if (file) {
       const raw = JSON.parse(fs.readFileSync(file, "utf8"))
-      if (Array.isArray(raw.days)) data = { days: raw.days.filter((d) => typeof d?.day === "string"), last: raw.last }
+      if (Array.isArray(raw.days)) data = { days: raw.days.filter((d) => typeof d?.day === "string"), last: raw.last, lastRemote: raw.lastRemote }
     }
   } catch {}
   let timer
@@ -121,8 +125,8 @@ export function createUsage({ stateDir, now = () => Date.now(), log = console })
   }
 
   return {
-    /** One model call's usage. `local`: a self-hosted endpoint. */
-    record({ providerID, model, local = false, usage }) {
+    /** One model call's usage. `local`: a self-hosted endpoint. `breakdown`: where its input went. */
+    record({ providerID, model, local = false, usage, breakdown }) {
       if (!usage) return
       const at = now()
       const day = dayOf(at)
@@ -141,8 +145,14 @@ export function createUsage({ stateDir, now = () => Date.now(), log = console })
         today.output += usage.output
         today.cached += usage.cached
         today.requests++
+        if (breakdown) {
+          today.breakdown ??= Object.fromEntries(BREAKDOWN_KEYS.map((k) => [k, 0]))
+          for (const k of BREAKDOWN_KEYS) today.breakdown[k] += breakdown[k] ?? 0
+        }
       }
-      data.last = { at, providerID, model, local, ...usage }
+      data.last = { at, providerID, model, local, ...usage, ...(breakdown ? { breakdown } : {}) }
+      // The reader's calls (efficiency mode) come between a paid endpoint's: its last one is kept too.
+      if (!local) data.lastRemote = data.last
       save()
     },
     /** Totals for remote endpoints: today, this week (from `resetDay`) and the last request. */
@@ -158,12 +168,18 @@ export function createUsage({ stateDir, now = () => Date.now(), log = console })
           requests: 0,
         })
       const week = sum(data.days.filter((d) => d.day >= start))
+      // Where this week's input went, over the requests that were split up.
+      const split = data.days.filter((d) => d.day >= start && d.breakdown)
+      const breakdown = split.length
+        ? Object.fromEntries(BREAKDOWN_KEYS.map((k) => [k, split.reduce((n, d) => n + (d.breakdown[k] ?? 0), 0)]))
+        : undefined
       return {
         today: sum(data.days.filter((d) => d.day === today)),
-        week: { ...week, since: start },
+        week: { ...week, since: start, ...(breakdown ? { breakdown } : {}) },
         weeklyCap,
         share: weeklyCap > 0 ? week.input / weeklyCap : undefined,
         last: data.last,
+        lastRemote: data.lastRemote,
         days: data.days.slice(-14).map((d) => ({ day: d.day, input: d.input, output: d.output, requests: d.requests })),
       }
     },

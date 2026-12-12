@@ -1,0 +1,154 @@
+// Input token efficiency mode (an opt-in per model endpoint), the gateway's side. The server side
+// is patches/0011: budgets, output caps, earlier steps' reasoning as one short line, the self-hosted
+// reader for big tool results, and step-saving instructions, for the endpoints in the mode.
+//
+// Here:
+// - `probeReasoning`: what the endpoint accepts in place of earlier steps' reasoning. DeepSeek's
+//   thinking mode, for one, has every earlier step's `reasoning_content` sent back with tools in
+//   use, and answers 400 without it; whether it takes an empty field or a short placeholder isn't
+//   documented, so the endpoint is asked.
+// - `inputBreakdown`: where a request's input tokens went (fixed text, conversation, replayed
+//   reasoning, tool results), for Settings → Usage.
+import { Transform } from "node:stream"
+
+/** What earlier steps' reasoning becomes under "placeholder" (patches/0011 Efficiency.PLACEHOLDER). */
+export const PLACEHOLDER = "[earlier reasoning omitted]"
+export const REPLAY_MODES = ["empty", "placeholder", "full"]
+
+const PING = {
+  type: "function",
+  function: {
+    name: "ping",
+    description: "Replies pong.",
+    parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+  },
+}
+const SYSTEM = { role: "system", content: "You can call tools. Always answer by calling the ping tool." }
+const USER = { role: "user", content: "Call the ping tool with text set to hello." }
+
+/** Whether opencode sends an empty reasoning field (not none) for this model: patches' openai-chat lowering. */
+export const requiresReasoning = (model, baseURL = "") => /deepseek/i.test(model) || /deepseek\.com/i.test(baseURL)
+
+/**
+ * Ask the endpoint which replay it accepts. `post(body)` sends one chat completion and resolves to
+ * `{ status, json }`. One real tool call gets the model's reasoning; then the same step is sent
+ * back with its reasoning replaced, cheapest first. Output is what the model writes, so the probe
+ * costs about two short requests of input.
+ *
+ * Resolves to `{ mode, reason }`: "empty" or "placeholder" when the endpoint took it, "full" when
+ * it only took the original, and "empty" when the model shows no reasoning at all (nothing to
+ * replay). Throws when the first request fails: the endpoint itself isn't working.
+ */
+export async function probeReasoning({ model, baseURL = "", post }) {
+  const first = await post({ model, stream: false, max_tokens: 2048, messages: [SYSTEM, USER], tools: [PING] })
+  if (first.status >= 300) throw new Error(`the endpoint answered ${first.status}: ${errorText(first.json)}`)
+  const message = first.json?.choices?.[0]?.message
+  const call = message?.tool_calls?.[0]
+  const field = typeof message?.reasoning_content === "string" ? "reasoning_content" : typeof message?.reasoning === "string" ? "reasoning" : undefined
+  const reasoning = field ? message[field] : ""
+  if (!call) return { mode: "full", reason: "the model didn't call the test tool, so replay couldn't be tested; reasoning goes back in full" }
+  if (!field || !reasoning) return { mode: "empty", reason: "the model sends no reasoning back, so there is none to replay" }
+  const step = (value) => {
+    const assistant = { role: "assistant", content: message.content ?? null, tool_calls: [call] }
+    if (value !== undefined) assistant[field] = value
+    return {
+      model,
+      stream: false,
+      max_tokens: 256,
+      messages: [SYSTEM, USER, assistant, { role: "tool", tool_call_id: call.id, content: "pong" }],
+      tools: [PING],
+    }
+  }
+  // "empty" is what opencode sends for a step with no reasoning: "" where the model requires the field, else none.
+  const candidates = [
+    ["empty", requiresReasoning(model, baseURL) ? "" : undefined],
+    ["placeholder", PLACEHOLDER],
+  ]
+  const refused = []
+  for (const [mode, value] of candidates) {
+    const res = await post(step(value))
+    if (res.status < 300) return { mode, reason: refused.length ? `the endpoint refused ${refused.join(" and ")}` : "the endpoint took it" }
+    refused.push(`${mode} (${res.status}: ${errorText(res.json).slice(0, 120)})`)
+  }
+  return { mode: "full", reason: `the endpoint refused ${refused.join(" and ")}, so reasoning goes back in full` }
+}
+
+const errorText = (json) => String(json?.error?.message ?? json?.message ?? "no details")
+
+/** Bytes per token for the split; the shares are scaled to the endpoint's own count. */
+const BYTES_PER_TOKEN = 3.5
+const bytes = (value) => (value === undefined || value === null ? 0 : Buffer.byteLength(typeof value === "string" ? value : JSON.stringify(value), "utf8"))
+const textOf = (content) => (typeof content === "string" ? content : Array.isArray(content) ? content.map((p) => (typeof p?.text === "string" ? p.text : "")).join("") : "")
+// Images go as tokens the provider counts its own way: estimated here like any other part.
+const contentBytes = (content) => (typeof content === "string" ? bytes(content) : Array.isArray(content) ? bytes(content) : 0)
+
+export const BREAKDOWN_KEYS = ["fixed", "conversation", "reasoning", "toolResults"]
+
+/**
+ * Where an OpenAI-compatible chat request's input went, in tokens:
+ * - fixed: the system prompt and the tool schemas, the same on every step;
+ * - conversation: the user's messages and the agent's own words and tool calls;
+ * - reasoning: earlier steps' reasoning sent back;
+ * - toolResults: what tools returned.
+ * Estimated from the request's bytes, then scaled so the parts add up to `total` (the endpoint's
+ * own count) when it is known. Undefined for a body that isn't a chat request.
+ */
+export function inputBreakdown(body, total = 0) {
+  if (!body || !Array.isArray(body.messages)) return undefined
+  const b = { fixed: bytes(body.tools ?? undefined), conversation: 0, reasoning: 0, toolResults: 0 }
+  for (const m of body.messages) {
+    if (!m || typeof m !== "object") continue
+    if (m.role === "system" || m.role === "developer") b.fixed += contentBytes(m.content)
+    else if (m.role === "tool") b.toolResults += contentBytes(m.content)
+    else if (m.role === "assistant") {
+      b.conversation += bytes(textOf(m.content)) + bytes(m.tool_calls)
+      b.reasoning += bytes(m.reasoning_content) + bytes(m.reasoning) + bytes(m.reasoning_details)
+    } else b.conversation += contentBytes(m.content)
+  }
+  const sum = BREAKDOWN_KEYS.reduce((n, k) => n + b[k], 0)
+  const scale = total > 0 && sum > 0 ? total / sum : 1 / BYTES_PER_TOKEN
+  const out = {}
+  for (const k of BREAKDOWN_KEYS) out[k] = Math.round(b[k] * scale)
+  // Rounding: the parts add up to the total exactly.
+  if (total > 0 && sum > 0) out.conversation += total - BREAKDOWN_KEYS.reduce((n, k) => n + out[k], 0)
+  return out
+}
+
+/** The most of a request body kept for the breakdown; a bigger one is passed on and not split. */
+export const MAX_REQUEST = 16 * 1024 * 1024
+
+/**
+ * A pass-through stream that keeps a copy of a request body (up to `limit` bytes) as it goes to
+ * the endpoint. `body()` parses it once it has ended; undefined when it was too big or not JSON.
+ */
+export function requestCopy(limit = MAX_REQUEST) {
+  const chunks = []
+  let size = 0
+  let over = false
+  let parsed
+  const stream = new Transform({
+    transform(chunk, _enc, callback) {
+      if (!over) {
+        size += chunk.length
+        if (size > limit) (over = true), (chunks.length = 0)
+        else chunks.push(chunk)
+      }
+      callback(null, chunk)
+    },
+  })
+  return {
+    stream,
+    body() {
+      if (over || !chunks.length) return undefined
+      if (parsed === undefined) {
+        try {
+          parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+        } catch {
+          parsed = null
+        }
+        chunks.length = 0
+      }
+      return parsed ?? undefined
+    },
+  }
+}

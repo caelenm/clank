@@ -481,13 +481,24 @@ export function Composer(props: { sessionID?: string }) {
                         {formatTokens(w().week.input)}
                         {w().weeklyCap > 0 ? ` of ${formatTokens(w().weeklyCap)} (${Math.round((w().share ?? 0) * 100)}%)` : ""}
                       </dd>
+                      <Show when={w().lastRemote?.breakdown}>
+                        {(b) => (
+                          <>
+                            <dt>Last call's input</dt>
+                            <dd title="System prompt and tools · conversation · earlier reasoning · tool results">
+                              {formatTokens(b().fixed)} fixed · {formatTokens(b().conversation)} talk · {formatTokens(b().reasoning)} reasoning · {formatTokens(b().toolResults)} tools
+                            </dd>
+                          </>
+                        )}
+                      </Show>
                     </>
                   )}
                 </Show>
               </dl>
               <Show when={(week()?.share ?? 0) >= 0.8}>
                 <div class="notice err" style={{ "margin-top": "8px", "font-size": "12.5px" }}>
-                  Most of this week's input allowance is used. Settings → Model endpoints → Compaction can lower the input per request or per prompt.
+                  Most of this week's input allowance is used. Turn on input token efficiency mode for the endpoint in Settings → Model endpoints, or lower its
+                  input per request or per prompt under Compaction.
                 </div>
               </Show>
             </div>

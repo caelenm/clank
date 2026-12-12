@@ -18,13 +18,20 @@
 //               its prompt cache (patches/0007, after hdoer/opencode-context-trimmer, MIT);
 //               "summarize" is the compaction above; "auto" trims self-hosted endpoints and
 //               summarizes remote ones. The server reads it from OPENCODE_CONTEXT_TRIM_FILE.
-//   budget      the most input tokens one request to a remote endpoint may carry (patches/0008). With
-//               one, "auto" trims remote endpoints too, every request, to stay under it, and fresh tool
-//               output is sized to it (patches/0010): every step of an agent loop resends the whole
-//               conversation, so on an API billed per input token this is what a prompt costs. 0 = off.
-//   promptBudget  the most input tokens all the steps of one prompt to a remote endpoint may use;
-//               past it the model answers with tools off and the user says "continue" (patches/0009).
-import { UserError, endpointHosting, parseUrl } from "./settings.mjs"
+//   efficiency  input token efficiency mode, an opt-in per endpoint (`endpoint.efficiency`), for APIs
+//               that bill input tokens and give output away. Off, an endpoint works as before 0.4.31
+//               (remote ones summarized under "auto"). On (patches/0011, with 0008 to 0010):
+//   budget      the most input tokens one request to the endpoint may carry (patches/0008). "auto"
+//               trims it every request to stay under, and fresh tool output is sized to it
+//               (patches/0010): every step of an agent loop resends the whole conversation, so on
+//               an API billed per input token this is what a prompt costs. 0 = off.
+//   promptBudget  the most input tokens all the steps of one prompt may use; past it the model
+//               answers with tools off and the user says "continue" (patches/0009).
+//   reader      a self-hosted model that reads big tool results first and runs explore (0011).
+//   replay      what each model of the endpoint takes in place of earlier steps' reasoning, asked by
+//               the gateway (efficiency.mjs probeReasoning) and stored on the endpoint; "full" until asked.
+import { REPLAY_MODES } from "./efficiency.mjs"
+import { UserError, endpointHosting, llmProxyUrl, parseUrl } from "./settings.mjs"
 
 export const SUBAGENT_AGENTS = ["general", "explore"]
 export const SUBAGENT_LIMITS = { min: 1, max: 8, default: 4 }
@@ -40,15 +47,19 @@ export const COMPACTION = {
 
 const DENY_SUBAGENT = { action: "subagent", resource: "*", effect: "deny" }
 const DENY_SEARXNG = { action: "clank_web_search", resource: "*", effect: "deny" }
+/** With subagents off, explore still runs when it is on the self-hosted reader (efficiency mode). */
+const ALLOW_EXPLORE = { action: "subagent", resource: "explore", effect: "allow" }
 /**
- * clank's own tools a coding turn rarely needs, left out of the Code agents (build, plan): a tool
- * denied outright is not sent to the model at all, and every tool's schema rides along in every
- * request. Chat keeps the offline library; env_status and pack_request still cover toolchains.
+ * clank's own tools a coding turn rarely needs. 0.4.31 denied them to the Code agents here; since
+ * 0.4.32 only endpoints in efficiency mode leave them out (patches/0011), and a deny from before is
+ * taken back.
  */
 export const CODE_DROPPED = ["clank_kiwix_search", "clank_kiwix_list", "clank_render_preview", "clank_pack_list", "clank_doctor"]
 const CODE_AGENTS = ["build", "plan"]
 const OUR_ACTIONS = new Set([DENY_SUBAGENT.action, DENY_SEARXNG.action, ...CODE_DROPPED])
-const ours = (r) => r?.effect === "deny" && r?.resource === "*" && OUR_ACTIONS.has(r.action)
+const ours = (r) =>
+  (r?.effect === "deny" && r?.resource === "*" && OUR_ACTIONS.has(r.action)) ||
+  (r?.effect === ALLOW_EXPLORE.effect && r?.action === ALLOW_EXPLORE.action && r?.resource === ALLOW_EXPLORE.resource)
 
 export function normalizeSubagents(input, current) {
   const next = { ...current }
@@ -66,7 +77,7 @@ export function normalizeSubagents(input, current) {
   return next
 }
 
-export function normalizeCompaction(input, current, models = []) {
+export function normalizeCompaction(input, current, models = [], selfRefs = []) {
   const next = { ...current }
   if (input.auto !== undefined) next.auto = Boolean(input.auto)
   if (input.strategy !== undefined) {
@@ -95,7 +106,29 @@ export function normalizeCompaction(input, current, models = []) {
     if (model && !models.some((m) => m.id === model || m.ref === model)) throw new UserError("Pick a model from the list")
     next.model = model
   }
+  if (input.reader !== undefined) {
+    const reader = String(input.reader ?? "").trim()
+    if (reader && !selfRefs.includes(reader)) throw new UserError("Reader: pick a model of a self-hosted endpoint")
+    next.reader = reader
+  }
   return next
+}
+
+/**
+ * The self-hosted model that reads big tool results for endpoints in efficiency mode and runs
+ * the explore subagent: `{ ref, providerID, model, baseURL, context }`, or undefined when none is
+ * picked, no endpoint is in the mode, or the pick isn't a self-hosted endpoint's model any more.
+ */
+export function readerModel(compaction, endpoints = [], sandboxUrl = "") {
+  const ref = String(compaction?.reader ?? "")
+  if (!ref || !endpoints.some(({ endpoint }) => endpoint?.baseURL && endpoint.efficiency)) return undefined
+  const host = endpoints.find(({ providerID }) => ref.startsWith(`${providerID}/`))
+  if (!host?.endpoint?.baseURL || endpointHosting(host.endpoint) !== "self") return undefined
+  const model = ref.slice(host.providerID.length + 1)
+  const info = (host.endpoint.models ?? []).find((m) => m.id === model)
+  if (!info) return undefined
+  const baseURL = sandboxUrl ? llmProxyUrl(sandboxUrl, host.providerID) : host.endpoint.baseURL
+  return { ref, providerID: host.providerID, model, baseURL, context: Number(info.context) || 0 }
 }
 
 /**
@@ -138,7 +171,7 @@ export function normalizeSearch(input, current) {
 }
 
 /** opencode.json with clank's subagent, search and compaction settings applied; the rest is kept. */
-export function featureConfig(config, { subagents, search, compaction, endpoint, providerID, refs = [] }) {
+export function featureConfig(config, { subagents, search, compaction, endpoint, providerID, refs = [], reader }) {
   const models = endpoint?.models ?? []
   // Picks are "<providerID>/<model>" of any endpoint (or, from before, a bare id of the first one).
   const known = new Set(refs)
@@ -148,6 +181,8 @@ export function featureConfig(config, { subagents, search, compaction, endpoint,
   const searxng = search.provider === "searxng" && Boolean(search.searxngURL)
   const top = (config.permissions ?? []).filter((r) => !ours(r))
   if (!subagents.enabled) top.push(DENY_SUBAGENT)
+  // The last matching rule wins: explore alone stays allowed when it runs on the reader.
+  if (!subagents.enabled && reader) top.push(ALLOW_EXPLORE)
   if (!searxng) top.push(DENY_SEARXNG)
   if (top.length) next.permissions = top
   else delete next.permissions
@@ -164,16 +199,24 @@ export function featureConfig(config, { subagents, search, compaction, endpoint,
       else delete agents[id]
     }
   }
-  // Code agents: without the tools in CODE_DROPPED.
+  // Code agents: 0.4.31's denies of CODE_DROPPED taken back (efficiency mode drops them per request now).
   for (const id of CODE_AGENTS) {
-    const kept = (agents[id]?.permissions ?? []).filter((r) => !ours(r))
-    agents[id] = { ...(agents[id] ?? {}), permissions: [...kept, ...CODE_DROPPED.map((action) => ({ action, resource: "*", effect: "deny" }))] }
+    if (!agents[id]?.permissions) continue
+    const kept = agents[id].permissions.filter((r) => !ours(r))
+    if (kept.length) agents[id] = { ...agents[id], permissions: kept }
+    else {
+      const { permissions: _, ...rest } = agents[id]
+      if (Object.keys(rest).length) agents[id] = rest
+      else delete agents[id]
+    }
   }
   // The subagents' model: set when picked, removed when clank set it before and it isn't any more.
+  // Explore runs on the self-hosted reader when there is one: reading code costs no paid input there.
   const wanted = subagents.enabled ? resolve(subagents.model) : undefined
   for (const id of SUBAGENT_AGENTS) {
     const a = { ...(agents[id] ?? {}) }
-    if (wanted) a.model = wanted
+    const pick = id === "explore" && reader ? reader.ref : wanted
+    if (pick) a.model = pick
     else if (clanks(a.model)) delete a.model
     if (Object.keys(a).length) agents[id] = a
     else delete agents[id]
@@ -206,14 +249,27 @@ export function featureConfig(config, { subagents, search, compaction, endpoint,
  * What the server's context strategy file holds: the strategy, and the provider ids of
  * self-hosted endpoints (the ones "auto" trims).
  */
-export function contextTrimFile(compaction, endpoints = []) {
+export function contextTrimFile(compaction, endpoints = [], reader) {
   const strategy = COMPACTION.strategies.includes(compaction?.strategy) ? compaction.strategy : "auto"
   const local = endpoints.filter(({ endpoint }) => endpoint?.baseURL && endpointHosting(endpoint) === "self").map(({ providerID }) => providerID)
   const count = (value, fallback) => (Number.isInteger(value) && value >= 0 ? value : fallback)
   const budget = count(compaction?.budget, COMPACTION.budget.default)
   const promptBudget = count(compaction?.promptBudget, COMPACTION.promptBudget.default)
-  return JSON.stringify({ strategy, local, budget, promptBudget }) + "\n"
+  // Input token efficiency mode (patches/0011): its endpoints, what each takes in place of earlier reasoning, and the reader.
+  const inMode = endpoints.filter(({ endpoint }) => endpoint?.baseURL && endpoint.efficiency)
+  const efficient = inMode.map(({ providerID }) => providerID)
+  const replay = Object.fromEntries(
+    inMode.flatMap(({ providerID, endpoint }) =>
+      Object.entries(endpoint.replay ?? {})
+        .filter(([, r]) => REPLAY_MODES.includes(r?.mode))
+        .map(([model, r]) => [`${providerID}/${model}`, r.mode]),
+    ),
+  )
+  const read = reader ? { reader: { baseURL: reader.baseURL, model: reader.model, context: reader.context } } : {}
+  return JSON.stringify({ strategy, local, budget, promptBudget, efficient, replay, ...read }) + "\n"
 }
 
 /** What the server's subagent limit file holds. */
-export const subagentLimitFile = (subagents) => JSON.stringify({ max: subagents.enabled ? subagents.max : 0 }) + "\n"
+/** With subagents off, `exploreOnly` (explore on the reader) still lets two run at once. */
+export const subagentLimitFile = (subagents, exploreOnly = false) =>
+  JSON.stringify({ max: subagents.enabled ? subagents.max : exploreOnly ? 2 : 0 }) + "\n"

@@ -25,6 +25,7 @@ import { Readable } from "node:stream"
 import { normalizeAddress } from "./netguard.mjs"
 import { endpointHosting, parseUrl } from "./settings.mjs"
 import { meter } from "./usage.mjs"
+import { inputBreakdown, requestCopy } from "./efficiency.mjs"
 
 const HOP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authorization", "transfer-encoding", "upgrade", "te", "trailer", "host", "content-length"])
 // Never forwarded from the sandbox: credentials are the gateway's to add.
@@ -115,12 +116,14 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, f
     const controller = new AbortController()
     res.on("close", () => controller.abort())
     let up
+    const hasBody = req.method !== "GET" && req.method !== "HEAD"
+    // A model call's request is copied as it goes, so its input can be split up (efficiency.mjs) once the usage is in.
+    const copy = usage && r.kind === "llm" && hasBody && METERED.test(r.target.pathname) ? requestCopy() : undefined
     try {
-      const hasBody = req.method !== "GET" && req.method !== "HEAD"
       up = await fetchImpl(r.target, {
         method: req.method,
         headers,
-        body: hasBody ? Readable.toWeb(req) : undefined,
+        body: hasBody ? Readable.toWeb(copy ? req.pipe(copy.stream) : req) : undefined,
         duplex: hasBody ? "half" : undefined,
         redirect: "manual",
         signal: controller.signal,
@@ -141,7 +144,9 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, f
       // Counted as it streams by: nothing is held back or kept but the usage numbers.
       const kind = /event-stream/.test(up.headers.get("content-type") ?? "") ? "sse" : "json"
       const local = endpointHosting(r.endpoint) === "self"
-      const counted = meter(kind, (u, model) => usage.record({ providerID: r.endpoint.providerID, model, local, usage: u }))
+      const counted = meter(kind, (u, model) =>
+        usage.record({ providerID: r.endpoint.providerID, model, local, usage: u, breakdown: u && copy ? inputBreakdown(copy.body(), u.input) : undefined }),
+      )
       return body.pipe(counted).on("error", () => res.destroy()).pipe(res)
     }
     body.pipe(res)

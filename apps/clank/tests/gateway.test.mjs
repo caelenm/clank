@@ -715,7 +715,7 @@ test("features: settings validate, SearXNG joins the allowlist, the limit file f
 
 test("compaction: settings validate, and the summary model is the cheapest that fits", async () => {
   const { normalizeCompaction, compactionModel } = await import("../gateway/features.mjs")
-  assert.deepEqual(defaults().compaction, { auto: true, percent: 90, model: "", strategy: "auto", budget: 24000, promptBudget: 300000 })
+  assert.deepEqual(defaults().compaction, { auto: true, percent: 90, model: "", strategy: "auto", budget: 24000, promptBudget: 300000, reader: "" })
   const current = defaults().compaction
   assert.deepEqual(normalizeCompaction({}, current), current)
   assert.equal(normalizeCompaction({ auto: false }, current).auto, false)
@@ -796,7 +796,7 @@ test("settings: compaction is saved and reaches opencode.json", () => {
   })
   assert.equal(read().agents.compaction.model, "clank/small", "automatic: the cheapest by input rate")
   s.setCompaction({ percent: 80, model: "big" })
-  assert.deepEqual(s.get().compaction, { auto: true, percent: 80, model: "big", strategy: "auto", budget: 24000, promptBudget: 300000 })
+  assert.deepEqual(s.get().compaction, { auto: true, percent: 80, model: "big", strategy: "auto", budget: 24000, promptBudget: 300000, reader: "" })
   assert.equal(read().compaction.buffer, "20%")
   assert.deepEqual(read().compaction.keep, { tokens: 20000 })
   assert.equal(read().agents.compaction.model, "clank/big")
@@ -1516,7 +1516,7 @@ test("settings: an older settings.json without chatModel or a context strategy l
   const s = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, log: {} })
   assert.equal(s.get().chatModel, "")
   assert.equal(s.get().defaultModel, "clank/qwen")
-  assert.deepEqual(s.get().compaction, { auto: true, percent: 80, model: "", strategy: "auto", budget: 24000, promptBudget: 300000 })
+  assert.deepEqual(s.get().compaction, { auto: true, percent: 80, model: "", strategy: "auto", budget: 24000, promptBudget: 300000, reader: "" })
 })
 
 test("compaction strategy: validated, and the server's file lists only self-hosted endpoints", async () => {
@@ -1531,16 +1531,16 @@ test("compaction strategy: validated, and the server's file lists only self-host
     { providerID: "clank-lan", endpoint: { baseURL: "http://192.168.1.9:1234/v1", hosting: "remote" } },
     { providerID: "clank-empty", endpoint: { baseURL: "" } },
   ]
-  assert.deepEqual(JSON.parse(contextTrimFile({ strategy: "trim" }, endpoints)), { strategy: "trim", local: ["clank", "clank-box"], budget: 24000, promptBudget: 300000 })
+  assert.deepEqual(JSON.parse(contextTrimFile({ strategy: "trim" }, endpoints)), { strategy: "trim", local: ["clank", "clank-box"], budget: 24000, promptBudget: 300000, efficient: [], replay: {} })
   assert.equal(JSON.parse(contextTrimFile({}, [])).strategy, "auto")
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-trimfile-"))
   const s = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, log: {} })
   s.setEndpoints({ endpoints: [{ name: "Ollama", baseURL: "http://ollama:11434/v1", models: [{ id: "qwen" }] }, { id: "or", name: "OR", baseURL: "https://openrouter.ai/api/v1", models: [{ id: "x" }] }] })
   const read = () => JSON.parse(fs.readFileSync(`${dir}/config/clank/context.json`, "utf8"))
-  assert.deepEqual(read(), { strategy: "auto", local: ["clank"], budget: 24000, promptBudget: 300000 })
+  assert.deepEqual(read(), { strategy: "auto", local: ["clank"], budget: 24000, promptBudget: 300000, efficient: [], replay: {} })
   s.setCompaction({ strategy: "summarize" })
-  assert.deepEqual(read(), { strategy: "summarize", local: ["clank"], budget: 24000, promptBudget: 300000 })
+  assert.deepEqual(read(), { strategy: "summarize", local: ["clank"], budget: 24000, promptBudget: 300000, efficient: [], replay: {} })
 })
 
 test("input budgets: validated, 0 turns one off, and the server's file carries them", async () => {
@@ -1552,7 +1552,7 @@ test("input budgets: validated, 0 turns one off, and the server's file carries t
   for (const bad of [7999, 1000001, -1, 24000.5, "lots", null]) assert.throws(() => normalizeCompaction({ budget: bad }, current), /Input per request/)
   for (const ok of [0, 20000, 300000, 20000000]) assert.equal(normalizeCompaction({ promptBudget: ok }, current).promptBudget, ok)
   for (const bad of [19999, 20000001, -5, "x"]) assert.throws(() => normalizeCompaction({ promptBudget: bad }, current), /Input per prompt/)
-  assert.deepEqual(JSON.parse(contextTrimFile({ strategy: "auto", budget: 0, promptBudget: 0 }, [])), { strategy: "auto", local: [], budget: 0, promptBudget: 0 })
+  assert.deepEqual(JSON.parse(contextTrimFile({ strategy: "auto", budget: 0, promptBudget: 0 }, [])), { strategy: "auto", local: [], budget: 0, promptBudget: 0, efficient: [], replay: {} })
   // Settings saved before the budgets existed get the defaults.
   assert.equal(JSON.parse(contextTrimFile({ strategy: "auto" }, [])).budget, 24000)
 
@@ -1562,6 +1562,56 @@ test("input budgets: validated, 0 turns one off, and the server's file carries t
   const file = JSON.parse(fs.readFileSync(`${dir}/config/clank/context.json`, "utf8"))
   assert.equal(file.budget, 32000)
   assert.equal(file.promptBudget, 0)
+})
+
+test("efficiency mode: per endpoint, off by default; the server's file names its endpoints, their replay and the reader", async () => {
+  const { contextTrimFile, readerModel } = await import("../gateway/features.mjs")
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-efficiency-"))
+  const s = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, sandboxUrl: "http://clank-gateway:8090", log: {} })
+  const read = () => JSON.parse(fs.readFileSync(`${dir}/config/clank/context.json`, "utf8"))
+  const opencode = () => JSON.parse(fs.readFileSync(`${dir}/config/opencode/opencode.json`, "utf8"))
+  const limit = () => JSON.parse(fs.readFileSync(`${dir}/config/clank/subagents.json`, "utf8")).max
+  const endpoints = [
+    { name: "Paid", baseURL: "https://api.example.com/v1", models: [{ id: "deepseek-v4", context: 393216 }, { id: "glm" }] },
+    { id: "box", name: "Box", baseURL: "http://ollama:11434/v1", models: [{ id: "qwen-coder", context: 32768 }] },
+  ]
+  s.setEndpoints({ endpoints })
+  assert.equal(s.endpoints()[0].efficiency, false)
+  assert.deepEqual(read().efficient, [])
+  // Turned on: the endpoint is named; no replay until the gateway asked.
+  s.setEndpoints({ endpoints: [{ ...endpoints[0], id: "clank", efficiency: true }, endpoints[1]] })
+  assert.deepEqual(read().efficient, ["clank"])
+  assert.deepEqual(read().replay, {})
+  // Per model: each answers for itself.
+  s.setReplay("clank", "deepseek-v4", { mode: "placeholder", reason: "the endpoint refused empty" })
+  s.setReplay("clank", "glm", { mode: "empty", reason: "the endpoint took it" })
+  assert.deepEqual(read().replay, { "clank/deepseek-v4": "placeholder", "clank/glm": "empty" })
+  assert.equal(s.endpoints()[0].replay["deepseek-v4"].mode, "placeholder")
+  assert.throws(() => s.setReplay("clank", "glm", { mode: "lots" }), /empty, placeholder or full/)
+  assert.throws(() => s.setReplay("clank", "nope", { mode: "full" }), /No such model/)
+  assert.throws(() => s.setReplay("nope", "glm", { mode: "full" }), /No such endpoint/)
+  // Saving the endpoint again (efficiency not sent) keeps both; a model that goes takes its answer; a new URL asks again.
+  s.setEndpoints({ endpoints: [{ ...endpoints[0], id: "clank", models: [{ id: "deepseek-v4", context: 393216 }] }, endpoints[1]] })
+  assert.equal(s.endpoints()[0].efficiency, true)
+  assert.deepEqual(Object.keys(s.endpoints()[0].replay), ["deepseek-v4"])
+  s.setEndpoints({ endpoints: [{ ...endpoints[0], id: "clank", baseURL: "https://api2.example.com/v1" }, endpoints[1]] })
+  assert.equal(s.endpoints()[0].replay, undefined)
+  // The reader: a self-hosted endpoint's model only.
+  assert.throws(() => s.setCompaction({ reader: "clank/deepseek-v4" }), /self-hosted/)
+  assert.equal(read().reader, undefined)
+  assert.equal(limit(), 0)
+  s.setCompaction({ reader: "clank-box/qwen-coder" })
+  assert.deepEqual(read().reader, { baseURL: "http://clank-gateway:8090/llm/clank-box", model: "qwen-coder", context: 32768 })
+  assert.equal(opencode().agents.explore.model, "clank-box/qwen-coder")
+  assert.equal(limit(), 2, "explore may run with subagents off")
+  // Turned off: everything as before, the reader too.
+  s.setEndpoints({ endpoints: [{ ...endpoints[0], id: "clank", efficiency: false }, endpoints[1]] })
+  assert.deepEqual(read().efficient, [])
+  assert.equal(read().reader, undefined)
+  assert.equal(opencode().agents?.explore, undefined)
+  assert.equal(limit(), 0)
+  assert.equal(readerModel({ reader: "clank-box/qwen-coder" }, []), undefined)
+  assert.deepEqual(JSON.parse(contextTrimFile({}, [{ providerID: "x", endpoint: { baseURL: "", efficiency: true } }])).efficient, [])
 })
 
 test("settings: a runtime window from the endpoint shrinks a stored context, never grows it", () => {
@@ -1880,20 +1930,42 @@ test("a skill that requires a connector says what's missing until it's set up", 
   assert.equal(s.list().find((p) => p.id === "pm").skills[1].needs, undefined, "a skill without requires is as it was")
 })
 
-test("Code agents leave out clank tools a coding turn rarely needs; Chat keeps them; applying twice changes nothing", async () => {
+test("Code agents: 0.4.31's denies of the rarely needed clank tools are taken back (efficiency mode drops them per request); explore runs on the reader", async () => {
   const { featureConfig, CODE_DROPPED } = await import("../gateway/features.mjs")
+  const deny = (action) => ({ action, resource: "*", effect: "deny" })
   const base = {
-    agents: { build: { permissions: [{ action: "notes_*", resource: "*", effect: "deny" }] }, chat: { permissions: [{ action: "clank_*", resource: "*", effect: "allow" }] } },
+    agents: {
+      build: { permissions: [deny("notes_*"), ...CODE_DROPPED.map(deny)] },
+      plan: { permissions: CODE_DROPPED.map(deny) },
+      chat: { permissions: [{ action: "clank_*", resource: "*", effect: "allow" }] },
+    },
   }
   const opts = { subagents: { enabled: false }, search: { provider: "builtin" }, compaction: undefined, endpoint: { models: [] }, providerID: "clank" }
   const once = featureConfig(base, opts)
-  for (const id of ["build", "plan"]) {
-    const denied = once.agents[id].permissions.filter((r) => r.effect === "deny").map((r) => r.action)
-    for (const tool of CODE_DROPPED) assert.ok(denied.includes(tool), `${id} denies ${tool}`)
-  }
-  // A user's or MCP scoping's own rule stays, before clank's.
-  assert.deepEqual(once.agents.build.permissions[0], { action: "notes_*", resource: "*", effect: "deny" })
+  // A user's or MCP scoping's own rule stays; clank's old denies go.
+  assert.deepEqual(once.agents.build.permissions, [deny("notes_*")])
+  assert.equal(once.agents.plan, undefined)
   assert.ok(!once.agents.chat.permissions.some((r) => CODE_DROPPED.includes(r.action)))
   assert.deepEqual(featureConfig(once, opts), once)
   assert.ok(!CODE_DROPPED.includes("clank_share_file") && !CODE_DROPPED.includes("clank_env_status") && !CODE_DROPPED.includes("clank_file_outline"))
+
+  // With a reader (efficiency mode), explore runs on it, allowed even with subagents off; general stays denied.
+  const reader = { ref: "clank-ollama/qwen-coder", providerID: "clank-ollama", model: "qwen-coder", baseURL: "http://x/llm/clank-ollama", context: 32768 }
+  const withReader = featureConfig(base, { ...opts, reader })
+  assert.equal(withReader.agents.explore.model, "clank-ollama/qwen-coder")
+  assert.equal(withReader.agents.general, undefined)
+  assert.deepEqual(
+    withReader.permissions.filter((r) => r.action === "subagent"),
+    [deny("subagent"), { action: "subagent", resource: "explore", effect: "allow" }],
+  )
+  assert.deepEqual(featureConfig(withReader, { ...opts, reader }), withReader)
+  // Turned off again: the allow and the model go.
+  const off = featureConfig(withReader, opts)
+  assert.deepEqual(off.permissions.filter((r) => r.action === "subagent"), [deny("subagent")])
+  assert.equal(off.agents.explore, undefined)
+  // Subagents on with their own model: general keeps it, explore takes the reader.
+  const on = featureConfig(base, { ...opts, subagents: { enabled: true, model: "clank/big" }, reader, refs: ["clank/big"] })
+  assert.equal(on.agents.general.model, "clank/big")
+  assert.equal(on.agents.explore.model, "clank-ollama/qwen-coder")
+  assert.ok(!(on.permissions ?? []).some((r) => r.action === "subagent"))
 })
