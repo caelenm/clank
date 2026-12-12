@@ -1,5 +1,5 @@
 diff --git a/packages/core/src/plugin/context-trim.ts b/packages/core/src/plugin/context-trim.ts
-index 4e275e4..decdfdb 100644
+index 6d5cadb..d41d571 100644
 --- a/packages/core/src/plugin/context-trim.ts
 +++ b/packages/core/src/plugin/context-trim.ts
 @@ -104,7 +104,7 @@ export const Plugin = define({
@@ -11,7 +11,7 @@ index 4e275e4..decdfdb 100644
          const size = yield* window(event)
          const overhead =
            event.system.reduce((n, part) => n + ContextTrim.tokens(part.text), 0) +
-@@ -124,6 +124,8 @@ export const Plugin = define({
+@@ -125,6 +125,8 @@ export const Plugin = define({
          if (out.state) states.set(event.sessionID, out.state)
          else states.delete(event.sessionID)
          ContextTrim.lastEstimate.set(event.sessionID, out.size)
@@ -21,10 +21,10 @@ index 4e275e4..decdfdb 100644
          if (ContextTrim.isOverfull(out.size * ratio, size)) ContextTrim.overfull.add(event.sessionID)
          else ContextTrim.overfull.delete(event.sessionID)
 diff --git a/packages/core/src/session/context-trim.ts b/packages/core/src/session/context-trim.ts
-index cdf45f5..f00fd21 100644
+index 8997dbb..887dd12 100644
 --- a/packages/core/src/session/context-trim.ts
 +++ b/packages/core/src/session/context-trim.ts
-@@ -145,6 +145,66 @@ export const STEADY: Mode = { trigger: 1, target: 0.8, minFullSteps: 1, stubText
+@@ -147,6 +147,66 @@ export const STEADY: Mode = { trigger: 0.95, target: 0.8, minFullSteps: 1, stubT
  
  export const modeFor = (providerID: string, s: Settings = settings()): Mode => (isLocal(providerID, s) || !s.budget ? BATCH : STEADY)
  

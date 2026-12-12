@@ -31,6 +31,23 @@ endpoint() { # hosting [window]
 }
 new_chat() { api POST /api/session '{"location":{"directory":"/workspace/.chats"},"agent":"chat_offline","model":{"id":"mock-free","providerID":"clank"},"metadata":{"clankSurface":"chat"}}' | json '(j.data ?? j).id'; }
 prompt() { api POST "/api/session/$1/prompt" "$(node -e 'console.log(JSON.stringify({text: process.argv[1]}))' "$2")" >/dev/null; }
+# Waits until the server answers a chat turn again: a settings change reloads opencode's locations, and a
+# turn sent while that settles can fail, which would leave two user messages side by side.
+settle() {
+  for _ in $(seq 1 30); do
+    local s
+    s=$(new_chat)
+    prompt "$s" "ready?"
+    for _ in $(seq 1 15); do
+      f=$(api GET "/api/session/$s/message?type=assistant&limit=5&order=asc" | json '(j.data.find(m=>m.finish)||{}).finish ?? ""')
+      [ "$f" = stop ] && return 0
+      [ -n "$f" ] && break
+      sleep 1
+    done
+    sleep 1
+  done
+  fail "the server didn't answer after the settings change"
+}
 # Waits until the session has $2 finished replies.
 replies() {
   for _ in $(seq 1 90); do
@@ -68,14 +85,15 @@ facts() {
 [ -n "$LLM" ] || { echo "the test stack isn't running (dev/test-stack.sh up)"; exit 1; }
 
 echo "1. Settings: chat and code defaults, and the strategy file"
-api PUT /clank/api/compaction '{"strategy":"auto"}' >/dev/null
+api PUT /clank/api/compaction '{"strategy":"auto","budget":24000,"promptBudget":300000}' >/dev/null
 endpoint self
+settle
 s=$(api GET /clank/api/settings)
 [ "$(echo "$s" | json 'j.chatModel')" = clank/mock-free ] && [ "$(echo "$s" | json 'j.defaultModel')" = clank/mock-priced ] && pass "chat and code defaults are saved apart" || fail "settings: $(echo "$s" | json 'JSON.stringify({d:j.defaultModel,c:j.chatModel})')"
 model=$(docker exec "$SERVER" sh -c 'cat /config/opencode/opencode.json' | json 'j.model')
 [ "$model" = clank/mock-priced ] && pass "opencode's own model is the code default" || fail "opencode.json model: $model"
 file=$(docker exec "$SERVER" sh -c 'cat "$OPENCODE_CONTEXT_TRIM_FILE"' 2>&1)
-[ "$file" = '{"strategy":"auto","local":["clank"]}' ] && pass "the server reads the strategy: $file" || fail "strategy file: $file"
+[ "$file" = '{"strategy":"auto","local":["clank"],"budget":24000,"promptBudget":300000}' ] && pass "the server reads the strategy: $file" || fail "strategy file: $file"
 
 echo "2. A long chat on a self-hosted endpoint"
 clear_requests
@@ -131,18 +149,23 @@ calls=$(requests | grep -c . || true)
 echo "5. A remote endpoint (Automatic) with no input budget: nothing is trimmed"
 endpoint remote
 api PUT /clank/api/compaction '{"budget":0}' >/dev/null
+settle
 file=$(docker exec "$SERVER" sh -c 'cat "$OPENCODE_CONTEXT_TRIM_FILE"')
 [ "$file" = '{"strategy":"auto","local":[],"budget":0,"promptBudget":300000}' ] && pass "no self-hosted endpoints listed, no budget" || fail "strategy file: $file"
 clear_requests
 sid=$(new_chat)
 for i in $(seq 1 9); do prompt "$sid" "$(turn_text "$i")"; replies "$sid" "$i" || { fail "no reply to turn $i"; break; }; done
-last=$(facts | tail -1 | json 'JSON.stringify({t:j.trimmed,n:j.markers.length})')
-[ "$last" = '{"t":false,"n":9}' ] && pass "the 9th request has all 9 turns" || fail "remote: $last"
+# The request that carries the newest turn. Not simply the last one logged: with no budget a remote endpoint still
+# summarizes, and opencode's background summary (precompute) of an earlier turn can reach the model after it.
+newest() { facts | node -e 'const all=require("fs").readFileSync(0,"utf8").split("\n").filter(Boolean).map(JSON.parse);const n=Math.max(...all.map(r=>Number(r.last)||0));const r=all.filter(r=>Number(r.last)===n).at(-1);console.log(JSON.stringify({t:r.trimmed,n:r.markers.length,markers:r.markers,roles:r.messages.map(m=>m.role[0]).join("")}))'; }
+last=$(newest | json 'JSON.stringify({t:j.t,n:j.n})')
+[ "$last" = '{"t":false,"n":9}' ] && pass "the 9th request has all 9 turns" || fail "remote: $(newest) finishes: $(api GET "/api/session/$sid/message?type=assistant&limit=50&order=asc" | json 'j.data.map(m=>m.finish).join(",")')"
 
 echo "5b. The same on a 200k-window remote model with an input budget of 12,000 tokens per request"
 BUDGET=12000
 endpoint remote 200000
 api PUT /clank/api/compaction "{\"budget\":$BUDGET}" >/dev/null
+settle
 file=$(docker exec "$SERVER" sh -c 'cat "$OPENCODE_CONTEXT_TRIM_FILE"')
 [ "$file" = "{\"strategy\":\"auto\",\"local\":[],\"budget\":$BUDGET,\"promptBudget\":300000}" ] && pass "the budget reaches the server" || fail "strategy file: $file"
 clear_requests
@@ -168,6 +191,7 @@ echo "5c. An input limit per prompt ends a long tool loop, and the gateway count
 DIR=/workspace/local/trim
 docker exec "$SERVER" sh -c "mkdir -p $DIR && node -e 'for(let i=1;i<=6000;i++)console.log(\"line \"+String(i).padStart(5,\"0\")+\" of big.txt \"+\"x\".repeat(60))' > $DIR/big.txt"
 api PUT /clank/api/compaction '{"budget":24000,"promptBudget":20000}' >/dev/null
+settle
 before=$(api GET /clank/api/tokens | json 'j.week.input')
 limit_sid=$(api POST /api/session "{\"location\":{\"directory\":\"$DIR\"},\"agent\":\"build\",\"model\":{\"id\":\"mock-priced\",\"providerID\":\"clank\"}}" | json '(j.data ?? j).id')
 steps=$(node -e 'for(let k=0;k<24;k++)console.log(`#tool read ${JSON.stringify({path:process.argv[1]+"/big.txt",offset:k*200+1,limit:200})}`)' "$DIR")
@@ -191,6 +215,7 @@ after=$(api GET /clank/api/tokens | json 'j.week.input')
 api PUT /clank/api/compaction '{"budget":24000,"promptBudget":300000}' >/dev/null
 
 endpoint self
+settle
 echo "6. One long request: 24 steps reading a big file in a Code session"
 DIR=/workspace/local/trim
 docker exec "$SERVER" sh -c "mkdir -p $DIR && node -e 'for(let i=1;i<=6000;i++)console.log(\"line \"+String(i).padStart(5,\"0\")+\" of big.txt \"+\"x\".repeat(60))' > $DIR/big.txt"
