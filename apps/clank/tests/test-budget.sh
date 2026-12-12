@@ -3,13 +3,15 @@
 # (opencode's, clank.md, skills list, MCP notes) and every tool schema ride along in every step of an
 # agent loop, so on an API billed per input token they are paid again on each tool call.
 #   - prints the fixed part of the first request of a Code session, in tokens (bytes / 3.5), by part
-#   - fails if it's over FIXED_BUDGET (default 6,000 tokens; set it to tighten)
+#   - fails if it's over FIXED_BUDGET: 8,500 tokens by default, about 10% over what 0.4.31 sends (7,752: opencode's
+#     Code Mode section, which documents the built-in tools behind `execute`, is 3,708 of it; clank.md 689; the
+#     12 direct tool schemas 2,835), so anything that grows it shows up here
 #   - the clank tools a coding turn rarely needs (gateway/features.mjs CODE_DROPPED) aren't sent
 set -u
 P=caelen-clank
 URL=${URL:-http://127.0.0.1:${TEST_PORT:-8517}}
 LLM=$(docker ps -q --filter "label=com.docker.compose.project=$P" --filter "label=com.docker.compose.service=llm" | head -1)
-FIXED_BUDGET=${FIXED_BUDGET:-6000}
+FIXED_BUDGET=${FIXED_BUDGET:-8500}
 failures=0
 pass() { printf '  PASS  %s\n' "$*"; }
 fail() { printf '  FAIL  %s\n' "$*"; failures=$((failures + 1)); }

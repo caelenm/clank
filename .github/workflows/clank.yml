@@ -61,7 +61,7 @@ jobs:
       - name: Gateway
         run: |
           docker run --rm -v "$PWD/apps/clank:/w" -w /w node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 \
-            node --test tests/gateway.test.mjs tests/storage.test.mjs tests/kiwix.test.mjs tests/outline.test.mjs tests/browser-view.test.mjs tests/pwa.test.mjs tests/redact.test.mjs tests/localauth.test.mjs tests/sandboxproxy.test.mjs tests/mcp-isolation.test.mjs tests/mcp-oauth.test.mjs
+            node --test tests/gateway.test.mjs tests/storage.test.mjs tests/kiwix.test.mjs tests/outline.test.mjs tests/usage.test.mjs tests/browser-view.test.mjs tests/pwa.test.mjs tests/redact.test.mjs tests/localauth.test.mjs tests/sandboxproxy.test.mjs tests/mcp-isolation.test.mjs tests/mcp-oauth.test.mjs
       - name: Session worktrees (real git)
         run: |
           docker run --rm -v "$PWD/apps/clank:/w" -w /w node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 \
