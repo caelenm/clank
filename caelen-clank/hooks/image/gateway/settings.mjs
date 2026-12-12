@@ -12,7 +12,8 @@
 // or widen its own network access. (Without a sandbox URL, in tests, keys and git credentials are
 // in /config as before 0.4.25.)
 import fs from "node:fs"
-import { contextTrimFile, featureConfig, normalizeCompaction, normalizeSearch, normalizeSubagents, subagentLimitFile } from "./features.mjs"
+import { REPLAY_MODES } from "./efficiency.mjs"
+import { contextTrimFile, featureConfig, normalizeCompaction, normalizeSearch, normalizeSubagents, readerModel, subagentLimitFile } from "./features.mjs"
 import path from "node:path"
 import crypto from "node:crypto"
 
@@ -65,9 +66,11 @@ export const defaults = () => ({
   // model that writes the summary ("" for automatic: the cheapest by input rate). `strategy`:
   // "auto" trims self-hosted endpoints' history with no model call and summarizes remote ones';
   // "trim" or "summarize" does that everywhere (OPENCODE_CONTEXT_TRIM_FILE, patches/0007).
-  // `budget` and `promptBudget` cap input tokens for remote endpoints, per request and per prompt
-  // (patches/0008 to 0010); 0 turns one off.
-  compaction: { auto: true, percent: 90, model: "", strategy: "auto", budget: 24000, promptBudget: 300000 },
+  // `budget` and `promptBudget` cap input tokens per request and per prompt for remote endpoints in
+  // input token efficiency mode (an opt-in per endpoint, `efficiency`; patches/0008 to 0011); 0
+  // turns one off. `reader`: a self-hosted model ("<providerID>/<model>") that reads big tool
+  // results for them and runs the explore subagent ("" for none).
+  compaction: { auto: true, percent: 90, model: "", strategy: "auto", budget: 24000, promptBudget: 300000, reader: "" },
   // Settings → Model endpoints → Usage: a weekly input-token allowance to show spending against
   // (0 = none), and the weekday it resets on (0 = Sunday … 6 = Saturday, UTC).
   usage: { weeklyCap: 0, resetDay: 1 },
@@ -756,6 +759,8 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
       name: endpoint.name,
       baseURL: endpoint.baseURL,
       hosting: endpointHosting(endpoint),
+      efficiency: Boolean(endpoint.efficiency),
+      ...(endpoint.replay ? { replay: endpoint.replay } : {}),
       headers: endpoint.headers ?? {},
       models: endpoint.models ?? [],
       hasKey: fs.existsSync(keyFile),
@@ -770,6 +775,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
     const p = state.personalization
     const providers = allEndpoints().map(({ providerID, endpoint, keyFile }) => ({ providerID, endpoint, keyFile }))
     const merged = rememberRule(mergeProviders(current, providers, state.defaultModel, state.smallModel, sandboxUrl), p.useMemories && p.agentMemories)
+    const reader = readerModel(state.compaction, allEndpoints(), sandboxUrl)
     const withFeatures = featureConfig(merged, {
       subagents: state.subagents,
       search: state.search,
@@ -777,10 +783,11 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
       endpoint: state.endpoint,
       providerID: PROVIDER_ID,
       refs: allRefs(),
+      reader,
     })
     writeFileAtomic(opencodeFile, JSON.stringify(withFeatures, null, 2) + "\n")
-    writeFileAtomic(subagentsFile, subagentLimitFile(state.subagents))
-    writeFileAtomic(contextFile, contextTrimFile(state.compaction, allEndpoints()))
+    writeFileAtomic(subagentsFile, subagentLimitFile(state.subagents, Boolean(reader)))
+    writeFileAtomic(contextFile, contextTrimFile(state.compaction, allEndpoints(), reader))
   }
 
   return {
@@ -810,8 +817,21 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
       writeOpencode()
       writeEgress()
     },
+    /** What one model of an endpoint took in place of earlier steps' reasoning (efficiency.mjs probeReasoning). */
+    setReplay(endpointId, model, replay) {
+      const id = endpointId === undefined || endpointId === PROVIDER_ID ? PROVIDER_ID : String(endpointId)
+      const target = id === PROVIDER_ID ? state.endpoint : state.endpoints.find((e) => e.id === id)
+      if (!target) throw new UserError("No such endpoint", 404)
+      if (!(target.models ?? []).some((m) => m.id === model)) throw new UserError("No such model on this endpoint", 404)
+      if (!REPLAY_MODES.includes(replay?.mode)) throw new UserError("Replay must be empty, placeholder or full")
+      target.replay = { ...(target.replay ?? {}), [model]: { mode: replay.mode, reason: String(replay.reason ?? "").slice(0, 400), at: new Date().toISOString() } }
+      save()
+      writeOpencode()
+    },
     setCompaction(input) {
-      state.compaction = normalizeCompaction(input, state.compaction, [...state.endpoint.models, ...allRefs().map((ref) => ({ ref }))])
+      const self = allEndpoints().filter(({ endpoint }) => endpoint.baseURL && endpointHosting(endpoint) === "self")
+      const selfRefs = self.flatMap(({ providerID, endpoint }) => (endpoint.models ?? []).filter((m) => m.id).map((m) => `${providerID}/${m.id}`))
+      state.compaction = normalizeCompaction(input, state.compaction, [...state.endpoint.models, ...allRefs().map((ref) => ({ ref }))], selfRefs)
       save()
       writeOpencode()
     },
@@ -1054,11 +1074,20 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
           else fs.rmSync(file, { force: true })
         } else if (raw.clearKey) fs.rmSync(file, { force: true })
         const hosting = raw.hosting === "self" || raw.hosting === "remote" ? raw.hosting : current.hosting
+        const href = url ? url.href.replace(/\/+$/, "") : ""
+        // Input token efficiency mode, and what the endpoint took in place of earlier reasoning (asked again when its URL changes).
+        const efficiency = raw.efficiency !== undefined ? Boolean(raw.efficiency) : Boolean(current.efficiency)
+        // Per model; a model that is gone takes its answer with it.
+        const ids = new Set(models.map((m) => m.id))
+        const kept = current.baseURL === href ? Object.entries(current.replay ?? {}).filter(([model, r]) => ids.has(model) && REPLAY_MODES.includes(r?.mode)) : []
+        const replay = kept.length ? Object.fromEntries(kept) : undefined
         return {
           id,
           name: String(raw.name ?? current.name ?? "").trim(),
-          baseURL: url ? url.href.replace(/\/+$/, "") : "",
+          baseURL: href,
           ...(hosting ? { hosting } : {}),
+          ...(efficiency ? { efficiency } : {}),
+          ...(replay ? { replay } : {}),
           headers,
           models,
           hasKey: fs.existsSync(file),

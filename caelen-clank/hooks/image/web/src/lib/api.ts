@@ -28,10 +28,16 @@ export type Endpoint = {
   baseURL: string
   /** "self": on your own hardware (green); "remote": someone else's service (yellow). */
   hosting?: "self" | "remote"
+  /** Input token efficiency mode (patches/0011): for APIs that bill input tokens and give output away. */
+  efficiency?: boolean
+  /** What each model took in place of earlier steps' reasoning, asked by the gateway. */
+  replay?: Record<string, Replay>
   headers: Record<string, string>
   models: EndpointModel[]
   hasKey: boolean
 }
+export type Replay = { mode: "empty" | "placeholder" | "full"; reason: string; at?: string }
+export type ReplayResult = (Replay & { model: string }) | { model: string; error: string }
 export type Remote = {
   id: string
   type: "github" | "gitea" | "generic"
@@ -100,6 +106,8 @@ export type Settings = {
     budget?: number
     /** Most input tokens all the steps of one prompt to a remote endpoint may use (patches/0009); 0 = off. */
     promptBudget?: number
+    /** A self-hosted model ("<providerID>/<model>") that reads big tool results and runs explore in efficiency mode. */
+    reader?: string
   }
   /** A weekly input-token allowance to show spending against (0 = none), and the UTC weekday it resets on. */
   usage?: { weeklyCap: number; resetDay: number }
@@ -110,13 +118,18 @@ export type Settings = {
 }
 /** Input tokens spent on remote endpoints, from the gateway's tally of the model calls it relays. */
 export type TokenTotals = { input: number; output: number; cached: number; requests: number }
+/** Where input went: system prompt and tool schemas, the conversation, earlier reasoning sent back, tool results. */
+export type InputBreakdown = { fixed: number; conversation: number; reasoning: number; toolResults: number }
+export type TokenRequest = { at: number; providerID: string; model?: string; local: boolean; input: number; output: number; cached: number; breakdown?: InputBreakdown }
 export type TokenSummary = {
   today: TokenTotals
-  week: TokenTotals & { since: string }
+  week: TokenTotals & { since: string; breakdown?: InputBreakdown }
   weeklyCap: number
   /** This week's input over the allowance, when there is one. */
   share?: number
-  last?: { at: number; providerID: string; model?: string; local: boolean; input: number; output: number; cached: number }
+  last?: TokenRequest
+  /** The last request to a remote endpoint (the reader's calls come between them). */
+  lastRemote?: TokenRequest
   days: { day: string; input: number; output: number; requests: number }[]
 }
 export type InstalledSkill = { plugin: string; pluginTitle: string; name: string; description: string }
@@ -386,8 +399,10 @@ export const gateway = {
   endpointModels: (e: { endpointId?: string; baseURL?: string; apiKey?: string; headers?: Record<string, string> }) =>
     call<{ models: string[]; info?: Record<string, ModelFacts> }>("POST", "/endpoint/models", e),
   refreshModelInfo: () => call<Settings>("POST", "/endpoints/refresh-info"),
+  /** Efficiency mode: ask a saved endpoint what it takes in place of earlier steps' reasoning. */
+  replay: (endpointId: string) => call<{ results: ReplayResult[]; settings: Settings }>("POST", "/endpoint/replay", { endpointId }),
   testEndpoint: (e: { endpointId?: string; model: string; baseURL?: string; apiKey?: string; headers?: Record<string, string> }) =>
-    call<{ ok: boolean; toolCall?: { name: string }; reply?: string; reportsCost: boolean; ms: number }>(
+    call<{ ok: boolean; toolCall?: { name: string }; reply?: string; reportsCost: boolean; ms: number; replay?: ReplayResult }>(
       "POST",
       "/endpoint/test",
       e,

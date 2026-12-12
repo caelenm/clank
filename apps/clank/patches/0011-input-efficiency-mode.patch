@@ -1,0 +1,646 @@
+diff --git a/packages/core/src/plugin/context-trim.ts b/packages/core/src/plugin/context-trim.ts
+index d41d571..872e6fa 100644
+--- a/packages/core/src/plugin/context-trim.ts
++++ b/packages/core/src/plugin/context-trim.ts
+@@ -12,12 +12,13 @@ export * as ContextTrimPlugin from "./context-trim.js"
+  * The trimming itself is in session/context-trim.ts.
+  */
+ 
+-import { ToolFailure } from "@opencode/ai/effect"
++import { SystemPart, ToolFailure } from "@opencode/ai/effect"
+ import { define, type Context } from "@opencode/plugin/effect/plugin"
+ import type { SessionHooks } from "@opencode/plugin/effect/session"
+ import { Effect, Schema } from "effect"
+ import { Permission } from "../permission.js"
+ import { ContextTrim } from "../session/context-trim.js"
++import { Efficiency } from "../session/efficiency.js"
+ import { SessionSearch } from "../session/search.js"
+ import { OptimizePlugin } from "./optimize.js"
+ 
+@@ -104,15 +105,38 @@ export const Plugin = define({
+       Effect.gen(function* () {
+         const s = ContextTrim.settings()
+         const providerID = event.model.providerID
+-        if (!trims(providerID, s)) return void ContextTrim.windows.delete(event.sessionID)
++        // clank (patches/0011): input token efficiency mode, per endpoint. Fewer tools and the step-saving
++        // instructions go in before anything is measured, since they change the request's fixed part.
++        const efficient = ContextTrim.isEfficient(providerID, s)
++        const remote = efficient && !ContextTrim.isLocal(providerID, s)
++        if (remote) Efficiency.remoteSessions.add(event.sessionID)
++        else Efficiency.remoteSessions.delete(event.sessionID)
++        if (efficient) {
++          const task = event.messages.findLast((m) => m.role === "user")
++          const text = task?.content.map((p) => (p.type === "text" ? p.text : "")).join("").trim()
++          if (text) Efficiency.tasks.set(event.sessionID, text)
++          if (Efficiency.CODE_AGENTS.has(event.agent)) for (const name of Efficiency.DROPPED) delete event.tools[name]
++          event.system.push(SystemPart.make(Efficiency.instructions(Boolean(s.reader) && "subagent" in event.tools)))
++        }
++        // Earlier steps' reasoning as the model accepts it ("full" until the gateway has asked it).
++        const mode = s.replay?.[`${providerID}/${event.model.id}`] ?? "full"
++        const original = [...event.messages]
++        const replay = (messages: ReadonlyArray<(typeof event.messages)[number]>) =>
++          remote ? Efficiency.replayReasoning(messages, mode, original) : undefined
++        if (!trims(providerID, s)) {
++          ContextTrim.windows.delete(event.sessionID)
++          const replayed = replay(event.messages)
++          if (replayed) event.messages.splice(0, event.messages.length, ...replayed)
++          return
++        }
+         const size = yield* window(event)
+         const overhead =
+           event.system.reduce((n, part) => n + ContextTrim.tokens(part.text), 0) +
+           ContextTrim.tokens(JSON.stringify(event.tools))
+         // clank (patches/0008): a remote provider is trimmed against its budget, and the window is shrunk by how much
+-        // the provider's tokenizer counts over the estimate, so the budget holds in real tokens. A self-hosted one keeps
++        // the provider's tokenizer counts over the estimate, so the budget holds in real tokens. Any other provider keeps
+         // 0007's sizing unchanged.
+-        const ratio = ContextTrim.isLocal(providerID, s) ? 1 : (ContextTrim.calibration.get(event.sessionID) ?? 1)
++        const ratio = remote ? (ContextTrim.calibration.get(event.sessionID) ?? 1) : 1
+         const target = Math.floor(ContextTrim.windowFor(providerID, size, s) / ratio)
+         const out = ContextTrim.apply({
+           messages: event.messages,
+@@ -125,14 +149,16 @@ export const Plugin = define({
+         if (out.state) states.set(event.sessionID, out.state)
+         else states.delete(event.sessionID)
+         ContextTrim.lastEstimate.set(event.sessionID, out.size)
+-        // clank (patches/0010): fresh tool results in this session are sized to the same window.
+-        ContextTrim.windows.set(event.sessionID, target)
++        // clank (patches/0010): fresh tool results in this session are sized to the same window, in efficiency mode.
++        if (efficient) ContextTrim.windows.set(event.sessionID, target)
++        else ContextTrim.windows.delete(event.sessionID)
+         // Compaction runs on a trimmed provider only when trimming could not make the request fit the model itself.
+         if (ContextTrim.isOverfull(out.size * ratio, size)) ContextTrim.overfull.add(event.sessionID)
+         else ContextTrim.overfull.delete(event.sessionID)
+-        if (!out.trimmed) return
++        const replayed = replay(out.trimmed ? out.messages : event.messages)
++        if (!out.trimmed && !replayed) return
+         // Edit in place: the request is built from this array.
+-        event.messages.splice(0, event.messages.length, ...out.messages)
++        event.messages.splice(0, event.messages.length, ...(replayed ?? out.messages))
+       }).pipe(Effect.catch(() => Effect.void)),
+     )
+ 
+diff --git a/packages/core/src/session/context-trim.ts b/packages/core/src/session/context-trim.ts
+index 887dd12..cf7bfc4 100644
+--- a/packages/core/src/session/context-trim.ts
++++ b/packages/core/src/session/context-trim.ts
+@@ -77,9 +77,35 @@ export interface Settings {
+   readonly budget?: number
+   /** clank (patches/0009): the most input tokens all the steps of one prompt may use before tools are turned off; 0 = no limit. */
+   readonly promptBudget?: number
++  /**
++   * clank (patches/0011): the providers in input token efficiency mode, an opt-in per endpoint. The budgets, the
++   * output caps, reasoning replay, the tool-output reader and the extra instructions apply to these only; every other
++   * provider works as upstream (and 0007) does.
++   */
++  readonly efficient?: ReadonlyArray<string>
++  /**
++   * clank (patches/0011): what each model ("<providerID>/<model>") of an efficient provider accepts in place of
++   * earlier steps' reasoning, as the gateway found by asking it. A model not listed gets "full".
++   */
++  readonly replay?: Readonly<Record<string, Replay>>
++  /** clank (patches/0011): a self-hosted model that reads big tool results for efficient providers. */
++  readonly reader?: Reader
+ }
+ 
+-const NONE: Settings = { strategy: "summarize", local: [], budget: 0, promptBudget: 0 }
++/**
++ * How earlier steps' reasoning goes back to the provider. "full": as it was (the provider needs the original);
++ * "placeholder": one short line in its place; "empty": an empty field (or none).
++ */
++export type Replay = "full" | "placeholder" | "empty"
++export interface Reader {
++  /** OpenAI-compatible base URL (clank's gateway, /llm/<provider>) and model. */
++  readonly baseURL: string
++  readonly model: string
++  /** The reader's context window in tokens; 0 when unknown. */
++  readonly context: number
++}
++
++const NONE: Settings = { strategy: "summarize", local: [], budget: 0, promptBudget: 0, efficient: [] }
+ let cachedSettings: { file: string; mtime: number; settings: Settings } | undefined
+ 
+ /** The settings file, re-read when it changes. A missing or unreadable file leaves everything to compaction. */
+@@ -88,13 +114,35 @@ export function settings(file = process.env.OPENCODE_CONTEXT_TRIM_FILE): Setting
+   try {
+     const mtime = fs.statSync(file).mtimeMs
+     if (cachedSettings?.file === file && cachedSettings.mtime === mtime) return cachedSettings.settings
+-    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { strategy?: unknown; local?: unknown; budget?: unknown; promptBudget?: unknown }
++    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as {
++      strategy?: unknown
++      local?: unknown
++      budget?: unknown
++      promptBudget?: unknown
++      efficient?: unknown
++      replay?: unknown
++      reader?: unknown
++    }
+     const strategy: Strategy = raw.strategy === "trim" || raw.strategy === "summarize" ? raw.strategy : "auto"
+     const local = Array.isArray(raw.local) ? raw.local.filter((x): x is string => typeof x === "string") : []
+     const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0)
+     // A budget too small to hold a system prompt, the tools and one step would trim everything away.
+     const budget = count(raw.budget) && Math.max(MIN_BUDGET, count(raw.budget))
+-    cachedSettings = { file, mtime, settings: { strategy, local, budget, promptBudget: count(raw.promptBudget) } }
++    const efficient = Array.isArray(raw.efficient) ? raw.efficient.filter((x): x is string => typeof x === "string") : []
++    const replay: Record<string, Replay> = {}
++    if (raw.replay && typeof raw.replay === "object")
++      for (const [id, value] of Object.entries(raw.replay as Record<string, unknown>))
++        if (value === "full" || value === "placeholder" || value === "empty") replay[id] = value
++    const r = raw.reader as { baseURL?: unknown; model?: unknown; context?: unknown } | undefined
++    const reader =
++      r && typeof r.baseURL === "string" && /^https?:\/\//.test(r.baseURL) && typeof r.model === "string" && r.model
++        ? { baseURL: r.baseURL.replace(/\/+$/, ""), model: r.model, context: count(r.context) }
++        : undefined
++    cachedSettings = {
++      file,
++      mtime,
++      settings: { strategy, local, budget, promptBudget: count(raw.promptBudget), efficient, replay, ...(reader ? { reader } : {}) },
++    }
+     return cachedSettings.settings
+   } catch {
+     return NONE
+@@ -104,17 +152,29 @@ export function settings(file = process.env.OPENCODE_CONTEXT_TRIM_FILE): Setting
+ /** Whether this provider is a self-hosted endpoint (no per-token cost; a prompt cache worth keeping). */
+ export const isLocal = (providerID: string, s: Settings = settings()) => s.local.includes(providerID)
+ 
++/** clank (patches/0011): whether this provider is in input token efficiency mode. */
++export const isEfficient = (providerID: string, s: Settings = settings()) => (s.efficient ?? []).includes(providerID)
++
++/** clank (patches/0011): the per-request budget for this provider: an efficient remote one's, else none. */
++export const budgetFor = (providerID: string, s: Settings = settings()) =>
++  isEfficient(providerID, s) && !isLocal(providerID, s) ? (s.budget ?? 0) : 0
++
++/** clank (patches/0011): the input limit for one prompt to this provider: an efficient remote one's, else none. */
++export const promptLimitFor = (providerID: string, s: Settings = settings()) =>
++  isEfficient(providerID, s) && !isLocal(providerID, s) ? (s.promptBudget ?? 0) : 0
++
+ /** Whether requests to this provider are trimmed. */
+ export const trims = (providerID: string, s: Settings = settings()) =>
+-  s.strategy === "trim" || (s.strategy === "auto" && (isLocal(providerID, s) || (s.budget ?? 0) > 0))
++  s.strategy === "trim" || (s.strategy === "auto" && (isLocal(providerID, s) || budgetFor(providerID, s) > 0))
+ 
+ /**
+- * clank (patches/0008): the window trimming aims at. A self-hosted provider gets its model's window; a remote one, with
+- * a budget, the smaller of the window and the budget (the budget alone when the window is unknown).
++ * clank (patches/0008): the window trimming aims at. A self-hosted provider gets its model's window; an efficient
++ * remote one, with a budget, the smaller of the window and the budget (the budget alone when the window is unknown).
+  */
+ export function windowFor(providerID: string, window: number, s: Settings = settings()) {
+-  if (isLocal(providerID, s) || !s.budget) return window
+-  return window > 0 ? Math.min(window, s.budget) : s.budget
++  const budget = budgetFor(providerID, s)
++  if (!budget) return window
++  return window > 0 ? Math.min(window, budget) : budget
+ }
+ 
+ /** How trimming paces itself for a provider. */
+@@ -145,11 +205,11 @@ export const BATCH: Mode = { trigger: TRIGGER, target: TARGET, minFullSteps: MIN
+  */
+ export const STEADY: Mode = { trigger: 0.95, target: 0.8, minFullSteps: 1, stubText: 400, wholeShare: 0.35 }
+ 
+-export const modeFor = (providerID: string, s: Settings = settings()): Mode => (isLocal(providerID, s) || !s.budget ? BATCH : STEADY)
++export const modeFor = (providerID: string, s: Settings = settings()): Mode => (budgetFor(providerID, s) ? STEADY : BATCH)
+ 
+ /**
+  * clank (patches/0010): the window each trimmed session was last trimmed against (calibrated), so tools can size a
+- * fresh result to it. Unset for providers that are not trimmed: they keep upstream's limits.
++ * fresh result to it. Set only for providers in efficiency mode (patches/0011): the others keep upstream's limits.
+  */
+ export const windows = new Map<string, number>()
+ 
+diff --git a/packages/core/src/session/efficiency.ts b/packages/core/src/session/efficiency.ts
+new file mode 100644
+index 0000000..2b1475d
+--- /dev/null
++++ b/packages/core/src/session/efficiency.ts
+@@ -0,0 +1,169 @@
++export * as Efficiency from "./efficiency.js"
++
++import { AssistantMessage, type Message } from "@opencode/ai/effect"
++import type { Reader, Replay } from "./context-trim.js"
++
++/**
++ * clank (patches/0011): input token efficiency mode, an opt-in per endpoint for remote APIs that bill input tokens and
++ * give output away. Every step of an agent loop resends the conversation, so the mode spends output (free) to save
++ * input:
++ *
++ * - earlier steps' reasoning goes back as one short line, or empty, instead of in full (`replayReasoning`): thinking is
++ *   output, but a provider like DeepSeek has it sent back on every later step, where it is input;
++ * - big tool results are read by a self-hosted model first, which keeps the lines that matter (`distill`);
++ * - the model is told to take fewer, bigger steps (`INSTRUCTIONS`), and Code agents don't get tools a coding turn
++ *   rarely needs (`DROPPED`).
++ *
++ * The budgets (patches/0008, 0009) and output caps (0010) apply under the same mode; see `ContextTrim.isEfficient`.
++ */
++
++/** What an earlier step's reasoning becomes under "placeholder". */
++export const PLACEHOLDER = "[earlier reasoning omitted]"
++
++/** Metadata that only the original reasoning text can carry (structured details, opaque state). */
++const ORIGINAL_ONLY = new Set(["reasoningDetails", "reasoningOpaque"])
++
++type Part = AssistantMessage["content"][number]
++type Reasoning = Extract<Part, { type: "reasoning" }>
++
++const withoutOriginalState = (metadata: Reasoning["providerMetadata"]): Reasoning["providerMetadata"] => {
++  if (!metadata) return undefined
++  const out: Record<string, Record<string, unknown>> = {}
++  for (const [key, value] of Object.entries(metadata as Record<string, Record<string, unknown>>)) {
++    if (!value || typeof value !== "object") continue
++    out[key] = Object.fromEntries(Object.entries(value).filter(([field]) => !ORIGINAL_ONLY.has(field)))
++  }
++  return out as Reasoning["providerMetadata"]
++}
++
++/**
++ * Earlier steps' reasoning as the provider accepts it. The newest assistant message keeps its own. `original` holds
++ * the messages before trimming: "full" puts back reasoning a trimmed step lost, and "placeholder" marks the steps that
++ * had reasoning (and only those: a step that never had any stays without).
++ */
++export function replayReasoning(messages: ReadonlyArray<Message>, replay: Replay, original: ReadonlyArray<Message> = messages): Message[] {
++  const last = messages.findLastIndex((m) => m.role === "assistant")
++  const originals = new Map<string, Reasoning[]>()
++  for (const m of original)
++    if (m.role === "assistant" && m.id) {
++      const parts = m.content.filter((p): p is Reasoning => p.type === "reasoning")
++      if (parts.length) originals.set(m.id, parts)
++    }
++  return messages.map((message, i) => {
++    if (message.role !== "assistant" || i === last) return message
++    const reasoning = message.content.filter((p): p is Reasoning => p.type === "reasoning")
++    const rest = message.content.filter((p) => p.type !== "reasoning")
++    if (replay === "full") {
++      if (reasoning.length || !message.id) return message
++      const back = originals.get(message.id)
++      return back ? new AssistantMessage({ ...message, content: [...back, ...rest] }) : message
++    }
++    if (replay === "empty") return reasoning.length ? new AssistantMessage({ ...message, content: rest }) : message
++    // A placeholder on every earlier step that had reasoning, including steps the trimmer stubbed (which carry none
++    // now): a provider that rejects an empty field is the reason for "placeholder".
++    const first = reasoning[0] ?? (message.id ? originals.get(message.id)?.[0] : undefined)
++    if (!first) return message
++    const part = {
++      type: "reasoning" as const,
++      text: PLACEHOLDER,
++      ...(first?.providerMetadata ? { providerMetadata: withoutOriginalState(first.providerMetadata) } : {}),
++    } as Reasoning
++    if (reasoning.length === 1 && reasoning[0]!.text === PLACEHOLDER) return message
++    return new AssistantMessage({ ...message, content: [part, ...rest] })
++  })
++}
++
++/** clank tools a coding turn rarely needs; Code agents (build, plan) in efficiency mode don't get them. */
++export const DROPPED = ["clank_kiwix_search", "clank_kiwix_list", "clank_render_preview", "clank_pack_list", "clank_doctor"]
++export const CODE_AGENTS = new Set(["build", "plan"])
++
++/** Added to the system prompt in efficiency mode. */
++export const instructions = (explore: boolean) => `# Input token efficiency
++
++This model is billed for the input it reads, not for what it writes, and every step (each tool call) sends the whole conversation again. Spend output, not steps:
++- Think the task through before acting: your reasoning is free. Decide what you need to know, then get it all at once.
++- Batch: put independent reads, searches and commands in one step as several tool calls, or in one \`execute\` script that does them all and prints only the lines you need.
++- Write every file of a change in one step. Write new files whole; for existing ones, edit the parts that change.
++- Run the build and the tests in one command that prints only failures and errors.
++- After a result, write down the facts you will need (names, line numbers, the error): older tool output is removed from your context.${
++  explore
++    ? `
++- For wide questions about the code ("where is X handled", "what calls Y", "how does Z work"), ask the explore subagent: it reads on a free local model and answers briefly.`
++    : ""
++}`
++
++/** The newest user request per session, for the reader: what the tool result is for. */
++export const tasks = new Map<string, string>()
++/** Sessions whose provider is remote and in efficiency mode: their big tool results go to the reader. */
++export const remoteSessions = new Set<string>()
++
++/** Tool results the reader never sees: already sized by their caller, or not worth a model call. */
++const SKIP = new Set(["read", "context_recall", "edit", "write", "apply_patch", "todowrite", "question", "subagent", "skill"])
++/** Results under this many bytes go through unchanged (about 1,000 tokens). */
++export const DISTILL_MIN_BYTES = 3_500
++const OUTPUT_TOKENS = 1_200
++
++export const distills = (tool: string, text: string) => !SKIP.has(tool) && Buffer.byteLength(text, "utf-8") > DISTILL_MIN_BYTES
++
++const clip = (text: string, chars: number) => (text.length <= chars ? text : `${text.slice(0, chars)}\n[… ${text.length - chars} more characters]`)
++
++/**
++ * A big tool result read by the self-hosted reader: the lines the agent needs, verbatim, under a one-line summary. The
++ * whole result is at `saved`. Undefined when the reader can't be reached or answers nothing useful: the caller falls
++ * back to cutting the result to size.
++ */
++export async function distill(input: {
++  readonly reader: Reader
++  readonly task: string
++  readonly tool: string
++  readonly args: unknown
++  readonly text: string
++  readonly saved?: string
++  readonly signal?: AbortSignal
++  readonly fetchImpl?: typeof fetch
++}): Promise<string | undefined> {
++  const { reader, text } = input
++  // Leave room in the reader's window for the instructions and its answer.
++  const window = reader.context > 0 ? reader.context : 32_000
++  const room = Math.max(4_000, (window - OUTPUT_TOKENS - 1_500) * 3)
++  const lines = text.split("\n").length
++  const args = clip(typeof input.args === "string" ? input.args : JSON.stringify(input.args ?? {}), 1_500)
++  const body = {
++    model: reader.model,
++    stream: false,
++    max_tokens: OUTPUT_TOKENS,
++    temperature: 0,
++    messages: [
++      {
++        role: "system",
++        content:
++          "You filter tool output for a coding agent that pays for every token it reads. Return only what the agent needs for its task: " +
++          "copy the relevant lines verbatim, keeping file paths and line numbers; keep every error, failing test and warning that matters; " +
++          "drop the rest. Start with one line that summarizes the output (for a command: whether it succeeded). " +
++          "Never invent or reword code. If nothing is relevant, say so in one line.",
++      },
++      {
++        role: "user",
++        content: `Task: ${clip(input.task || "(not known)", 1_500)}\nTool: ${input.tool} ${args}\nOutput (${lines} lines):\n${clip(text, room)}`,
++      },
++    ],
++  }
++  try {
++    const res = await (input.fetchImpl ?? fetch)(`${reader.baseURL}/chat/completions`, {
++      method: "POST",
++      headers: { "content-type": "application/json" },
++      body: JSON.stringify(body),
++      signal: input.signal ?? AbortSignal.timeout(120_000),
++    })
++    if (!res.ok) return undefined
++    const json = (await res.json()) as { choices?: Array<{ message?: { content?: unknown } }> }
++    const answer = json.choices?.[0]?.message?.content
++    if (typeof answer !== "string" || !answer.trim()) return undefined
++    const where = input.saved ? ` The full output is in ${input.saved}: read parts of it with offset and limit, or grep it.` : ""
++    const out = `[${lines} lines of output, read by ${reader.model} on a local model: what matters for the task is below.${where}]\n${answer.trim()}`
++    // Worth it only when it is shorter; the caller still cuts it to the output budget.
++    return Buffer.byteLength(out, "utf-8") < Buffer.byteLength(text, "utf-8") ? out : undefined
++  } catch {
++    return undefined
++  }
++}
+diff --git a/packages/core/src/session/runner/llm.ts b/packages/core/src/session/runner/llm.ts
+index 0b04c63..0fdf8f5 100644
+--- a/packages/core/src/session/runner/llm.ts
++++ b/packages/core/src/session/runner/llm.ts
+@@ -272,9 +272,10 @@ const layer = Layer.effect(
+         }
+         yield* compaction.precompute(Effect.succeed(loaded), estimate)
+         const maxStepsReached = loaded.agent.info.steps !== undefined && step >= loaded.agent.info.steps
+-        // clank (patches/0009): a remote provider's prompt stops with a text answer once it used its input limit.
++        // clank (patches/0009): a remote provider's prompt stops with a text answer once it used its input limit (in
++        // input token efficiency mode, patches/0011).
+         const trim = ContextTrim.settings()
+-        const limit = ContextTrim.isLocal(loaded.model.ref.providerID, trim) ? 0 : (trim.promptBudget ?? 0)
++        const limit = ContextTrim.promptLimitFor(loaded.model.ref.providerID, trim)
+         const budgetReached = !maxStepsReached && PromptBudget.reached(loaded.messages, limit)
+         const stepLimitReached = maxStepsReached || budgetReached
+         const transcript = SessionModelRequest.baseTranscript({
+diff --git a/packages/core/src/session/runner/step.ts b/packages/core/src/session/runner/step.ts
+index b909790..59d4af3 100644
+--- a/packages/core/src/session/runner/step.ts
++++ b/packages/core/src/session/runner/step.ts
+@@ -16,6 +16,7 @@ import { Snapshot } from "../../snapshot.js"
+ import { Tool } from "../../tool.js"
+ import { ToolOutput } from "../../tool-output.js"
+ import { ContextTrim } from "../context-trim.js"
++import { Efficiency } from "../efficiency.js"
+ import { QuestionTool } from "../../tool/plugin/question.js"
+ import { StepFailedError } from "../error.js"
+ import { SessionEvent } from "../event.js"
+@@ -75,15 +76,32 @@ export const make = Effect.gen(function* () {
+   const snapshots = yield* Snapshot.Service
+   const toolOutput = yield* ToolOutput.Service
+ 
+-  /** clank (patches/0010): a fresh tool result cut to the session's output budget; the whole of it saved to a file. */
+-  const budgeted = Effect.fnUntraced(function* (sessionID: string, tool: string, outcome: Tool.NormalizedResult) {
++  /**
++   * clank (patches/0010): a fresh tool result cut to the session's output budget; the whole of it saved to a file.
++   * patches/0011: on a remote provider in efficiency mode, a big result is first read by the self-hosted reader, which
++   * keeps the lines that matter for the task.
++   */
++  const budgeted = Effect.fnUntraced(function* (sessionID: string, tool: string, args: unknown, outcome: Tool.NormalizedResult) {
+     const budget = ContextTrim.outputBudget(sessionID)
+     if (!budget || tool === "read" || tool === "context_recall") return outcome
+     const texts = outcome.content.filter((item) => item.type === "text")
+     const text = texts.map((item) => item.text).join("\n")
+-    if (Buffer.byteLength(text, "utf-8") <= budget.bytes) return outcome
++    const reader = Efficiency.remoteSessions.has(sessionID) ? ContextTrim.settings().reader : undefined
++    const distil = reader !== undefined && Efficiency.distills(tool, text)
++    if (!distil && Buffer.byteLength(text, "utf-8") <= budget.bytes) return outcome
+     const saved = yield* toolOutput.save(new TextEncoder().encode(text), "txt").pipe(Effect.orElseSucceed(() => undefined))
+-    const capped = ContextTrim.capFresh(text, budget.bytes, tool, saved)
++    const read = distil
++      ? yield* Effect.promise(() =>
++          Efficiency.distill({ reader: reader!, task: Efficiency.tasks.get(sessionID) ?? "", tool, args, text, saved }),
++        )
++      : undefined
++    if (read !== undefined && Buffer.byteLength(read, "utf-8") <= budget.bytes)
++      return {
++        ...outcome,
++        content: [...outcome.content.filter((item) => item.type !== "text"), { type: "text" as const, text: read }],
++        metadata: { ...outcome.metadata, truncated: true },
++      }
++    const capped = ContextTrim.capFresh(read ?? text, budget.bytes, read !== undefined ? "distilled" : tool, saved)
+     return {
+       ...outcome,
+       content: [...outcome.content.filter((item) => item.type !== "text"), { type: "text" as const, text: capped }],
+@@ -168,7 +186,7 @@ export const make = Effect.gen(function* () {
+               restore(executeTool(event, cancel)).pipe(
+                 Effect.flatMap(toolOutput.truncate),
+                 // clank (patches/0010): on a trimmed provider a fresh result is sized to the session's input budget.
+-                Effect.flatMap((outcome) => budgeted(input.sessionID, event.name, outcome)),
++                Effect.flatMap((outcome) => budgeted(input.sessionID, event.name, event.input, outcome)),
+                 Effect.flatMap((outcome) => publisher.toolExecution(event.id, event.name, outcome)),
+                 Effect.catchTag("Tool.Error", (error) =>
+                   publisher.failTool(event.id, toSessionError(error), error.metadata).pipe(Effect.asVoid),
+diff --git a/packages/core/test/clank-efficiency.test.ts b/packages/core/test/clank-efficiency.test.ts
+new file mode 100644
+index 0000000..000fc9a
+--- /dev/null
++++ b/packages/core/test/clank-efficiency.test.ts
+@@ -0,0 +1,149 @@
++// clank (patches/0011): input token efficiency mode, per endpoint. Settings, reasoning replay, and the self-hosted
++// reader for big tool results.
++import { describe, expect, test } from "bun:test"
++import fs from "node:fs"
++import os from "node:os"
++import path from "node:path"
++import { AssistantMessage, type Message, ToolMessage, ToolResultPart, UserMessage } from "@opencode/ai/effect"
++import { ContextTrim } from "../src/session/context-trim"
++import { Efficiency } from "../src/session/efficiency"
++
++const user = (id: string, text: string) => new UserMessage({ id, role: "user", content: [{ type: "text", text }] })
++const step = (n: number, reasoning?: string): Message[] => [
++  new AssistantMessage({
++    id: `a${n}`,
++    role: "assistant",
++    content: [
++      ...(reasoning ? [{ type: "reasoning" as const, text: reasoning, providerMetadata: { openai: { reasoningField: "reasoning_content", reasoningOpaque: "x" } } }] : []),
++      { type: "text" as const, text: `Step ${n}.` },
++      { type: "tool-call" as const, id: `c${n}`, name: "read", input: { path: "a.ts" } },
++    ],
++  }),
++  new ToolMessage({ role: "tool", content: [ToolResultPart.make({ id: `c${n}`, name: "read", result: "ok", resultType: "text" })] }),
++]
++const reasoningOf = (m: Message) => m.content.filter((p) => p.type === "reasoning").map((p) => (p as { text: string }).text)
++
++describe("efficiency settings", () => {
++  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-efficiency-"))
++  const file = path.join(dir, "trim.json")
++
++  test("read from the gateway's file; bad values dropped", () => {
++    fs.writeFileSync(
++      file,
++      JSON.stringify({
++        strategy: "auto",
++        local: ["ollama"],
++        budget: 24000,
++        promptBudget: 300000,
++        efficient: ["clank", 5],
++        replay: { "clank/deepseek-v4": "placeholder", "clank/other": "bogus" },
++        reader: { baseURL: "http://clank-gateway:8090/llm/ollama/", model: "qwen-coder", context: 32768 },
++      }),
++    )
++    const s = ContextTrim.settings(file)
++    expect(s.efficient).toEqual(["clank"])
++    expect(s.replay).toEqual({ "clank/deepseek-v4": "placeholder" })
++    expect(s.reader).toEqual({ baseURL: "http://clank-gateway:8090/llm/ollama", model: "qwen-coder", context: 32768 })
++    fs.writeFileSync(file, JSON.stringify({ strategy: "auto", local: [], reader: { baseURL: "file:///x", model: "m" } }))
++    fs.utimesSync(file, new Date(), new Date(Date.now() + 5_000))
++    expect(ContextTrim.settings(file).reader).toBeUndefined()
++    expect(ContextTrim.settings(file).efficient).toEqual([])
++  })
++
++  test("budgets and the prompt limit apply to efficient remote providers only", () => {
++    const s = { strategy: "auto" as const, local: ["ollama"], budget: 24_000, promptBudget: 300_000, efficient: ["clank", "ollama"] }
++    expect(ContextTrim.budgetFor("clank", s)).toBe(24_000)
++    expect(ContextTrim.promptLimitFor("clank", s)).toBe(300_000)
++    // Self-hosted in the mode: no budget or limit (it costs nothing per token), its own window.
++    expect(ContextTrim.budgetFor("ollama", s)).toBe(0)
++    expect(ContextTrim.promptLimitFor("ollama", s)).toBe(0)
++    // Not in the mode: exactly as before (summarized by compaction under auto).
++    expect(ContextTrim.budgetFor("other", s)).toBe(0)
++    expect(ContextTrim.promptLimitFor("other", s)).toBe(0)
++    expect(ContextTrim.trims("other", s)).toBe(false)
++    expect(ContextTrim.isEfficient("ollama", s)).toBe(true)
++  })
++})
++
++describe("reasoning replay", () => {
++  const messages = [user("u1", "Fix it."), ...step(1, "long thinking one"), ...step(2, "long thinking two"), ...step(3, "newest thinking")]
++
++  test("placeholder: every earlier step's reasoning becomes one short line; the newest keeps its own", () => {
++    const out = Efficiency.replayReasoning(messages, "placeholder")
++    const assistants = out.filter((m) => m.role === "assistant")
++    expect(assistants.map(reasoningOf)).toEqual([[Efficiency.PLACEHOLDER], [Efficiency.PLACEHOLDER], ["newest thinking"]])
++    // The field name stays; state that only the original text can carry does not.
++    const part = assistants[0]!.content.find((p) => p.type === "reasoning") as { providerMetadata?: Record<string, Record<string, unknown>> }
++    expect(part.providerMetadata).toEqual({ openai: { reasoningField: "reasoning_content" } })
++    // Text and tool calls are untouched.
++    expect(assistants[0]!.content.filter((p) => p.type !== "reasoning")).toEqual(messages[1]!.content.filter((p) => p.type !== "reasoning"))
++  })
++
++  test("placeholder also goes on steps the trimmer stubbed, but not on steps that never had reasoning", () => {
++    const stubbed = [user("u1", "Fix it."), ...step(1), ...step(2), ...step(3, "newest thinking")]
++    const original = [user("u1", "Fix it."), ...step(1, "long thinking one"), ...step(2), ...step(3, "newest thinking")]
++    const out = Efficiency.replayReasoning(stubbed, "placeholder", original).filter((m) => m.role === "assistant")
++    expect(out.map(reasoningOf)).toEqual([[Efficiency.PLACEHOLDER], [], ["newest thinking"]])
++    // The metadata (which field the provider uses) comes from the original.
++    const part = out[0]!.content.find((p) => p.type === "reasoning") as { providerMetadata?: Record<string, Record<string, unknown>> }
++    expect(part.providerMetadata).toEqual({ openai: { reasoningField: "reasoning_content" } })
++  })
++
++  test("empty: earlier reasoning is dropped; full: a stubbed step gets its original back", () => {
++    expect(Efficiency.replayReasoning(messages, "empty").filter((m) => m.role === "assistant").map(reasoningOf)).toEqual([[], [], ["newest thinking"]])
++    const trimmed = [user("u1", "Fix it."), ...step(1), ...step(2), ...step(3, "newest thinking")]
++    const full = Efficiency.replayReasoning(trimmed, "full", messages).filter((m) => m.role === "assistant")
++    expect(full.map(reasoningOf)).toEqual([["long thinking one"], ["long thinking two"], ["newest thinking"]])
++  })
++
++  test("the same input gives the same output (requests stay stable between steps)", () => {
++    const a = Efficiency.replayReasoning(messages, "placeholder")
++    expect(Efficiency.replayReasoning(a, "placeholder")).toEqual(a)
++  })
++})
++
++describe("the reader", () => {
++  const reader = { baseURL: "http://reader.test/v1", model: "qwen-coder", context: 32_768 }
++  const log = Array.from({ length: 400 }, (_, i) => (i === 211 ? "FAIL src/app.test.ts > adds: expected 3, got 4" : `ok test ${i}`)).join("\n")
++
++  test("which results it reads: big ones, not reads or edits", () => {
++    expect(Efficiency.distills("shell", log)).toBe(true)
++    expect(Efficiency.distills("shell", "short")).toBe(false)
++    expect(Efficiency.distills("read", log)).toBe(false)
++    expect(Efficiency.distills("edit", log)).toBe(false)
++  })
++
++  test("asks the reader with the task and the call, and returns its answer with where the whole output is", async () => {
++    let sent: { url: string; body: { model: string; messages: Array<{ role: string; content: string }> } } | undefined
++    const fetchImpl = (async (url: string, init: RequestInit) => {
++      sent = { url, body: JSON.parse(String(init.body)) }
++      return new Response(JSON.stringify({ choices: [{ message: { content: "Tests failed: 1 of 400.\nFAIL src/app.test.ts > adds: expected 3, got 4" } }] }))
++    }) as unknown as typeof fetch
++    const out = await Efficiency.distill({ reader, task: "Make the tests pass", tool: "shell", args: { command: "bun test" }, text: log, saved: "/tmp/out.txt", fetchImpl })
++    expect(sent!.url).toBe("http://reader.test/v1/chat/completions")
++    expect(sent!.body.model).toBe("qwen-coder")
++    expect(sent!.body.messages[1]!.content).toContain("Task: Make the tests pass")
++    expect(sent!.body.messages[1]!.content).toContain('shell {"command":"bun test"}')
++    expect(out).toContain("FAIL src/app.test.ts > adds")
++    expect(out).toContain("/tmp/out.txt")
++    expect(out!.length).toBeLessThan(log.length)
++  })
++
++  test("falls back (undefined) when the reader fails, answers nothing, or isn't shorter", async () => {
++    const answer = (body: unknown, status = 200) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch
++    const base = { reader, task: "t", tool: "shell", args: {}, text: log }
++    expect(await Efficiency.distill({ ...base, fetchImpl: answer({}, 500) })).toBeUndefined()
++    expect(await Efficiency.distill({ ...base, fetchImpl: answer({ choices: [{ message: { content: "  " } }] }) })).toBeUndefined()
++    expect(await Efficiency.distill({ ...base, fetchImpl: answer({ choices: [{ message: { content: log + log } }] }) })).toBeUndefined()
++    const throws = (async () => {
++      throw new Error("down")
++    }) as unknown as typeof fetch
++    expect(await Efficiency.distill({ ...base, fetchImpl: throws })).toBeUndefined()
++  })
++
++  test("instructions mention the explore subagent only when it can run on the reader", () => {
++    expect(Efficiency.instructions(true)).toContain("explore subagent")
++    expect(Efficiency.instructions(false)).not.toContain("explore subagent")
++    expect(Efficiency.instructions(false)).toContain("execute")
++  })
++})
+diff --git a/packages/core/test/clank-input-budget.test.ts b/packages/core/test/clank-input-budget.test.ts
+index ade80b2..ec25663 100644
+--- a/packages/core/test/clank-input-budget.test.ts
++++ b/packages/core/test/clank-input-budget.test.ts
+@@ -53,17 +53,21 @@ describe("input budget settings", () => {
+     expect(ContextTrim.settings(file).promptBudget).toBe(0)
+   })
+ 
+-  test("auto with a budget trims remote providers too; summarize never trims", () => {
+-    const withBudget = { strategy: "auto" as const, local: ["ollama"], budget: BUDGET }
++  test("auto with a budget trims remote providers in efficiency mode only; summarize never trims", () => {
++    const withBudget = { strategy: "auto" as const, local: ["ollama"], budget: BUDGET, efficient: ["openrouter"] }
+     expect(ContextTrim.trims("openrouter", withBudget)).toBe(true)
+     expect(ContextTrim.trims("ollama", withBudget)).toBe(true)
+-    expect(ContextTrim.trims("openrouter", { strategy: "auto", local: ["ollama"], budget: 0 })).toBe(false)
+-    expect(ContextTrim.trims("openrouter", { strategy: "summarize", local: [], budget: BUDGET })).toBe(false)
++    // patches/0011: a remote provider not in efficiency mode is left to compaction, as before.
++    expect(ContextTrim.trims("other", withBudget)).toBe(false)
++    expect(ContextTrim.trims("openrouter", { strategy: "auto", local: ["ollama"], budget: 0, efficient: ["openrouter"] })).toBe(false)
++    expect(ContextTrim.trims("openrouter", { strategy: "summarize", local: [], budget: BUDGET, efficient: ["openrouter"] })).toBe(false)
+   })
+ 
+   test("the window and pacing: self-hosted keeps its window and batch mode, remote gets the budget and steady mode", () => {
+-    const s = { strategy: "auto" as const, local: ["ollama"], budget: BUDGET }
++    const s = { strategy: "auto" as const, local: ["ollama"], budget: BUDGET, efficient: ["openrouter", "ollama"] }
+     expect(ContextTrim.windowFor("ollama", 32_000, s)).toBe(32_000)
++    expect(ContextTrim.windowFor("other", MODEL_WINDOW, s)).toBe(MODEL_WINDOW)
++    expect(ContextTrim.modeFor("other", s)).toBe(ContextTrim.BATCH)
+     expect(ContextTrim.windowFor("openrouter", MODEL_WINDOW, s)).toBe(BUDGET)
+     expect(ContextTrim.windowFor("openrouter", 16_000, s)).toBe(16_000)
+     expect(ContextTrim.windowFor("openrouter", 0, s)).toBe(BUDGET)

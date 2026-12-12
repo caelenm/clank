@@ -17,6 +17,7 @@ import { createCiWatch } from "./ciwatch.mjs"
 import { createBrowserView } from "./browser.mjs"
 import { createSkills } from "./skills.mjs"
 import { compactionModel } from "./features.mjs"
+import { probeReasoning } from "./efficiency.mjs"
 import { modelInfo } from "./modelinfo.mjs"
 import { testRemote, listRepos, ownerRepo } from "./remotes.mjs"
 import { autoAllowedFor, createAutoApprover, createAutoModes } from "./autoapprove.mjs"
@@ -353,6 +354,86 @@ async function endpointFetch(pathname, input, init = {}) {
   }
   if (!res.ok) throw new UserError(`${base.host} answered ${res.status}: ${json?.error?.message ?? text.slice(0, 200)}`, 502)
   return json
+}
+
+/** One chat completion to an endpoint, for the efficiency probe: `{ status, json }`, whatever the status. */
+async function endpointPost(input, body) {
+  const { base, headers } = endpointRequest(settings.endpoints(), settings.apiKey, input)
+  if (!base) throw new UserError("Set the endpoint's base URL first")
+  const res = await fetch(base.href.replace(/\/+$/, "") + "/chat/completions", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(180_000),
+  }).catch((e) => {
+    throw new UserError(`Could not reach ${base.host}: ${e.cause?.code ?? e.message}`, 502)
+  })
+  const text = await res.text()
+  let json
+  try {
+    json = JSON.parse(text)
+  } catch {
+    json = { error: { message: text.slice(0, 200) } }
+  }
+  return { status: res.status, json }
+}
+
+/** The model a check of a saved endpoint uses: the one asked for, the default if it is this endpoint's, or its first. */
+function checkModel(stored, asked) {
+  if (asked) return asked
+  const ref = settings.get().defaultModel ?? ""
+  if (!stored) return ref
+  return ref.startsWith(`${stored.providerID}/`) ? ref.slice(stored.providerID.length + 1) : stored.models.find((m) => m.id)?.id
+}
+
+/** The most models of one endpoint the efficiency probe asks on its own. */
+const PROBE_MODELS = 6
+/**
+ * Input token efficiency mode: ask a model of a saved endpoint what it takes in place of earlier
+ * steps' reasoning (efficiency.mjs), and keep the answer on the endpoint. One at a time per model.
+ */
+const probing = new Map()
+function probeReplay(endpointId, model) {
+  const id = endpointId ?? PROVIDER_ID
+  const key = `${id}\n${model}`
+  if (probing.has(key)) return probing.get(key)
+  const stored = storedEndpoint(id)
+  const run = (async () => {
+    if (!stored?.baseURL) throw new UserError("Save the endpoint first", 404)
+    if (!model || !stored.models.some((m) => m.id === model)) throw new UserError("Pick a model of this endpoint")
+    const result = await probeReasoning({ model, baseURL: stored.baseURL, post: (body) => endpointPost({ endpointId: id }, body) })
+    settings.setReplay(id, model, result)
+    log.info(`efficiency: ${stored.name || id} ${model} takes earlier reasoning as ${result.mode}: ${result.reason}`)
+    return { ...result, model }
+  })().finally(() => probing.delete(key))
+  probing.set(key, run)
+  return run
+}
+
+/** The models of an endpoint the probe asks: the default first if it is one of them, at most PROBE_MODELS. */
+function probeModels(e) {
+  const first = checkModel(e)
+  const ids = e.models.map((m) => m.id).filter(Boolean)
+  return [...new Set([first, ...ids].filter((m) => ids.includes(m)))].slice(0, PROBE_MODELS)
+}
+
+/** Ask every model of an endpoint in turn (`all`), or those not asked yet. */
+async function probeEndpoint(e, all = false) {
+  const out = []
+  for (const model of probeModels(e)) {
+    if (!all && e.replay?.[model]) continue
+    out.push(await probeReplay(e.id, model).catch((err) => ({ model, error: err?.message ?? String(err) })))
+  }
+  return out
+}
+
+/** After endpoints are saved: ask the ones in efficiency mode about the models not asked yet. */
+function probeNewlyEfficient() {
+  for (const e of settings.endpoints())
+    if (e.efficiency && e.baseURL)
+      void probeEndpoint(e).then((results) => {
+        for (const r of results) if (r.error) log.warn(`efficiency: couldn't ask ${e.name || e.id} ${r.model} about reasoning: ${r.error}`)
+      })
 }
 
 /** Cloned repos: /workspace/<owner>/<repo> (and /workspace/<name>) that hold a .git folder. */
@@ -712,7 +793,17 @@ route("PUT", /^\/clank\/api\/endpoints$/, async (req) => {
   settings.setEndpoints(await readJson(req))
   // Every location's model list follows at once, not when opencode next notices the file.
   await reloadLocations().catch(() => {})
+  probeNewlyEfficient()
   return publicSettings()
+})
+// Input token efficiency mode: what the endpoint takes in place of earlier steps' reasoning.
+// With `model`, that one; without, every model of the endpoint (at most PROBE_MODELS).
+route("POST", /^\/clank\/api\/endpoint\/replay$/, async (req) => {
+  const body = await readJson(req)
+  const e = storedEndpoint(body.endpointId ?? PROVIDER_ID)
+  if (!e?.baseURL) throw new UserError("Save the endpoint first", 404)
+  const results = body.model ? [await probeReplay(e.id, String(body.model))] : await probeEndpoint(e, true)
+  return { results, settings: publicSettings() }
 })
 
 /** Vision, context and prices of an endpoint's models from its metadata routes (no model calls). */
@@ -794,8 +885,14 @@ route("POST", /^\/clank\/api\/endpoint\/test$/, async (req) => {
     }),
   })
   const call = json?.choices?.[0]?.message?.tool_calls?.[0]
+  // In efficiency mode, the check also asks again how the endpoint takes earlier reasoning.
+  const replay =
+    call && stored?.efficiency && (!body.baseURL || String(body.baseURL).replace(/\/+$/, "") === stored.baseURL)
+      ? await probeReplay(stored.id, model).catch((e) => ({ model, error: e?.message ?? String(e) }))
+      : undefined
   return {
     ok: Boolean(call),
+    ...(replay ? { replay } : {}),
     toolCall: call ? { name: call.function?.name, arguments: call.function?.arguments } : undefined,
     reply: call ? undefined : json?.choices?.[0]?.message?.content ?? "",
     usage: json?.usage,
