@@ -23,7 +23,8 @@
 import http from "node:http"
 import { Readable } from "node:stream"
 import { normalizeAddress } from "./netguard.mjs"
-import { parseUrl } from "./settings.mjs"
+import { endpointHosting, parseUrl } from "./settings.mjs"
+import { meter } from "./usage.mjs"
 
 const HOP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authorization", "transfer-encoding", "upgrade", "te", "trailer", "host", "content-length"])
 // Never forwarded from the sandbox: credentials are the gateway's to add.
@@ -73,7 +74,11 @@ export function route(url, { endpoints, remote, mcp = () => undefined }) {
 }
 
 /** `fromServer(address)` says whether a connection comes from clank's server container. */
-export function createSandboxProxy({ port = 8090, settings, mcp, oauth, fromServer, log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
+/** Model calls whose responses carry token usage. */
+const METERED = /\/(chat\/completions|completions)$/
+
+/** `usage` (usage.mjs) records the input tokens each model call used. */
+export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, fromServer, log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
   const server = http.createServer(async (req, res) => {
     const fail = (status, message) => {
       if (!res.headersSent) res.writeHead(status, { "content-type": "text/plain; charset=utf-8" })
@@ -131,7 +136,15 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, fromServ
     // A redirect must not carry the key to wherever it points: the client sees it as is.
     res.writeHead(up.status, out)
     if (!up.body) return res.end()
-    Readable.fromWeb(up.body).on("error", () => res.destroy()).pipe(res)
+    const body = Readable.fromWeb(up.body).on("error", () => res.destroy())
+    if (usage && r.kind === "llm" && up.status < 300 && METERED.test(r.target.pathname)) {
+      // Counted as it streams by: nothing is held back or kept but the usage numbers.
+      const kind = /event-stream/.test(up.headers.get("content-type") ?? "") ? "sse" : "json"
+      const local = endpointHosting(r.endpoint) === "self"
+      const counted = meter(kind, (u, model) => usage.record({ providerID: r.endpoint.providerID, model, local, usage: u }))
+      return body.pipe(counted).on("error", () => res.destroy()).pipe(res)
+    }
+    body.pipe(res)
   })
   server.requestTimeout = 0
   server.headersTimeout = 60_000

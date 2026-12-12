@@ -1,0 +1,682 @@
+diff --git a/packages/core/src/plugin/context-trim.ts b/packages/core/src/plugin/context-trim.ts
+index 6d5cadb..d41d571 100644
+--- a/packages/core/src/plugin/context-trim.ts
++++ b/packages/core/src/plugin/context-trim.ts
+@@ -104,7 +104,7 @@ export const Plugin = define({
+       Effect.gen(function* () {
+         const s = ContextTrim.settings()
+         const providerID = event.model.providerID
+-        if (!trims(providerID, s)) return
++        if (!trims(providerID, s)) return void ContextTrim.windows.delete(event.sessionID)
+         const size = yield* window(event)
+         const overhead =
+           event.system.reduce((n, part) => n + ContextTrim.tokens(part.text), 0) +
+@@ -125,6 +125,8 @@ export const Plugin = define({
+         if (out.state) states.set(event.sessionID, out.state)
+         else states.delete(event.sessionID)
+         ContextTrim.lastEstimate.set(event.sessionID, out.size)
++        // clank (patches/0010): fresh tool results in this session are sized to the same window.
++        ContextTrim.windows.set(event.sessionID, target)
+         // Compaction runs on a trimmed provider only when trimming could not make the request fit the model itself.
+         if (ContextTrim.isOverfull(out.size * ratio, size)) ContextTrim.overfull.add(event.sessionID)
+         else ContextTrim.overfull.delete(event.sessionID)
+diff --git a/packages/core/src/session/context-trim.ts b/packages/core/src/session/context-trim.ts
+index 8997dbb..887dd12 100644
+--- a/packages/core/src/session/context-trim.ts
++++ b/packages/core/src/session/context-trim.ts
+@@ -147,6 +147,66 @@ export const STEADY: Mode = { trigger: 0.95, target: 0.8, minFullSteps: 1, stubT
+ 
+ export const modeFor = (providerID: string, s: Settings = settings()): Mode => (isLocal(providerID, s) || !s.budget ? BATCH : STEADY)
+ 
++/**
++ * clank (patches/0010): the window each trimmed session was last trimmed against (calibrated), so tools can size a
++ * fresh result to it. Unset for providers that are not trimmed: they keep upstream's limits.
++ */
++export const windows = new Map<string, number>()
++
++/** Of that window: one fresh `read` page, and any other fresh tool result. */
++export const READ_SHARE = 0.08
++export const OUTPUT_SHARE = 0.1
++/** grep under a budget: matches by default and characters per matching line. */
++export const BUDGET_MATCHES = 40
++export const BUDGET_LINE_CHARS = 300
++/** glob under a budget: paths by default. */
++export const BUDGET_PATHS = 60
++
++export interface OutputBudget {
++  readonly readBytes: number
++  readonly readLines: number
++  /** The most bytes any other fresh tool result keeps. */
++  readonly bytes: number
++}
++
++/** The output budget for a session, or undefined when its provider is not trimmed. */
++export function outputBudget(sessionID: string): OutputBudget | undefined {
++  const window = windows.get(sessionID)
++  if (!window) return undefined
++  const readBytes = Math.floor(Math.max(1_200, window * READ_SHARE) * BYTES_PER_TOKEN)
++  return {
++    readBytes,
++    readLines: Math.max(60, Math.floor(readBytes / 40)),
++    bytes: Math.floor(Math.max(1_500, window * OUTPUT_SHARE) * BYTES_PER_TOKEN),
++  }
++}
++
++/**
++ * A fresh tool result cut to `bytes`: shell output keeps its tail (where errors and its "full output saved" note are),
++ * anything else its head, with a note of what was cut and where the whole of it is.
++ */
++export function capFresh(text: string, bytes: number, tool: string, saved?: string): string {
++  if (Buffer.byteLength(text, "utf-8") <= bytes) return text
++  const where = saved ? ` The full output is in ${saved}: read parts of it with offset and limit, or grep it.` : ""
++  const lines = text.split("\n").length
++  if (tool === "shell") {
++    let tail = text.slice(-bytes)
++    while (Buffer.byteLength(tail, "utf-8") > bytes) tail = tail.slice(64)
++    const cut = tail.indexOf("\n")
++    if (cut >= 0 && cut < tail.length - 1) tail = tail.slice(cut + 1)
++    return `[${lines} lines of output; showing the last ${tail.split("\n").length}, cut to fit the input budget.${where}]\n${tail}`
++  }
++  let head = text.slice(0, bytes)
++  while (Buffer.byteLength(head, "utf-8") > bytes) head = head.slice(0, -64)
++  const cut = head.lastIndexOf("\n")
++  if (cut > 0) head = head.slice(0, cut)
++  const note =
++    tool === "grep" || tool === "glob"
++      ? "Narrow the search with a more specific pattern, path or include."
++      : "Ask for less: a narrower query, a smaller range, or a filter."
++  return `${head}\n[cut to fit the input budget: showing ${head.split("\n").length} of ${lines} lines. ${note}${where}]`
++}
++
+ /** The smallest per-request budget accepted: under it there is no room left for the conversation. */
+ export const MIN_BUDGET = 8_000
+ 
+diff --git a/packages/core/src/session/runner/step.ts b/packages/core/src/session/runner/step.ts
+index da69c87..b909790 100644
+--- a/packages/core/src/session/runner/step.ts
++++ b/packages/core/src/session/runner/step.ts
+@@ -15,6 +15,7 @@ import { Permission } from "../../permission.js"
+ import { Snapshot } from "../../snapshot.js"
+ import { Tool } from "../../tool.js"
+ import { ToolOutput } from "../../tool-output.js"
++import { ContextTrim } from "../context-trim.js"
+ import { QuestionTool } from "../../tool/plugin/question.js"
+ import { StepFailedError } from "../error.js"
+ import { SessionEvent } from "../event.js"
+@@ -74,6 +75,22 @@ export const make = Effect.gen(function* () {
+   const snapshots = yield* Snapshot.Service
+   const toolOutput = yield* ToolOutput.Service
+ 
++  /** clank (patches/0010): a fresh tool result cut to the session's output budget; the whole of it saved to a file. */
++  const budgeted = Effect.fnUntraced(function* (sessionID: string, tool: string, outcome: Tool.NormalizedResult) {
++    const budget = ContextTrim.outputBudget(sessionID)
++    if (!budget || tool === "read" || tool === "context_recall") return outcome
++    const texts = outcome.content.filter((item) => item.type === "text")
++    const text = texts.map((item) => item.text).join("\n")
++    if (Buffer.byteLength(text, "utf-8") <= budget.bytes) return outcome
++    const saved = yield* toolOutput.save(new TextEncoder().encode(text), "txt").pipe(Effect.orElseSucceed(() => undefined))
++    const capped = ContextTrim.capFresh(text, budget.bytes, tool, saved)
++    return {
++      ...outcome,
++      content: [...outcome.content.filter((item) => item.type !== "text"), { type: "text" as const, text: capped }],
++      metadata: { ...outcome.metadata, truncated: true },
++    }
++  })
++
+   const attempt = Effect.fn("SessionStep.attempt")(function* (input: Input) {
+     // The start snapshot only has to exist before local tools run, which cannot happen before Step.Started,
+     // so it is captured while the provider request is in flight instead of delaying it.
+@@ -150,6 +167,8 @@ export const make = Effect.gen(function* () {
+             fiber: yield* Effect.uninterruptibleMask((restore) =>
+               restore(executeTool(event, cancel)).pipe(
+                 Effect.flatMap(toolOutput.truncate),
++                // clank (patches/0010): on a trimmed provider a fresh result is sized to the session's input budget.
++                Effect.flatMap((outcome) => budgeted(input.sessionID, event.name, outcome)),
+                 Effect.flatMap((outcome) => publisher.toolExecution(event.id, event.name, outcome)),
+                 Effect.catchTag("Tool.Error", (error) =>
+                   publisher.failTool(event.id, toSessionError(error), error.metadata).pipe(Effect.asVoid),
+diff --git a/packages/core/src/session/subagent-completion.ts b/packages/core/src/session/subagent-completion.ts
+index cefed9f..0c0a950 100644
+--- a/packages/core/src/session/subagent-completion.ts
++++ b/packages/core/src/session/subagent-completion.ts
+@@ -2,6 +2,7 @@ export * as SubagentCompletion from "./subagent-completion.js"
+ 
+ import { Effect } from "effect"
+ import { BackgroundResult } from "./background-result.js"
++import { ContextTrim } from "./context-trim.js"
+ import type { Job } from "../job.js"
+ import type { SessionBackground } from "./background.js"
+ import type { SessionMessage } from "./message.js"
+@@ -35,6 +36,22 @@ export function text(message: SessionMessage.Info | undefined) {
+ 
+ const clean = (value: string) => value.replace(/\s+/g, " ").trim()
+ 
++/** clank (patches/0010): the most tokens of a subagent's report a trimmed parent session takes in. */
++export const REPORT_TOKENS = 1_500
++
++/**
++ * A report cut to `REPORT_TOKENS` when the parent's provider is trimmed: every later step of the parent carries it, so
++ * a long report costs its size again and again. The whole report stays in the child session.
++ */
++export function bounded(body: string, parentSessionID: string, childSessionID: string) {
++  if (!ContextTrim.outputBudget(parentSessionID)) return body
++  const bytes = Math.floor(REPORT_TOKENS * ContextTrim.BYTES_PER_TOKEN)
++  if (Buffer.byteLength(body, "utf-8") <= bytes) return body
++  let head = body.slice(0, bytes)
++  while (Buffer.byteLength(head, "utf-8") > bytes) head = head.slice(0, -64)
++  return `${head.trimEnd()}\n[report cut to fit the input budget; the whole of it stays in subagent session ${childSessionID}, which the subagent tool can ask with that sessionID]`
++}
++
+ const STILL_RUNNING = "\n\nBackground work still running:\n"
+ 
+ export function formatBody(
+@@ -71,7 +88,11 @@ export const deliver = Effect.fnUntraced(function* <E>(
+         : (input.output ?? input.error ?? "Subagent cancelled")
+   // Older rows lack the snapshot. Replay their recorded job status and preserve the full report body.
+   const state = input.status === "completed" && recovery.outstanding?.length ? "running" : input.status
+-  const formatted = formatBody(body, recovery.childSessionID, recovery.outstanding)
++  const formatted = formatBody(
++    bounded(body, recovery.parentSessionID, recovery.childSessionID),
++    recovery.childSessionID,
++    recovery.outstanding,
++  )
+   yield* sessions.synthetic({
+     ...(input.notificationID ? { id: input.notificationID } : {}),
+     sessionID: recovery.parentSessionID,
+diff --git a/packages/core/src/tool/plugin/glob.ts b/packages/core/src/tool/plugin/glob.ts
+index 97a1664..29b05cb 100644
+--- a/packages/core/src/tool/plugin/glob.ts
++++ b/packages/core/src/tool/plugin/glob.ts
+@@ -6,6 +6,7 @@ import { Effect, Schema } from "effect"
+ import path from "path"
+ import { toolFailure } from "../runtime.js"
+ import { ToolSearch } from "../search.js"
++import { ContextTrim } from "../../session/context-trim.js"
+ import { FileSystem } from "../../filesystem.js"
+ import { Location } from "../../location.js"
+ import { FileAccess } from "../../file-access.js"
+@@ -83,7 +84,10 @@ export const Plugin = {
+                   new ToolFailure({ message: `Search path is not a directory: ${searchPath ?? "."}` }),
+                 )
+               const root = target.absolute
+-              const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) =>
++              // clank (patches/0010): on a trimmed provider, fewer paths by default.
++              const fallback =
++                ContextTrim.outputBudget(context.sessionID) !== undefined ? ContextTrim.BUDGET_PATHS : FileSystem.DEFAULT_SEARCH_LIMIT
++              const result = yield* ToolSearch.bounded(input.limit ?? fallback, (limit) =>
+                 ripgrep.glob({
+                   environment: target.environment,
+                   cwd: root,
+diff --git a/packages/core/src/tool/plugin/grep.ts b/packages/core/src/tool/plugin/grep.ts
+index aeb32da..d61817e 100644
+--- a/packages/core/src/tool/plugin/grep.ts
++++ b/packages/core/src/tool/plugin/grep.ts
+@@ -11,6 +11,7 @@ import { Permission } from "../../permission.js"
+ import { Ripgrep } from "../../ripgrep.js"
+ import { RelativePath } from "../../schema.js"
+ import { ToolSearch } from "../search.js"
++import { ContextTrim } from "../../session/context-trim.js"
+ 
+ export const name = "grep"
+ 
+@@ -60,6 +61,9 @@ export const toModelContent = (matches: EncodedOutput, truncated = false) => {
+   return lines.join("\n")
+ }
+ 
++const clipLine = (text: string) =>
++  text.length <= ContextTrim.BUDGET_LINE_CHARS ? text : `${text.slice(0, ContextTrim.BUDGET_LINE_CHARS)}… [line cut]`
++
+ /** Grep leaf that defaults its filesystem root to the active Location. */
+ export const Plugin = {
+   id: "opencode.tool.grep",
+@@ -100,7 +104,10 @@ export const Plugin = {
+               const root = target.absolute
+               const type = yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")
+               const cwd = type === "directory" ? root : path.dirname(root)
+-              const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) =>
++              // clank (patches/0010): on a trimmed provider, fewer matches by default.
++              const budgeted = ContextTrim.outputBudget(context.sessionID) !== undefined
++              const fallback = budgeted ? ContextTrim.BUDGET_MATCHES : FileSystem.DEFAULT_SEARCH_LIMIT
++              const result = yield* ToolSearch.bounded(input.limit ?? fallback, (limit) =>
+                 ripgrep.grep({
+                   environment: target.environment,
+                   cwd,
+@@ -123,6 +130,7 @@ export const Plugin = {
+                   }),
+                 ),
+                 truncated: result.truncated,
++                budgeted,
+               }
+             }).pipe(
+               Effect.map((result) => ({
+@@ -130,6 +138,8 @@ export const Plugin = {
+                 content: toModelContent(
+                   result.matches.map((match) => ({
+                     ...match,
++                    // clank (patches/0010): long matching lines (minified code, data) are cut on a trimmed provider.
++                    text: result.budgeted ? clipLine(match.text) : match.text,
+                     entry: { ...match.entry, path: path.resolve(location.directory, match.entry.path) },
+                   })),
+                   result.truncated,
+diff --git a/packages/core/src/tool/plugin/read.ts b/packages/core/src/tool/plugin/read.ts
+index cf3c37d..54d8484 100644
+--- a/packages/core/src/tool/plugin/read.ts
++++ b/packages/core/src/tool/plugin/read.ts
+@@ -17,6 +17,8 @@ import { Skill } from "../../skill.js"
+ import { SkillDiscovery } from "../../skill/discovery.js"
+ import { ReadToolFileSystem } from "../read-filesystem.js"
+ import { Environment } from "../../environment/index.js"
++import { ContextTrim } from "../../session/context-trim.js"
++import { ReadOutline } from "../read-outline.js"
+ 
+ export const name = "read"
+ const LocationInput = Schema.Struct({
+@@ -107,11 +109,17 @@ export const Plugin = {
+                 return { output, path: input.path }
+               }
+ 
++              // clank (patches/0010): on a trimmed provider a page is sized to the session's input budget.
++              const budget = ContextTrim.outputBudget(context.sessionID)
++              const limits = budget ? { lines: budget.readLines, bytes: budget.readBytes } : ReadToolFileSystem.DEFAULT_LIMITS
+               const read = (target: FileAccess.Target) =>
+-                ReadToolFileSystem.read(target.environment.files, target.absolute, target.resource, {
+-                  offset: input.offset,
+-                  limit: input.limit,
+-                })
++                ReadToolFileSystem.read(
++                  target.environment.files,
++                  target.absolute,
++                  target.resource,
++                  { offset: input.offset, limit: input.limit },
++                  limits,
++                )
+ 
+               const requested = yield* access.authorizeRead(input.path, context)
+               const result = yield* read(requested).pipe(
+@@ -165,7 +173,17 @@ export const Plugin = {
+                 Effect.catch(() => Effect.void),
+                 Effect.catchDefect(() => Effect.void),
+               )
+-              return { output: result.content, path: result.path }
++              // clank (patches/0010): a whole-file read of a file bigger than one page returns its outline instead, so
++              // the model reads the parts it needs rather than the first page of many.
++              const outline =
++                budget &&
++                input.offset === undefined &&
++                input.limit === undefined &&
++                result.content.type === "text" &&
++                result.content.next !== undefined
++                  ? yield* ReadOutline.of(result.target.absolute, budget.readBytes, budget.readLines)
++                  : undefined
++              return { output: result.content, path: result.path, outline }
+             }).pipe(
+               Effect.map((result) => ({
+                 output:
+@@ -177,7 +195,7 @@ export const Plugin = {
+                         name: result.output.name,
+                       }
+                     : result.output,
+-                content: toModelContent(result.path, input.offset, result.output),
++                content: "outline" in result && result.outline ? [{ type: "text" as const, text: result.outline }] : toModelContent(result.path, input.offset, result.output),
+                 metadata: { truncated: result.output.type !== "media" && result.output.next !== undefined },
+               })),
+               Effect.mapError((error) => {
+diff --git a/packages/core/src/tool/plugin/subagent.ts b/packages/core/src/tool/plugin/subagent.ts
+index ad4ba6a..703f2dd 100644
+--- a/packages/core/src/tool/plugin/subagent.ts
++++ b/packages/core/src/tool/plugin/subagent.ts
+@@ -14,6 +14,7 @@ import { Session } from "../../session.js"
+ import { SessionSchema } from "../../session/schema.js"
+ import { SubagentDepth } from "../../session/subagent-depth.js"
+ import { SubagentJob } from "../../session/subagent-job.js"
++import { ContextTrim } from "../../session/context-trim.js"
+ 
+ export const name = "subagent"
+ 
+@@ -229,7 +230,16 @@ export const Plugin = {
+                   sessionID: child.id,
+                   text:
+                     existing === undefined
+-                      ? ["You are a subagent spawned by another session.", input.prompt].join("\n")
++                      ? [
++                          "You are a subagent spawned by another session.",
++                          // clank (patches/0010): a trimmed parent carries the report in every later request.
++                          ...(ContextTrim.outputBudget(context.sessionID)
++                            ? [
++                                "Your final reply is all the other session gets, and it has a small input budget: keep it under 800 words. Give findings, file paths and line numbers, not file contents.",
++                              ]
++                            : []),
++                          input.prompt,
++                        ].join("\n")
+                       : input.prompt,
+                   ...(running ? {} : { resume: false }),
+                 })
+diff --git a/packages/core/src/tool/read-filesystem.ts b/packages/core/src/tool/read-filesystem.ts
+index d644611..effbb74 100644
+--- a/packages/core/src/tool/read-filesystem.ts
++++ b/packages/core/src/tool/read-filesystem.ts
+@@ -106,11 +106,19 @@ export type Output = typeof Output.Type
+ // Media bytes travel beside the reference so the tool can attach them without storing them in its output.
+ export type Media = MediaContent & { readonly name: string; readonly bytes: Uint8Array }
+ 
++/** clank (patches/0010): the most lines and bytes one page holds; upstream's by default. */
++export interface Limits {
++  readonly lines: number
++  readonly bytes: number
++}
++export const DEFAULT_LIMITS: Limits = { lines: MAX_READ_LINES, bytes: MAX_READ_BYTES }
++
+ export const read = Effect.fn("ReadTool.read")(function* (
+   files: Files,
+   input: AbsolutePath,
+   resource: string,
+   page: PageInput = {},
++  limits: Limits = DEFAULT_LIMITS,
+ ) {
+   const virtual = resource.startsWith("skill://")
+   const first = yield* files.read(input, { offset: 0, length: FIRST_CHUNK }).pipe(
+@@ -119,7 +127,7 @@ export const read = Effect.fn("ReadTool.read")(function* (
+         if (error.actual !== "directory") return yield* new PathKindError({ resource, expected: "a file or directory" })
+         if (page.offset !== undefined && page.offset < 0) return yield* new DirectoryOffsetError({ resource })
+         return yield* files.list(input).pipe(
+-          Effect.map((entries) => list(entries, page, virtual ? "/" : path.sep)),
++          Effect.map((entries) => list(entries, page, virtual ? "/" : path.sep, limits)),
+           Effect.catchTag("Environment.WrongKind", () =>
+             Effect.fail(new PathKindError({ resource, expected: "a file or directory" })),
+           ),
+@@ -143,20 +151,20 @@ export const read = Effect.fn("ReadTool.read")(function* (
+     }
+   }
+ 
+-  const paged = first.info.size > MAX_READ_BYTES || page.offset !== undefined || page.limit !== undefined
++  const paged = first.info.size > limits.bytes || page.offset !== undefined || page.limit !== undefined
+   if (!paged) {
+     if (first.bytes.includes(0)) return yield* new BinaryFileError({ resource })
+     const lines = new TextDecoder().decode(first.bytes).split("\n")
+     // A final separator ends the last physical line; keep it in whole-file content.
+     const count = lines.at(-1) === "" ? lines.length - 1 : lines.length
+-    if (count <= MAX_READ_LINES) {
++    if (count <= limits.lines) {
+       const content = lines.map(clampLine).join("\n")
+-      if (Buffer.byteLength(content) <= MAX_READ_BYTES)
++      if (Buffer.byteLength(content) <= limits.bytes)
+         return { type: "text" as const, content, offset: 1, lineCount: count }
+     }
+   }
+ 
+-  return yield* textPage(files, input, resource, first, page)
++  return yield* textPage(files, input, resource, first, page, limits)
+ })
+ 
+ const readFile = (
+@@ -180,9 +188,11 @@ const textPage = Effect.fnUntraced(function* (
+   resource: string,
+   first: { bytes: Uint8Array; info: { size: number } },
+   page: PageInput,
++  limits: Limits = DEFAULT_LIMITS,
+ ) {
++  const MAX_PAGE_BYTES = limits.bytes
+   const requested = page.offset || 1
+-  const limit = Math.min(page.limit || MAX_READ_LINES, MAX_READ_LINES)
++  const limit = Math.min(page.limit || limits.lines, limits.lines)
+   const checkpoints: Checkpoint[] = []
+   const entries: string[] = []
+   let size = 0
+@@ -219,7 +229,7 @@ const textPage = Effect.fnUntraced(function* (
+       start = point.byte + local + 1
+     }
+     for (let line = Math.max(point.firstLine, from); line <= point.lastLine; line++) {
+-      if (!tail && (entries.length >= limit || size >= MAX_READ_BYTES)) {
++      if (!tail && (entries.length >= limit || size >= MAX_PAGE_BYTES)) {
+         next = line
+         return
+       }
+@@ -242,7 +252,7 @@ const textPage = Effect.fnUntraced(function* (
+         text = text.slice(1)
+       text = clampLine(text.endsWith("\r") ? text.slice(0, -1) : text)
+       const cost = Buffer.byteLength(text) + (entries.length > 0 ? 1 : 0)
+-      if (!tail && size + cost > MAX_READ_BYTES) {
++      if (!tail && size + cost > MAX_PAGE_BYTES) {
+         next = line
+         return
+       }
+@@ -276,7 +286,7 @@ const textPage = Effect.fnUntraced(function* (
+     }
+     byte += chunk.length
+     // Any byte after a full page starts another line, even if that line has no newline for megabytes.
+-    if (next === undefined && (entries.length >= limit || size >= MAX_READ_BYTES) && consumed < byte)
++    if (next === undefined && (entries.length >= limit || size >= MAX_PAGE_BYTES) && consumed < byte)
+       next = requested + entries.length
+     if (next !== undefined || byte >= first.info.size) break
+     // Grow only while skipping lines; keep page reads (including an unfinished selected line) small.
+@@ -309,7 +319,7 @@ const textPage = Effect.fnUntraced(function* (
+       if (next !== undefined) break
+     }
+     if (tail) {
+-      while (size > MAX_READ_BYTES) {
++      while (size > MAX_PAGE_BYTES) {
+         size -= Buffer.byteLength(entries.shift() ?? "") + 1
+         from++
+       }
+@@ -327,9 +337,14 @@ const textPage = Effect.fnUntraced(function* (
+   }
+ })
+ 
+-const list = (items: ReadonlyArray<Environment.DirEntry>, page: PageInput, sep = path.sep): DirectoryContent => {
++const list = (
++  items: ReadonlyArray<Environment.DirEntry>,
++  page: PageInput,
++  sep = path.sep,
++  limits: Limits = DEFAULT_LIMITS,
++): DirectoryContent => {
+   const offset = page.offset || 1
+-  const limit = Math.min(page.limit || MAX_READ_LINES, MAX_READ_LINES)
++  const limit = Math.min(page.limit || limits.lines, limits.lines)
+   const visible = items
+     .flatMap((item) =>
+       item.type === "other"
+diff --git a/packages/core/src/tool/read-outline.ts b/packages/core/src/tool/read-outline.ts
+new file mode 100644
+index 0000000..72aabd4
+--- /dev/null
++++ b/packages/core/src/tool/read-outline.ts
+@@ -0,0 +1,75 @@
++export * as ReadOutline from "./read-outline.js"
++
++/**
++ * clank (patches/0010): the outline a whole-file `read` returns on a trimmed provider when the file is bigger than one
++ * page of its budget. It uses clank's own outline module (`OPENCODE_OUTLINE_MODULE`, /opt/clank/outline.mjs in the
++ * image: Universal Ctags, or a regex for the common languages), the same one behind the `clank_file_outline` tool, so
++ * both agree. Without the module, or for a file it cannot read, the read returns its first page as upstream does.
++ */
++
++import fs from "node:fs"
++import path from "node:path"
++import { Effect } from "effect"
++
++type Entry = { line: number; end?: number; kind: string; name: string; member: boolean }
++type OutlineModule = {
++  ctagsOutline: (file: string) => Entry[] | undefined
++  regexOutline: (text: string, ext: string) => Entry[]
++  formatOutline: (file: string, text: string, entries: Entry[], max?: number) => string
++  lineCount: (text: string) => number
++}
++
++/** Bytes over which a file is not outlined (the module refuses more than this too). */
++const MAX_FILE_BYTES = 64 * 1024 * 1024
++/** A rough size of one outline entry as the model reads it. */
++const ENTRY_BYTES = 48
++
++let loaded: Promise<OutlineModule | undefined> | undefined
++const load = (file = process.env.OPENCODE_OUTLINE_MODULE) =>
++  file
++    ? (loaded ??= import(file).then(
++        (m) => (typeof m.formatOutline === "function" ? (m as OutlineModule) : undefined),
++        () => undefined,
++      ))
++    : Promise.resolve(undefined)
++
++/** For tests: forget the loaded module. */
++export const reset = () => {
++  loaded = undefined
++}
++
++/**
++ * Picks the entries that fit `max`: all of them when they fit, else the top-level ones first (a class before its
++ * methods), in file order.
++ */
++export function fit(entries: ReadonlyArray<Entry>, max: number): Entry[] {
++  if (entries.length <= max) return [...entries]
++  const top = entries.filter((e) => !e.member)
++  if (top.length >= max) return top.slice(0, max)
++  const room = max - top.length
++  const members = new Set(entries.filter((e) => e.member).slice(0, room))
++  return entries.filter((e) => !e.member || members.has(e))
++}
++
++/** The note after the outline: why there is no file body, and what to do. */
++export const note = (lines: number, pageLines: number) =>
++  `[This file has ${lines} lines, more than one read can return within the input budget (about ${pageLines} lines). Above is its outline: read the line ranges you need with offset and limit, or grep for a name.]`
++
++/** The outline text for `file`, or undefined when it can't be made. Never fails. */
++export const of = (file: string, budgetBytes: number, pageLines: number) =>
++  Effect.promise(async () => {
++    const outline = await load()
++    if (!outline) return undefined
++    try {
++      if (fs.statSync(file).size > MAX_FILE_BYTES) return undefined
++      const text = fs.readFileSync(file, "utf8")
++      const entries = outline.ctagsOutline(file) ?? outline.regexOutline(text, path.extname(file).toLowerCase())
++      const max = Math.max(10, Math.floor(budgetBytes / ENTRY_BYTES))
++      const shown = fit(entries, max)
++      const body = outline.formatOutline(file, text, shown, max)
++      const more = entries.length > shown.length ? `\n… ${entries.length - shown.length} nested entries not shown` : ""
++      return `${body}${more}\n${note(outline.lineCount(text), pageLines)}`
++    } catch {
++      return undefined
++    }
++  })
+diff --git a/packages/core/test/clank-output-budget.test.ts b/packages/core/test/clank-output-budget.test.ts
+new file mode 100644
+index 0000000..948a61f
+--- /dev/null
++++ b/packages/core/test/clank-output-budget.test.ts
+@@ -0,0 +1,118 @@
++// clank (patches/0010): fresh tool results sized to a trimmed session's input budget, and an outline in the place of a
++// big file's first page.
++import { afterEach, describe, expect, test } from "bun:test"
++import fs from "node:fs"
++import os from "node:os"
++import path from "node:path"
++import { Effect } from "effect"
++import { Environment } from "@opencode/core/environment/index"
++import { AbsolutePath } from "@opencode/core/schema"
++import { ReadToolFileSystem } from "@opencode/core/tool/read-filesystem"
++import { ReadOutline } from "@opencode/core/tool/read-outline"
++import { ContextTrim } from "../src/session/context-trim"
++
++const OUTLINE_MODULE = process.env.CLANK_OUTLINE_MODULE
++
++afterEach(() => {
++  ContextTrim.windows.clear()
++  ReadOutline.reset()
++})
++
++describe("output budget", () => {
++  test("only trimmed sessions get one, sized to their window", () => {
++    expect(ContextTrim.outputBudget("s")).toBeUndefined()
++    ContextTrim.windows.set("s", 24_000)
++    const budget = ContextTrim.outputBudget("s")!
++    expect(budget.readBytes).toBe(Math.floor(24_000 * ContextTrim.READ_SHARE * ContextTrim.BYTES_PER_TOKEN))
++    expect(budget.readLines).toBe(Math.floor(budget.readBytes / 40))
++    expect(budget.bytes).toBe(Math.floor(24_000 * ContextTrim.OUTPUT_SHARE * ContextTrim.BYTES_PER_TOKEN))
++    // A small window still gets a usable page.
++    ContextTrim.windows.set("t", 8_000)
++    expect(ContextTrim.outputBudget("t")!.readLines).toBeGreaterThanOrEqual(60)
++  })
++
++  test("shell output keeps its tail, anything else its head, each with a note", () => {
++    const log = Array.from({ length: 2_000 }, (_, i) => `line ${i}`).join("\n") + "\nerror: the build failed\nExit code: 1"
++    const shell = ContextTrim.capFresh(log, 2_000, "shell", "/tmp/tool_x")
++    expect(Buffer.byteLength(shell)).toBeLessThan(2_400)
++    expect(shell).toContain("Exit code: 1")
++    expect(shell).toContain("error: the build failed")
++    expect(shell).not.toContain("line 0\n")
++    expect(shell).toContain("/tmp/tool_x")
++    const grep = ContextTrim.capFresh(log, 2_000, "grep")
++    expect(grep.startsWith("line 0\n")).toBe(true)
++    expect(grep).toContain("Narrow the search")
++    expect(Buffer.byteLength(grep)).toBeLessThan(2_400)
++    expect(ContextTrim.capFresh("short", 2_000, "webfetch")).toBe("short")
++  })
++
++  test("a read page holds no more than the limits it is given", async () => {
++    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-read-"))
++    const file = path.join(dir, "big.ts")
++    fs.writeFileSync(file, Array.from({ length: 3_000 }, (_, i) => `export const value${i} = ${i} // padding padding`).join("\n"))
++    const files = Environment.makeFiles(Environment.makeMemoryDriver())
++    const target = AbsolutePath.make("/big.ts")
++    await Effect.runPromise(files.write(target, fs.readFileSync(file)))
++    const limits = { lines: 150, bytes: 6_000 }
++    const page = await Effect.runPromise(ReadToolFileSystem.read(files, target, "/big.ts", {}, limits))
++    expect(page.type).toBe("text")
++    if (page.type !== "text") return
++    expect(page.lineCount).toBeLessThanOrEqual(150)
++    expect(Buffer.byteLength(page.content)).toBeLessThanOrEqual(6_000)
++    expect(page.next).toBe(page.lineCount + 1)
++    // Upstream's limits when none are given.
++    const whole = await Effect.runPromise(ReadToolFileSystem.read(files, target, "/big.ts", {}))
++    if (whole.type === "text") expect(whole.lineCount).toBeGreaterThan(150)
++  })
++})
++
++describe("outline in the place of a big file's first page", () => {
++  test("fit keeps top-level entries first", () => {
++    const entries = [
++      { line: 1, kind: "class", name: "A", member: false },
++      { line: 2, kind: "method", name: "a1", member: true },
++      { line: 3, kind: "method", name: "a2", member: true },
++      { line: 9, kind: "function", name: "b", member: false },
++    ]
++    expect(ReadOutline.fit(entries, 10)).toHaveLength(4)
++    expect(ReadOutline.fit(entries, 3).map((e) => e.name)).toEqual(["A", "a1", "b"])
++    expect(ReadOutline.fit(entries, 1).map((e) => e.name)).toEqual(["A"])
++  })
++
++  test("without the outline module there is no outline (the read returns its first page)", async () => {
++    const saved = process.env.OPENCODE_OUTLINE_MODULE
++    delete process.env.OPENCODE_OUTLINE_MODULE
++    try {
++      expect(await Effect.runPromise(ReadOutline.of(__filename, 6_000, 150))).toBeUndefined()
++    } finally {
++      if (saved !== undefined) process.env.OPENCODE_OUTLINE_MODULE = saved
++    }
++  })
++
++  test.skipIf(!OUTLINE_MODULE)("with clank's outline module: entries with line ranges, and what to do next", async () => {
++    process.env.OPENCODE_OUTLINE_MODULE = OUTLINE_MODULE
++    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-outline-"))
++    const file = path.join(dir, "server.ts")
++    const body = (n: number) => Array.from({ length: 30 }, (_, i) => `  const step${i} = ${n} + ${i}`).join("\n")
++    fs.writeFileSync(file, Array.from({ length: 40 }, (_, n) => `export function handler${n}() {\n${body(n)}\n}`).join("\n"))
++    const text = (await Effect.runPromise(ReadOutline.of(file, 6_000, 150)))!
++    expect(text).toContain("function handler0")
++    expect(text).toContain("function handler39")
++    expect(text).toMatch(/1[–-]32/)
++    expect(text).toContain("read the line ranges you need with offset and limit")
++    expect(Buffer.byteLength(text)).toBeLessThan(6_000)
++  })
++})
++
++describe("subagent reports", () => {
++  test("cut for a trimmed parent, whole otherwise", async () => {
++    const { SubagentCompletion } = await import("../src/session/subagent-completion")
++    const report = "finding ".repeat(2_000)
++    expect(SubagentCompletion.bounded(report, "parent", "child")).toBe(report)
++    ContextTrim.windows.set("parent", 24_000)
++    const cut = SubagentCompletion.bounded(report, "parent", "child")
++    expect(ContextTrim.tokens(cut)).toBeLessThan(SubagentCompletion.REPORT_TOKENS + 100)
++    expect(cut).toContain("subagent session child")
++    expect(SubagentCompletion.bounded("short", "parent", "child")).toBe("short")
++  })
++})

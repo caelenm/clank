@@ -715,7 +715,7 @@ test("features: settings validate, SearXNG joins the allowlist, the limit file f
 
 test("compaction: settings validate, and the summary model is the cheapest that fits", async () => {
   const { normalizeCompaction, compactionModel } = await import("../gateway/features.mjs")
-  assert.deepEqual(defaults().compaction, { auto: true, percent: 90, model: "", strategy: "auto" })
+  assert.deepEqual(defaults().compaction, { auto: true, percent: 90, model: "", strategy: "auto", budget: 24000, promptBudget: 300000 })
   const current = defaults().compaction
   assert.deepEqual(normalizeCompaction({}, current), current)
   assert.equal(normalizeCompaction({ auto: false }, current).auto, false)
@@ -796,7 +796,7 @@ test("settings: compaction is saved and reaches opencode.json", () => {
   })
   assert.equal(read().agents.compaction.model, "clank/small", "automatic: the cheapest by input rate")
   s.setCompaction({ percent: 80, model: "big" })
-  assert.deepEqual(s.get().compaction, { auto: true, percent: 80, model: "big", strategy: "auto" })
+  assert.deepEqual(s.get().compaction, { auto: true, percent: 80, model: "big", strategy: "auto", budget: 24000, promptBudget: 300000 })
   assert.equal(read().compaction.buffer, "20%")
   assert.deepEqual(read().compaction.keep, { tokens: 20000 })
   assert.equal(read().agents.compaction.model, "clank/big")
@@ -827,7 +827,7 @@ test("skills: the built-in Compact plugin matches its SKILL.md and can't be remo
   assert.equal(p.id, "builtin")
   assert.equal(p.title, "Built-in skills")
   assert.equal(p.state, "builtin")
-  assert.deepEqual(p.skills.map((x) => x.name), ["compact", "large-files", "kiwix", "wiki", "document", "slides", "sheet", "frontend-design", "diagram-design"])
+  assert.deepEqual(p.skills.map((x) => x.name), ["compact", "large-files", "kiwix", "wiki", "document", "slides", "sheet", "frontend-design", "clank-toolchains", "claude-code-skills", "diagram-design"])
   assert.deepEqual(
     s.skills(),
     BUILTIN_PLUGIN.skills.map((x) => ({ plugin: "builtin", pluginTitle: "Built-in skills", name: x.name, description: x.description })),
@@ -1516,7 +1516,7 @@ test("settings: an older settings.json without chatModel or a context strategy l
   const s = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, log: {} })
   assert.equal(s.get().chatModel, "")
   assert.equal(s.get().defaultModel, "clank/qwen")
-  assert.deepEqual(s.get().compaction, { auto: true, percent: 80, model: "", strategy: "auto" })
+  assert.deepEqual(s.get().compaction, { auto: true, percent: 80, model: "", strategy: "auto", budget: 24000, promptBudget: 300000 })
 })
 
 test("compaction strategy: validated, and the server's file lists only self-hosted endpoints", async () => {
@@ -1531,16 +1531,37 @@ test("compaction strategy: validated, and the server's file lists only self-host
     { providerID: "clank-lan", endpoint: { baseURL: "http://192.168.1.9:1234/v1", hosting: "remote" } },
     { providerID: "clank-empty", endpoint: { baseURL: "" } },
   ]
-  assert.deepEqual(JSON.parse(contextTrimFile({ strategy: "trim" }, endpoints)), { strategy: "trim", local: ["clank", "clank-box"] })
+  assert.deepEqual(JSON.parse(contextTrimFile({ strategy: "trim" }, endpoints)), { strategy: "trim", local: ["clank", "clank-box"], budget: 24000, promptBudget: 300000 })
   assert.equal(JSON.parse(contextTrimFile({}, [])).strategy, "auto")
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-trimfile-"))
   const s = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, log: {} })
   s.setEndpoints({ endpoints: [{ name: "Ollama", baseURL: "http://ollama:11434/v1", models: [{ id: "qwen" }] }, { id: "or", name: "OR", baseURL: "https://openrouter.ai/api/v1", models: [{ id: "x" }] }] })
   const read = () => JSON.parse(fs.readFileSync(`${dir}/config/clank/context.json`, "utf8"))
-  assert.deepEqual(read(), { strategy: "auto", local: ["clank"] })
+  assert.deepEqual(read(), { strategy: "auto", local: ["clank"], budget: 24000, promptBudget: 300000 })
   s.setCompaction({ strategy: "summarize" })
-  assert.deepEqual(read(), { strategy: "summarize", local: ["clank"] })
+  assert.deepEqual(read(), { strategy: "summarize", local: ["clank"], budget: 24000, promptBudget: 300000 })
+})
+
+test("input budgets: validated, 0 turns one off, and the server's file carries them", async () => {
+  const { normalizeCompaction, contextTrimFile } = await import("../gateway/features.mjs")
+  const current = defaults().compaction
+  assert.equal(current.budget, 24000)
+  assert.equal(current.promptBudget, 300000)
+  for (const ok of [0, 8000, 48000, "32000", 1000000]) assert.equal(normalizeCompaction({ budget: ok }, current).budget, Number(ok))
+  for (const bad of [7999, 1000001, -1, 24000.5, "lots", null]) assert.throws(() => normalizeCompaction({ budget: bad }, current), /Input per request/)
+  for (const ok of [0, 20000, 300000, 20000000]) assert.equal(normalizeCompaction({ promptBudget: ok }, current).promptBudget, ok)
+  for (const bad of [19999, 20000001, -5, "x"]) assert.throws(() => normalizeCompaction({ promptBudget: bad }, current), /Input per prompt/)
+  assert.deepEqual(JSON.parse(contextTrimFile({ strategy: "auto", budget: 0, promptBudget: 0 }, [])), { strategy: "auto", local: [], budget: 0, promptBudget: 0 })
+  // Settings saved before the budgets existed get the defaults.
+  assert.equal(JSON.parse(contextTrimFile({ strategy: "auto" }, [])).budget, 24000)
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-budget-"))
+  const s = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, log: {} })
+  s.setCompaction({ budget: 32000, promptBudget: 0 })
+  const file = JSON.parse(fs.readFileSync(`${dir}/config/clank/context.json`, "utf8"))
+  assert.equal(file.budget, 32000)
+  assert.equal(file.promptBudget, 0)
 })
 
 test("settings: a runtime window from the endpoint shrinks a stored context, never grows it", () => {
@@ -1857,4 +1878,22 @@ test("a skill that requires a connector says what's missing until it's set up", 
   ready.add("github")
   assert.deepEqual(triage().needs, [])
   assert.equal(s.list().find((p) => p.id === "pm").skills[1].needs, undefined, "a skill without requires is as it was")
+})
+
+test("Code agents leave out clank tools a coding turn rarely needs; Chat keeps them; applying twice changes nothing", async () => {
+  const { featureConfig, CODE_DROPPED } = await import("../gateway/features.mjs")
+  const base = {
+    agents: { build: { permissions: [{ action: "notes_*", resource: "*", effect: "deny" }] }, chat: { permissions: [{ action: "clank_*", resource: "*", effect: "allow" }] } },
+  }
+  const opts = { subagents: { enabled: false }, search: { provider: "builtin" }, compaction: undefined, endpoint: { models: [] }, providerID: "clank" }
+  const once = featureConfig(base, opts)
+  for (const id of ["build", "plan"]) {
+    const denied = once.agents[id].permissions.filter((r) => r.effect === "deny").map((r) => r.action)
+    for (const tool of CODE_DROPPED) assert.ok(denied.includes(tool), `${id} denies ${tool}`)
+  }
+  // A user's or MCP scoping's own rule stays, before clank's.
+  assert.deepEqual(once.agents.build.permissions[0], { action: "notes_*", resource: "*", effect: "deny" })
+  assert.ok(!once.agents.chat.permissions.some((r) => CODE_DROPPED.includes(r.action)))
+  assert.deepEqual(featureConfig(once, opts), once)
+  assert.ok(!CODE_DROPPED.includes("clank_share_file") && !CODE_DROPPED.includes("clank_env_status") && !CODE_DROPPED.includes("clank_file_outline"))
 })
