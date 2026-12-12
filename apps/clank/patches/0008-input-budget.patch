@@ -1,8 +1,8 @@
 diff --git a/packages/core/src/plugin/context-trim.ts b/packages/core/src/plugin/context-trim.ts
-index a191920..4e275e4 100644
+index a191920..6d5cadb 100644
 --- a/packages/core/src/plugin/context-trim.ts
 +++ b/packages/core/src/plugin/context-trim.ts
-@@ -102,22 +102,30 @@ export const Plugin = define({
+@@ -102,22 +102,31 @@ export const Plugin = define({
  
      yield* ctx.session.hook("context", (event) =>
        Effect.gen(function* () {
@@ -15,8 +15,9 @@ index a191920..4e275e4 100644
            event.system.reduce((n, part) => n + ContextTrim.tokens(part.text), 0) +
            ContextTrim.tokens(JSON.stringify(event.tools))
 +        // clank (patches/0008): a remote provider is trimmed against its budget, and the window is shrunk by how much
-+        // the provider's tokenizer counts over the estimate, so the budget holds in real tokens.
-+        const ratio = ContextTrim.calibration.get(event.sessionID) ?? 1
++        // the provider's tokenizer counts over the estimate, so the budget holds in real tokens. A self-hosted one keeps
++        // 0007's sizing unchanged.
++        const ratio = ContextTrim.isLocal(providerID, s) ? 1 : (ContextTrim.calibration.get(event.sessionID) ?? 1)
 +        const target = Math.floor(ContextTrim.windowFor(providerID, size, s) / ratio)
          const out = ContextTrim.apply({
            messages: event.messages,
@@ -38,7 +39,7 @@ index a191920..4e275e4 100644
          if (!out.trimmed) return
          // Edit in place: the request is built from this array.
 diff --git a/packages/core/src/session/context-trim.ts b/packages/core/src/session/context-trim.ts
-index d7a2b41..cdf45f5 100644
+index d7a2b41..8997dbb 100644
 --- a/packages/core/src/session/context-trim.ts
 +++ b/packages/core/src/session/context-trim.ts
 @@ -70,9 +70,16 @@ export type Strategy = "auto" | "trim" | "summarize"
@@ -59,7 +60,7 @@ index d7a2b41..cdf45f5 100644
  let cachedSettings: { file: string; mtime: number; settings: Settings } | undefined
  
  /** The settings file, re-read when it changes. A missing or unreadable file leaves everything to compaction. */
-@@ -81,19 +88,84 @@ export function settings(file = process.env.OPENCODE_CONTEXT_TRIM_FILE): Setting
+@@ -81,19 +88,86 @@ export function settings(file = process.env.OPENCODE_CONTEXT_TRIM_FILE): Setting
    try {
      const mtime = fs.statSync(file).mtimeMs
      if (cachedSettings?.file === file && cachedSettings.mtime === mtime) return cachedSettings.settings
@@ -117,9 +118,11 @@ index d7a2b41..cdf45f5 100644
 +/**
 + * Steady (patches/0008): for remote providers billed per input token with no prompt cache to keep. Every request stays
 + * near the budget instead of growing to it and dropping back. Only the newest step's tool output stays whole; older
-+ * steps keep more of the agent's own words, which cost nothing to write and carry what it learned.
++ * steps keep more of the agent's own words, which cost nothing to write and carry what it learned. It trims at 95% of
++ * the budget, not 100%: the estimate and its calibration lag the provider's count by a few percent, and the budget is
++ * a limit the user set.
 + */
-+export const STEADY: Mode = { trigger: 1, target: 0.8, minFullSteps: 1, stubText: 400, wholeShare: 0.35 }
++export const STEADY: Mode = { trigger: 0.95, target: 0.8, minFullSteps: 1, stubText: 400, wholeShare: 0.35 }
 +
 +export const modeFor = (providerID: string, s: Settings = settings()): Mode => (isLocal(providerID, s) || !s.budget ? BATCH : STEADY)
 +
@@ -147,7 +150,7 @@ index d7a2b41..cdf45f5 100644
  
  /**
   * Sessions whose last trimmed request was still past `OVERFULL` of the window: only for them does automatic compaction
-@@ -134,6 +206,8 @@ export interface Input {
+@@ -134,6 +208,8 @@ export interface Input {
    /** Whether the model has `context_recall`, so the notice can point at it. */
    readonly recall: boolean
    readonly state: State | undefined
@@ -156,7 +159,7 @@ index d7a2b41..cdf45f5 100644
  }
  
  export interface Output {
-@@ -379,6 +453,7 @@ interface Context {
+@@ -379,6 +455,7 @@ interface Context {
    readonly window: number
    readonly cap: number
    readonly superseded: ReadonlySet<string>
@@ -164,7 +167,7 @@ index d7a2b41..cdf45f5 100644
  }
  
  /** The read call behind a result, for its path and range. */
-@@ -424,14 +499,14 @@ function applySuperseded(messages: ReadonlyArray<Message>, ctx: Context, cap: nu
+@@ -424,14 +501,14 @@ function applySuperseded(messages: ReadonlyArray<Message>, ctx: Context, cap: nu
  }
  
  /** One step stubbed: the agent's words and calls stay, file content and long output give way to a line each. */
@@ -181,7 +184,7 @@ index d7a2b41..cdf45f5 100644
          ...callsOf(message).map((call) => trimInput(call, STUB_INPUT_TOKENS, "stub", `from this earlier step; ${recall} has it`)),
        ]
        return content.length ? [new AssistantMessage({ ...message, content: content as AssistantMessage["content"] })] : []
-@@ -462,7 +537,7 @@ function whole(turn: Turn, current: boolean, ctx: Context, stepState: StepState
+@@ -462,7 +539,7 @@ function whole(turn: Turn, current: boolean, ctx: Context, stepState: StepState
    const wholeAt = all.findIndex((s) => s.id === stepState.wholeFrom)
    const keep = stepState.keepFrom ? all.findIndex((s) => s.id === stepState.keepFrom) : 0
    if (wholeAt < 0 || keep < 0) return applySuperseded(turn.messages, ctx, current ? undefined : ctx.cap, note)
@@ -190,7 +193,7 @@ index d7a2b41..cdf45f5 100644
    const rest = applySuperseded(all.slice(wholeAt).flatMap((s) => s.messages), ctx, current ? undefined : ctx.cap, note)
    // Steps left out are counted in the notice at the start, not in a message of their own: a user message in the
    // middle of a tool loop would read as a new instruction.
-@@ -603,18 +678,20 @@ function render(pinned: Message[], turns: Turn[], boundary: number, state: State
+@@ -603,18 +680,20 @@ function render(pinned: Message[], turns: Turn[], boundary: number, state: State
  /** The steps of the current turn to stub and leave out so it fits `budget`. */
  function chooseSteps(turn: Turn, budget: number, ctx: Context): StepState | undefined {
    const { head, steps: all } = steps(turn)
@@ -214,7 +217,7 @@ index d7a2b41..cdf45f5 100644
      if (used + size > budget) break
      used += size
    }
-@@ -670,11 +747,12 @@ function hiddenBy(turns: Turn[], boundary: number, state: Omit<State, "ledger" |
+@@ -670,11 +749,12 @@ function hiddenBy(turns: Turn[], boundary: number, state: Omit<State, "ledger" |
  /** Trims `messages` for one request. Fails open: any surprise sends them unchanged. */
  export function apply(input: Input): Output {
    const window = input.window > 0 ? input.window : UNKNOWN_WINDOW
@@ -229,7 +232,7 @@ index d7a2b41..cdf45f5 100644
    let state = input.state
    let boundary = 0
    if (state) {
-@@ -682,9 +760,9 @@ export function apply(input: Input): Output {
+@@ -682,9 +762,9 @@ export function apply(input: Input): Output {
      // Its turn is gone (compaction, an edit, a revert): start over.
      if (boundary < 0) (state = undefined), (boundary = 0)
    }
@@ -241,7 +244,7 @@ index d7a2b41..cdf45f5 100644
      // The last step is what the model is answering: nothing in it is replaced.
      const lastStep = steps(turns.at(-1)!).steps.at(-1)
      const older = lastStep ? input.messages.slice(0, input.messages.length - lastStep.messages.length) : input.messages
-@@ -692,7 +770,7 @@ export function apply(input: Input): Output {
+@@ -692,7 +772,7 @@ export function apply(input: Input): Output {
      const ctx = ctxOf({ boundaryId: "", reduced: 0, superseded })
      // Room for the notice and ledger: no more than they can take, at most `LEDGER_SHARE` of the window.
      const allowance = Math.min(Math.floor(window * LEDGER_SHARE), tokens(ledger(input.messages, input.messages, Math.floor(window * LEDGER_SHARE)))) + 200

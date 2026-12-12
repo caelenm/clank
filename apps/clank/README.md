@@ -304,8 +304,9 @@ at run time, no `apt` at run time.
     the library), and `clank.md` is a short core with `clank-toolchains` and `claude-code-skills`
     loaded when needed. `tests/test-budget.sh` prints what the fixed part of a request costs.
 
-  Self-hosted endpoints are left out of all of this: they keep the batch trimming above, which
-  keeps their prompt cache warm, and cost nothing per token. 0 turns a limit off.
+  Self-hosted endpoints cost nothing per token, so the limits and the budget leave them out: they
+  keep the batch trimming above, sized to their own window, which keeps their prompt cache warm.
+  Their fresh tool output is sized to that window the same way. 0 turns a limit off.
 - **Search** (Settings → Search): opencode's own web search (needs internet on), or your SearXNG
   through clank's `web_search` tool. Umbrel's SearXNG app (`http://searxng-web:8080`, or
   `searxng_web_1:8080`) is found and used on its own until you pick a search provider yourself; a
