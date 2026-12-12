@@ -65,7 +65,12 @@ export const defaults = () => ({
   // model that writes the summary ("" for automatic: the cheapest by input rate). `strategy`:
   // "auto" trims self-hosted endpoints' history with no model call and summarizes remote ones';
   // "trim" or "summarize" does that everywhere (OPENCODE_CONTEXT_TRIM_FILE, patches/0007).
-  compaction: { auto: true, percent: 90, model: "", strategy: "auto" },
+  // `budget` and `promptBudget` cap input tokens for remote endpoints, per request and per prompt
+  // (patches/0008 to 0010); 0 turns one off.
+  compaction: { auto: true, percent: 90, model: "", strategy: "auto", budget: 24000, promptBudget: 300000 },
+  // Settings → Model endpoints → Usage: a weekly input-token allowance to show spending against
+  // (0 = none), and the weekday it resets on (0 = Sunday … 6 = Saturday, UTC).
+  usage: { weeklyCap: 0, resetDay: 1 },
   // Settings → Interface
   ui: { sidePanel: true },
   // Settings → Git: Gitea remotes whose CI and pull requests clank watches, by remote id
@@ -664,6 +669,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
   // Before 0.4.21 there was no `chosen`: a saved SearXNG was the user's pick, the built-in maybe not.
   if (raw.search && raw.search.chosen === undefined) state.search.chosen = raw.search.provider === "searxng"
   state.compaction = { ...defaults().compaction, ...state.compaction }
+  state.usage = { ...defaults().usage, ...state.usage }
   state.ui = { ...defaults().ui, ...state.ui }
   state.ciWatch = { ...(state.ciWatch ?? {}) }
   state.offline = Boolean(state.offline)
@@ -808,6 +814,21 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
       state.compaction = normalizeCompaction(input, state.compaction, [...state.endpoint.models, ...allRefs().map((ref) => ({ ref }))])
       save()
       writeOpencode()
+    },
+    setUsage(input) {
+      const next = { ...state.usage }
+      if (input.weeklyCap !== undefined) {
+        const n = input.weeklyCap === null || input.weeklyCap === "" ? NaN : Number(input.weeklyCap)
+        if (!Number.isInteger(n) || n < 0 || n > 1e12) throw new UserError("Weekly allowance: a whole number of tokens, or 0 for none")
+        next.weeklyCap = n
+      }
+      if (input.resetDay !== undefined) {
+        const d = Number(input.resetDay)
+        if (!Number.isInteger(d) || d < 0 || d > 6) throw new UserError("Reset day: 0 (Sunday) to 6 (Saturday)")
+        next.resetDay = d
+      }
+      state.usage = next
+      save()
     },
     setUi(input) {
       if (input.sidePanel !== undefined) state.ui = { ...state.ui, sidePanel: Boolean(input.sidePanel) }

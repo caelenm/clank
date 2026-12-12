@@ -91,11 +91,33 @@ export type Settings = {
   /** Settings → Folders is available (the desktop app's host helper is configured). */
   folders?: boolean
   /** `strategy`: auto trims self-hosted endpoints (no model call) and summarizes remote ones. */
-  compaction?: { auto: boolean; percent: number; model: string; strategy?: ContextStrategy }
+  compaction?: {
+    auto: boolean
+    percent: number
+    model: string
+    strategy?: ContextStrategy
+    /** Most input tokens per request to a remote endpoint (patches/0008); 0 = off. */
+    budget?: number
+    /** Most input tokens all the steps of one prompt to a remote endpoint may use (patches/0009); 0 = off. */
+    promptBudget?: number
+  }
+  /** A weekly input-token allowance to show spending against (0 = none), and the UTC weekday it resets on. */
+  usage?: { weeklyCap: number; resetDay: number }
   /** The summary model automatic compaction uses now (from the endpoint's models). */
   compactionModel?: string
   ui?: { sidePanel: boolean }
   ciWatch?: Record<string, boolean>
+}
+/** Input tokens spent on remote endpoints, from the gateway's tally of the model calls it relays. */
+export type TokenTotals = { input: number; output: number; cached: number; requests: number }
+export type TokenSummary = {
+  today: TokenTotals
+  week: TokenTotals & { since: string }
+  weeklyCap: number
+  /** This week's input over the allowance, when there is one. */
+  share?: number
+  last?: { at: number; providerID: string; model?: string; local: boolean; input: number; output: number; cached: number }
+  days: { day: string; input: number; output: number; requests: number }[]
 }
 export type InstalledSkill = { plugin: string; pluginTitle: string; name: string; description: string }
 export type Plugin = {
@@ -410,5 +432,7 @@ export const gateway = {
   saveOpencodeConfig: (text: string) => call<{ text: string }>("PUT", "/config/opencode", { text }),
   searchSessions: (q: string) => call<{ results: SearchHit[] }>("GET", `/search?q=${encodeURIComponent(q)}`),
   usage: () => call<Usage>("GET", "/usage"),
+  tokens: () => call<TokenSummary>("GET", "/tokens"),
+  setTokens: (u: Partial<NonNullable<Settings["usage"]>>) => call<{ settings: Settings; tokens: TokenSummary }>("PUT", "/tokens", u),
   files: (kind: "shared" | "changed") => call<{ files: FileEntry[] }>("GET", `/files?kind=${kind}`).then((r) => r.files),
 }

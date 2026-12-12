@@ -26,7 +26,7 @@ export const SKILLS_CATALOG = JSON.parse(fs.readFileSync(new URL("./skills-catal
 export const BUILTIN_PLUGIN = {
   id: "builtin",
   title: "Built-in skills",
-  description: "Built in: the Compact guide for long conversations, Large files for building files bigger than the model's context, offline Wikipedia (Kiwix) behind /kiwix and /wiki, and the Cowork skills /document, /slides and /sheet (open formats), /frontend-design for distinctive UI work, and /diagram-design for diagrams (Cathryn Lavery's diagram-design: HTML and SVG, PNG with rsvg-convert).",
+  description: "Built in: the Compact guide for long conversations, Large files for building files bigger than the model's context, offline Wikipedia (Kiwix) behind /kiwix and /wiki, and the Cowork skills /document, /slides and /sheet (open formats), /frontend-design for distinctive UI work, /diagram-design for diagrams (Cathryn Lavery's diagram-design: HTML and SVG, PNG with rsvg-convert), and two that clank's instructions point to when needed: toolchains (mise, GPU) and skills written for Claude Code.",
   skills: [
     {
       name: "compact",
@@ -61,8 +61,16 @@ export const BUILTIN_PLUGIN = {
       description: "Guidance for distinctive, intentional visual design when building new UI or reshaping an existing one. Helps with aesthetic direction, typography, and making choices that don't read as templated defaults.",
     },
     {
+      name: "clank-toolchains",
+      description: "Language versions a repo pins (.tool-versions, .nvmrc, .python-version, rust-toolchain.toml) with mise, the GPU (CUDA or CPU builds), and the sandbox's writable paths and package locations. Load it before installing a language version or GPU libraries.",
+    },
+    {
+      name: "claude-code-skills",
+      description: "How to follow a skill, plugin, command or subagent written for Claude Code here (tool names like Task, Agent, Read, Bash, AskUserQuestion, TodoWrite). Load it before acting on such a skill.",
+    },
+    {
       name: "diagram-design",
-      description: "Create branded architecture, architecture delta, IT current-state, flowchart, sequence, state machine, ER/data model, steps, timeline, git graph, swimlane, quadrant, radar/spider, polar chart (polar/radial lollipop), loop/flywheel, nested, tree, org chart, layer stack, exploded axonometric, axonometric plan, Venn, pyramid/funnel, treemap and marimekko, unit grid, heatmap, bar and dumbbell, waterfall, line (slopegraph, ridgeline, streamgraph, bump), Gantt and scatter charts (bubble, beeswarm, box plot), high-level, process, medallion, data flow, DP integration, DP security matrix, Sankey, fishbone, Wardley map, kanban, user journey, service blueprint, deployment, dependency graph (arc diagram), UML class, story map, database schema, SBGN, requirement traceability, event modeling, schedule network, packet structure, or procedure chart diagrams as HTML/SVG/PNG, with .drawio, Mermaid, .excalidraw, and PlantUML import, plus lifecycle phase maps, block decomposition trees, and onboarding guidance.",
+      description: "Diagrams and charts as HTML, SVG and PNG: architecture, flowcharts, sequence, state, ER, timelines, Gantt, org charts, Sankey, Wardley and many more types, plus .drawio, Mermaid, .excalidraw and PlantUML import.",
     },
   ],
 }

@@ -38,6 +38,7 @@ import { createIncognito, isIncognito } from "./incognito.mjs"
 import { createLocalAuth, hostAllowed, parseAllowedHosts, LOCKED_HTML, PAIR_HTML, PAIR_JS } from "./localauth.mjs"
 import { createFolders } from "./folders.mjs"
 import { createSandboxProxy } from "./sandboxproxy.mjs"
+import { createUsage } from "./usage.mjs"
 
 const env = process.env
 const PORT = Number(env.PORT ?? 8080)
@@ -132,6 +133,7 @@ const ciWatch = createCiWatch({
 const SANDBOX_URL = env.CLANK_SANDBOX_URL ?? "http://clank-gateway:8090"
 // Sign-in for remote MCP servers: tokens stay in /state/oauth, the sandbox port adds them.
 const mcpOAuth = createMcpOAuth({ stateDir: env.CLANK_STATE_DIR ?? "/state", server: (id) => mcp.server(id), log })
+const tokenUsage = createUsage({ stateDir: env.CLANK_STATE_DIR ?? "/state", log })
 const mcp = createMcp({
   oauth: mcpOAuth,
   settings,
@@ -285,6 +287,7 @@ function publicSettings() {
     subagents: s.subagents,
     search: s.search,
     compaction: s.compaction,
+    usage: s.usage,
     // The summary model automatic compaction uses now, for the picker's "Automatic (cheapest: X)"
     compactionModel: compactionModel(s.endpoint),
     ui: s.ui,
@@ -560,6 +563,12 @@ route("PUT", /^\/clank\/api\/compaction$/, async (req) => {
   settings.setCompaction(await readJson(req))
   await reloadLocations().catch(() => {})
   return publicSettings()
+})
+// Input tokens spent on remote model endpoints (usage.mjs), and the weekly allowance to show them against.
+route("GET", /^\/clank\/api\/tokens$/, async () => tokenUsage.summary(settings.get().usage))
+route("PUT", /^\/clank\/api\/tokens$/, async (req) => {
+  settings.setUsage(await readJson(req))
+  return { settings: publicSettings(), tokens: tokenUsage.summary(settings.get().usage) }
 })
 route("PUT", /^\/clank\/api\/ui$/, async (req) => {
   settings.setUi(await readJson(req))
@@ -1382,7 +1391,7 @@ server.keepAliveTimeout = 65_000
 
 await guard.start()
 if (env.CLANK_SANDBOX_URL !== "")
-  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, mcp, oauth: mcpOAuth, fromServer: (address) => guard.fromServer(address), log }).start()
+  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, mcp, oauth: mcpOAuth, usage: tokenUsage, fromServer: (address) => guard.fromServer(address), log }).start()
 // Installed packs decide which extra registries "Registries only" opens; the server may still be starting.
 ;(async () => {
   for (let i = 0; i < 30; i++) {
@@ -1402,4 +1411,4 @@ createAutoApprover({
 }).start()
 server.listen(PORT, "0.0.0.0", () => log.info(`clank gateway on :${PORT} -> ${SERVER_URL}`))
 
-for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => server.close(() => process.exit(0)) && setTimeout(() => process.exit(0), 2000).unref())
+for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => (tokenUsage.flush(), server.close(() => process.exit(0)) && setTimeout(() => process.exit(0), 2000).unref()))

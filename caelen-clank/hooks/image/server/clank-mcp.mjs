@@ -43,10 +43,8 @@ const TOOLS = [
   {
     name: "share_file",
     description:
-      "Give the user a file you made: a PDF, image, document, spreadsheet, archive, build output or any other deliverable. " +
-      "The user can't browse your container, so call this whenever you produce a file they should have, and in your reply " +
-      "just say what it is (no need to repeat the path). The file appears as a card in the chat and in clank's Files list. " +
-      "It is copied as it is now; share it again after you change it.",
+      "Give the user a file you made (they can't browse your container): it appears as a card in the chat. Copied as it " +
+      "is now, so share it again after you change it. In your reply just say what it is.",
     inputSchema: obj(
       {
         path: { type: "string", description: "Absolute path of the file (e.g. /workspace/owner/repo/build/report.pdf)." },
@@ -75,9 +73,8 @@ const TOOLS = [
   {
     name: "env_status",
     description:
-      "What this sandbox can reach and has installed: the internet setting (off, registries only, on), hosts that are always " +
-      "reachable, installed packs (toolchains) and free disk. Call it when a command fails with 'command not found', a missing " +
-      "SDK, or a 403 from the proxy, before trying anything else.",
+      "What this sandbox can reach and has installed (internet setting, allowed hosts, toolchains, packs, disk). Call it " +
+      "first when a command fails with 'command not found', a missing SDK, or a 403 from the proxy.",
     inputSchema: obj({}),
   },
   {
@@ -88,15 +85,15 @@ const TOOLS = [
   {
     name: "pack_request",
     description:
-      "Ask the user to install a pack. They see a card with your reason and click Allow or Deny; this waits up to 90 seconds " +
-      "for the answer. Don't try to install toolchains yourself with curl or apt: you have no root and the downloads are blocked.",
+      "Ask the user to install a pack (a toolchain such as Java, the Android SDK or Chromium); they answer on a card, and " +
+      "this waits up to 90 seconds. Don't install toolchains yourself: there's no root and the downloads are blocked.",
     inputSchema: obj({ id: { type: "string", description: "Pack id from pack_list." }, reason: { type: "string", description: "One sentence: why the task needs it." } }, ["id", "reason"]),
   },
   {
     name: "egress_request",
     description:
-      "Ask the user to let this sandbox reach one more host (ports 80 and 443), when a download or API call fails with a 403 " +
-      "from the proxy and the task really needs that host. They see a card and decide; this waits up to 90 seconds.",
+      "Ask the user to allow one more host (ports 80 and 443) after a 403 from the proxy, when the task really needs it. " +
+      "They answer on a card; this waits up to 90 seconds.",
     inputSchema: obj({ host: { type: "string", description: "Host name only, e.g. api.example.com." }, reason: { type: "string", description: "One sentence: why." } }, ["host", "reason"]),
   },
   {
@@ -146,28 +143,23 @@ const TOOLS = [
   {
     name: "watch_ci",
     description:
-      "After you push a branch to the user's Gitea, call this with the repository folder. clank then watches the branch: when " +
-      "its CI finishes (pass or fail), and when its pull request gets comments, reviews, or is merged or closed, a message " +
-      "arrives in this session. Don't poll CI yourself afterwards. Works when the user turned on watching for that Gitea " +
-      "(Settings → Git); the answer says if not.",
+      "After you push a branch, call this with the repository folder: a message arrives here when its CI finishes and when " +
+      "its pull request gets comments or is merged or closed. Don't poll CI yourself.",
     inputSchema: obj({ dir: { type: "string", description: "Absolute path of the repository (e.g. /workspace/owner/repo)." } }, ["dir"]),
   },
   {
     name: "file_outline",
     description:
-      "Map one file before reading it: its functions, classes, types and headings, each with its line range, plus its " +
-      "line count and fingerprint. Use it on any file over a few hundred lines, then read only the parts you need with " +
-      "the read tool's offset and limit, and change them with edit. This keeps big files from filling your context.",
+      "A file's functions, classes, types and headings with their line ranges, its line count and fingerprint. Use it " +
+      "before reading a big file, then read only the ranges you need (read's offset and limit).",
     inputSchema: obj({ path: { type: "string", description: "Absolute path of the file under /workspace." } }, ["path"]),
   },
   {
     name: "remember",
     description:
-      "Save one short, durable fact the user told you about themselves, their preferences or their projects, so future " +
-      "sessions start knowing it (e.g. 'Prefers uv over pip', 'Writes Canadian English'). Not task progress, not secrets, " +
-      "health, finances or other people's private details. At most one or two per session, and say in your reply that you " +
-      "saved it. You can't delete memories: if the user asks you to forget something, tell them to delete it under " +
-      "Settings → Personalization.",
+      "Save one short, durable fact the user told you about themselves or their projects, for future sessions (e.g. " +
+      "'Prefers uv over pip'). Never task progress, secrets, health, finances or other people's private details. At most " +
+      "one or two per session; say that you saved it. To forget one, the user deletes it in Settings → Personalization.",
     inputSchema: obj(
       {
         text: { type: "string", description: "One line, at most 200 characters, about the user (third person is fine)." },

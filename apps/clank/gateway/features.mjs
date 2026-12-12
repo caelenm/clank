@@ -18,15 +18,37 @@
 //               its prompt cache (patches/0007, after hdoer/opencode-context-trimmer, MIT);
 //               "summarize" is the compaction above; "auto" trims self-hosted endpoints and
 //               summarizes remote ones. The server reads it from OPENCODE_CONTEXT_TRIM_FILE.
+//   budget      the most input tokens one request to a remote endpoint may carry (patches/0008). With
+//               one, "auto" trims remote endpoints too, every request, to stay under it, and fresh tool
+//               output is sized to it (patches/0010): every step of an agent loop resends the whole
+//               conversation, so on an API billed per input token this is what a prompt costs. 0 = off.
+//   promptBudget  the most input tokens all the steps of one prompt to a remote endpoint may use;
+//               past it the model answers with tools off and the user says "continue" (patches/0009).
 import { UserError, endpointHosting, parseUrl } from "./settings.mjs"
 
 export const SUBAGENT_AGENTS = ["general", "explore"]
 export const SUBAGENT_LIMITS = { min: 1, max: 8, default: 4 }
-export const COMPACTION = { percent: { min: 50, max: 99, default: 90 }, keep: 20000, minContext: 60000, strategies: ["auto", "trim", "summarize"] }
+export const COMPACTION = {
+  percent: { min: 50, max: 99, default: 90 },
+  keep: 20000,
+  minContext: 60000,
+  strategies: ["auto", "trim", "summarize"],
+  // 0 turns either off.
+  budget: { min: 8000, max: 1000000, default: 24000 },
+  promptBudget: { min: 20000, max: 20000000, default: 300000 },
+}
 
 const DENY_SUBAGENT = { action: "subagent", resource: "*", effect: "deny" }
 const DENY_SEARXNG = { action: "clank_web_search", resource: "*", effect: "deny" }
-const ours = (r) => r?.effect === "deny" && r?.resource === "*" && (r.action === DENY_SUBAGENT.action || r.action === DENY_SEARXNG.action)
+/**
+ * clank's own tools a coding turn rarely needs, left out of the Code agents (build, plan): a tool
+ * denied outright is not sent to the model at all, and every tool's schema rides along in every
+ * request. Chat keeps the offline library; env_status and pack_request still cover toolchains.
+ */
+export const CODE_DROPPED = ["clank_kiwix_search", "clank_kiwix_list", "clank_render_preview", "clank_pack_list", "clank_doctor"]
+const CODE_AGENTS = ["build", "plan"]
+const OUR_ACTIONS = new Set([DENY_SUBAGENT.action, DENY_SEARXNG.action, ...CODE_DROPPED])
+const ours = (r) => r?.effect === "deny" && r?.resource === "*" && OUR_ACTIONS.has(r.action)
 
 export function normalizeSubagents(input, current) {
   const next = { ...current }
@@ -56,6 +78,15 @@ export function normalizeCompaction(input, current, models = []) {
     const { min, max } = COMPACTION.percent
     if (!Number.isInteger(percent) || percent < min || percent > max) throw new UserError(`Compact at ${min}% to ${max}% of the model's context`)
     next.percent = percent
+  }
+  for (const key of ["budget", "promptBudget"]) {
+    if (input[key] === undefined) continue
+    const n = input[key] === null || input[key] === "" ? NaN : Number(input[key])
+    const { min, max } = COMPACTION[key]
+    const what = key === "budget" ? "Input per request" : "Input per prompt"
+    if (!Number.isInteger(n) || (n !== 0 && (n < min || n > max)))
+      throw new UserError(`${what}: 0 (off) or ${min.toLocaleString("en-US")} to ${max.toLocaleString("en-US")} tokens`)
+    next[key] = n
   }
   if (input.model !== undefined) {
     const model = String(input.model).trim()
@@ -133,6 +164,11 @@ export function featureConfig(config, { subagents, search, compaction, endpoint,
       else delete agents[id]
     }
   }
+  // Code agents: without the tools in CODE_DROPPED.
+  for (const id of CODE_AGENTS) {
+    const kept = (agents[id]?.permissions ?? []).filter((r) => !ours(r))
+    agents[id] = { ...(agents[id] ?? {}), permissions: [...kept, ...CODE_DROPPED.map((action) => ({ action, resource: "*", effect: "deny" }))] }
+  }
   // The subagents' model: set when picked, removed when clank set it before and it isn't any more.
   const wanted = subagents.enabled ? resolve(subagents.model) : undefined
   for (const id of SUBAGENT_AGENTS) {
@@ -173,7 +209,10 @@ export function featureConfig(config, { subagents, search, compaction, endpoint,
 export function contextTrimFile(compaction, endpoints = []) {
   const strategy = COMPACTION.strategies.includes(compaction?.strategy) ? compaction.strategy : "auto"
   const local = endpoints.filter(({ endpoint }) => endpoint?.baseURL && endpointHosting(endpoint) === "self").map(({ providerID }) => providerID)
-  return JSON.stringify({ strategy, local }) + "\n"
+  const count = (value, fallback) => (Number.isInteger(value) && value >= 0 ? value : fallback)
+  const budget = count(compaction?.budget, COMPACTION.budget.default)
+  const promptBudget = count(compaction?.promptBudget, COMPACTION.promptBudget.default)
+  return JSON.stringify({ strategy, local, budget, promptBudget }) + "\n"
 }
 
 /** What the server's subagent limit file holds. */
