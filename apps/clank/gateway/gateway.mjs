@@ -1064,10 +1064,9 @@ route("POST", /^\/clank\/api\/git\/checkout$/, async (req) => {
 route("POST", /^\/clank\/api\/git\/discard-reviewed$/, async req => {
   const { sessionID, file, patch } = await readJson(req)
   if (!/^ses_[\w-]+$/.test(sessionID)) throw new UserError("Invalid session")
-  const path = "/api/session/" + sessionID
-  const info = (await serverApi.request("GET", path)).data
+  const info = (await serverApi.request("GET", `/api/session/${sessionID}`)).data
   if (info.metadata?.clankSurface !== "code" || info.revert || isIncognito(info)) throw new UserError("Unavailable in this session")
-  const diff = (await serverApi.request("GET", path + "/diff")).data
+  const diff = (await serverApi.request("GET", `/api/session/${sessionID}/diff`)).data
   if (!diff.some(d => d.file === file && d.patch === patch)) throw new UserError("Review the latest diff first", 409)
   await git.discardReviewed(info.location.directory, file, patch)
   return { ok: true }

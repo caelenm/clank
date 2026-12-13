@@ -7,11 +7,10 @@ export function checkpointWriter({ request, branches, log = console }) {
   const eligible = s => s?.metadata?.clankSurface === "code" && !s.parentID && !s.revert && !isIncognito(s) && s.location?.directory
   async function capture(id) {
     if (!/^ses_[\w-]{1,128}$/.test(id)) return
-    const path = "/api/session/" + id
-    const info = (await request("GET", path)).data
+    const info = (await request("GET", `/api/session/${id}`)).data
     const directory = eligible(info)
     if (!directory) return
-    const page = await request("GET", path + "/message", { query: { limit: 40, order: "desc" } })
+    const page = await request("GET", `/api/session/${id}/message`, { query: { limit: 40, order: "desc" } })
     const history = page.data
     const latest = history.find(m => m.type === "assistant" || m.type === "user")
     if (latest?.type !== "assistant" || !latest.time?.completed || latest.id === info.metadata.clankCheckpoint?.message) return
@@ -20,8 +19,8 @@ export function checkpointWriter({ request, branches, log = console }) {
       .find(p => (p.tool ?? p.name) === "todowrite")
     const list = tasks?.state?.input?.todos ?? tasks?.input?.todos ?? []
     const next = list.find(t => t.status === "in_progress") ?? list.find(t => t.status === "pending")
-    const [branch, diff] = await Promise.all([branches(directory).catch(() => undefined), request("GET", path + "/diff").catch(() => undefined)])
-    const fresh = (await request("GET", path)).data
+    const [branch, diff] = await Promise.all([branches(directory).catch(() => undefined), request("GET", `/api/session/${id}/diff`).catch(() => undefined)])
+    const fresh = (await request("GET", `/api/session/${id}`)).data
     if (eligible(fresh) !== directory || fresh.time.updated !== info.time.updated) return
     const checkpoint = {
       directory, message: latest.id, at: Date.now(), branch: branch?.current ?? "", dirty: branch?.dirty ?? null,
@@ -30,7 +29,7 @@ export function checkpointWriter({ request, branches, log = console }) {
       notes: redact(latest.content.filter(p => p.type === "text").map(p => p.text).join("\n")).slice(-1200),
       failed: !!latest.error, files: (diff?.data ?? []).slice(0, 30).map(f => f.file),
     }
-    await request("PATCH", path, { body: { metadata: { ...fresh.metadata, clankCheckpoint: checkpoint } } })
+    await request("PATCH", `/api/session/${id}`, { body: { metadata: { ...fresh.metadata, clankCheckpoint: checkpoint } } })
   }
   function schedule(id) {
     if (!id || (!timers.has(id) && timers.size >= 64)) return

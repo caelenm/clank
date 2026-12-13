@@ -65,7 +65,7 @@ export function summaryStore({ stateDir, request, now = Date.now }) {
     },
     async save(session, key, value) {
       if (!/^ses_[\w-]{1,128}$/.test(session) || looksSecret(value)) return
-      const s = (await request("GET", "/api/session/" + session)).data
+      const s = (await request("GET", `/api/session/${session}`)).data
       if (s?.id !== session || s.metadata?.clankSurface !== "code" || s.parentID || s.revert || isIncognito(s)
         || !s.location?.directory || s.location.directory.startsWith("/tmp/incognito")) return
       entries.set(key, { value, expires: now() + day })
