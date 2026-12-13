@@ -367,7 +367,7 @@ export function Dock(props: { sessionID: string }) {
         </Show>
         <RequestCard sessionID={props.sessionID} />
         <Show when={repoDir()}>{(d) => <RepoCard dir={d()} />}</Show>
-        <Composer sessionID={props.sessionID} />
+        <Composer sessionID={props.sessionID} answering={!!permissions().length || !!forms().length} />
       </div>
     </div>
   )

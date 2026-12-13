@@ -100,6 +100,7 @@ const shell = (command) => tool(`return await tools.shell({command: ${JSON.strin
     await page.locator("textarea").fill(`push it\n${shell("git push --dry-run origin HEAD 2>&1; echo pushed")}`)
     await page.keyboard.press("Enter")
     await page.waitForSelector(".perm", { timeout: 20000 })
+    await page.locator(".cost-pop").waitFor({ state: "hidden", timeout: 3000 })
     check(await tab2.locator(".perm").isVisible().catch(() => false), `${label}: the second tab shows the card too`)
   }
   const replied = () => api("GET", `/api/session/${sid}/message?type=assistant&limit=200&order=asc`).then((r) => r.data.slice(-2))

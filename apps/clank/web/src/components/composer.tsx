@@ -26,7 +26,7 @@ function readDataUrl(file: File) {
   })
 }
 
-export function Composer(props: { sessionID?: string }) {
+export function Composer(props: { sessionID?: string; answering?: boolean }) {
   let textarea!: HTMLTextAreaElement
   let fileInput!: HTMLInputElement
   const [text, setText] = createSignal("")
@@ -37,6 +37,9 @@ export function Composer(props: { sessionID?: string }) {
   const [sel, setSel] = createSignal(0)
   const [plusAnchor, setPlusAnchor] = createSignal<HTMLElement>()
   const [costOpen, setCostOpen] = createSignal(false)
+  createEffect(() => {
+    if (props.answering) setCostOpen(false)
+  })
   // This week's input on remote endpoints (gateway/usage.mjs), fetched when the popover opens.
   const [week] = createResource(
     () => (costOpen() ? Date.now() : undefined),
@@ -521,8 +524,9 @@ export function Composer(props: { sessionID?: string }) {
           {(l) => (
             <button
               class={`cost-line ${l().stale ? "stale" : ""}`}
+              disabled={props.answering}
               onClick={() => setCostOpen(!costOpen())}
-              onMouseEnter={() => setCostOpen(true)}
+              onMouseEnter={() => !props.answering && setCostOpen(true)}
               onMouseLeave={() => setCostOpen(false)}
               aria-label="Last response cost details"
             >
@@ -530,7 +534,7 @@ export function Composer(props: { sessionID?: string }) {
             </button>
           )}
         </Show>
-        <Show when={costOpen() && last()}>
+        <Show when={!props.answering && costOpen() && last()}>
           {(l) => (
             <div class="cost-pop" role="tooltip">
               <dl>
