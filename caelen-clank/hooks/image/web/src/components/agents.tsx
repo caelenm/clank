@@ -39,7 +39,22 @@ export function AgentsPage() {
         <Row title="Subagents" desc="Let the agent hand parts of a task to helper agents (General, Explore) that run in parallel and report back. Each runs a full model turn, so they use more tokens and more of your endpoint at once.">
           <Switch label="Subagents" on={sub().enabled} onChange={(on) => void save(() => gateway.setSubagents({ enabled: on }), on ? "Subagents on" : "Subagents off")} />
         </Row>
+        <div class="field">
+          <label>Reviewer</label>
+          <select onChange={e => void save(() => gateway.setSubagents({ reviewer: e.currentTarget.value }))}>
+            <option value="">Prepare a review in the current conversation</option>
+            <For each={models()}>{m => <option value={m.ref} selected={m.ref === s().subagents?.reviewer}>{hostingMark(m.hosting)} {m.endpointName} · {m.name}</option>}</For>
+          </select>
+          <span class="hint">Use /review to open a separate read-only Plan session in the same directory. The reviewer can read repository files.</span>
+        </div>
         <Show when={sub().enabled}>
+          <div class="field">
+            <label>Explore model</label>
+            <select onChange={e => void save(() => gateway.setSubagents({ explore: e.currentTarget.value }))}>
+              <option value="">Use reader if configured, otherwise subagent model</option>
+              <For each={models()}>{m => <option value={m.ref} selected={m.ref === s().subagents?.explore}>{hostingMark(m.hosting)} {m.endpointName} · {m.name}</option>}</For>
+            </select>
+          </div>
           <div class="grid2" style={{ "margin-top": "10px" }}>
             <div class="field">
               <label>At most at once (per session)</label>

@@ -17,6 +17,7 @@ import { createCiWatch } from "./ciwatch.mjs"
 import { createBrowserView } from "./browser.mjs"
 import { createSkills } from "./skills.mjs"
 import { compactionModel } from "./features.mjs"
+import { probeReasoning } from "./efficiency.mjs"
 import { modelInfo } from "./modelinfo.mjs"
 import { testRemote, listRepos, ownerRepo } from "./remotes.mjs"
 import { autoAllowedFor, createAutoApprover, createAutoModes } from "./autoapprove.mjs"
@@ -37,6 +38,9 @@ import { installKillSwitch } from "./killswitch.mjs"
 import { createIncognito, isIncognito } from "./incognito.mjs"
 import { createLocalAuth, hostAllowed, parseAllowedHosts, LOCKED_HTML, PAIR_HTML, PAIR_JS } from "./localauth.mjs"
 import { createFolders } from "./folders.mjs"
+import { checkpointWriter } from "./checkpoints.mjs"
+import { instructionIndex } from "./efficiency.mjs"
+import { summaryStore } from "./compact.mjs"
 import { createSandboxProxy } from "./sandboxproxy.mjs"
 import { createUsage } from "./usage.mjs"
 
@@ -133,6 +137,7 @@ const ciWatch = createCiWatch({
 const SANDBOX_URL = env.CLANK_SANDBOX_URL ?? "http://clank-gateway:8090"
 // Sign-in for remote MCP servers: tokens stay in /state/oauth, the sandbox port adds them.
 const mcpOAuth = createMcpOAuth({ stateDir: env.CLANK_STATE_DIR ?? "/state", server: (id) => mcp.server(id), log })
+const instructions = instructionIndex()
 const tokenUsage = createUsage({ stateDir: env.CLANK_STATE_DIR ?? "/state", log })
 const mcp = createMcp({
   oauth: mcpOAuth,
@@ -355,6 +360,77 @@ async function endpointFetch(pathname, input, init = {}) {
   return json
 }
 
+/** One chat completion to an endpoint, for the efficiency probe: `{ status, json }`, whatever the status. */
+async function endpointPost(input, body) {
+  const { base, headers } = endpointRequest(settings.endpoints(), settings.apiKey, input)
+  if (!base) throw new UserError("Set the endpoint's base URL first")
+  const res = await fetch(base.href.replace(/\/+$/, "") + "/chat/completions", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(180_000),
+  }).catch((e) => {
+    throw new UserError(`Could not reach ${base.host}: ${e.cause?.code ?? e.message}`, 502)
+  })
+  const text = await res.text()
+  let json
+  try {
+    json = JSON.parse(text)
+  } catch {
+    json = { error: { message: text.slice(0, 200) } }
+  }
+  return { status: res.status, json }
+}
+
+/** The model a check of a saved endpoint uses: the one asked for, the default if it is this endpoint's, or its first. */
+function checkModel(stored, asked) {
+  if (asked) return asked
+  const ref = settings.get().defaultModel ?? ""
+  if (!stored) return ref
+  return ref.startsWith(`${stored.providerID}/`) ? ref.slice(stored.providerID.length + 1) : stored.models.find((m) => m.id)?.id
+}
+
+/** The most models of one endpoint the efficiency probe asks on its own. */
+const PROBE_MODELS = 6
+/**
+ * Input token efficiency mode: ask a model of a saved endpoint what it takes in place of earlier
+ * steps' reasoning (efficiency.mjs), and keep the answer on the endpoint. One at a time per model.
+ */
+const probing = new Map()
+function probeReplay(endpointId, model) {
+  const id = endpointId ?? PROVIDER_ID
+  const key = `${id}\n${model}`
+  if (probing.has(key)) return probing.get(key)
+  const stored = storedEndpoint(id)
+  const run = (async () => {
+    if (!stored?.baseURL) throw new UserError("Save the endpoint first", 404)
+    if (!model || !stored.models.some((m) => m.id === model)) throw new UserError("Pick a model of this endpoint")
+    const result = await probeReasoning({ model, baseURL: stored.baseURL, post: (body) => endpointPost({ endpointId: id }, body) })
+    settings.setReplay(id, model, result)
+    log.info(`efficiency: ${stored.name || id} ${model} takes earlier reasoning as ${result.mode}: ${result.reason}`)
+    return { ...result, model }
+  })().finally(() => probing.delete(key))
+  probing.set(key, run)
+  return run
+}
+
+/** The models of an endpoint the probe asks: the default first if it is one of them, at most PROBE_MODELS. */
+function probeModels(e) {
+  const first = checkModel(e)
+  const ids = e.models.map((m) => m.id).filter(Boolean)
+  return [...new Set([first, ...ids].filter((m) => ids.includes(m)))].slice(0, PROBE_MODELS)
+}
+
+/** Ask every model of an endpoint in turn (`all`), or those not asked yet. */
+async function probeEndpoint(e, all = false) {
+  const out = []
+  for (const model of probeModels(e)) {
+    if (!all && e.replay?.[model]) continue
+    out.push(await probeReplay(e.id, model).catch((err) => ({ model, error: err?.message ?? String(err) })))
+  }
+  return out
+}
+
 /** Cloned repos: /workspace/<owner>/<repo> (and /workspace/<name>) that hold a .git folder. */
 function scanWorkspace() {
   const found = []
@@ -564,6 +640,7 @@ route("PUT", /^\/clank\/api\/compaction$/, async (req) => {
   await reloadLocations().catch(() => {})
   return publicSettings()
 })
+route("GET", /^\/clank\/api\/instructions\/(ses_[\w-]{1,128})$/, (_req, m) => ({ paths: instructions.list(m[1]) }))
 // Input tokens spent on remote model endpoints (usage.mjs), and the weekly allowance to show them against.
 route("GET", /^\/clank\/api\/tokens$/, async () => tokenUsage.summary(settings.get().usage))
 route("PUT", /^\/clank\/api\/tokens$/, async (req) => {
@@ -714,6 +791,15 @@ route("PUT", /^\/clank\/api\/endpoints$/, async (req) => {
   await reloadLocations().catch(() => {})
   return publicSettings()
 })
+// Input token efficiency mode: what the endpoint takes in place of earlier steps' reasoning.
+// With `model`, that one; without, every model of the endpoint (at most PROBE_MODELS).
+route("POST", /^\/clank\/api\/endpoint\/replay$/, async (req) => {
+  const body = await readJson(req)
+  const e = storedEndpoint(body.endpointId ?? PROVIDER_ID)
+  if (!e?.baseURL) throw new UserError("Save the endpoint first", 404)
+  const results = body.model ? [await probeReplay(e.id, String(body.model))] : await probeEndpoint(e, true)
+  return { results, settings: publicSettings() }
+})
 
 /** Vision, context and prices of an endpoint's models from its metadata routes (no model calls). */
 async function endpointModelInfo(input, list) {
@@ -794,8 +880,14 @@ route("POST", /^\/clank\/api\/endpoint\/test$/, async (req) => {
     }),
   })
   const call = json?.choices?.[0]?.message?.tool_calls?.[0]
+  // In efficiency mode, the check also asks again how the endpoint takes earlier reasoning.
+  const replay =
+    call && stored?.efficiency && (!body.baseURL || String(body.baseURL).replace(/\/+$/, "") === stored.baseURL)
+      ? await probeReplay(stored.id, model).catch((e) => ({ model, error: e?.message ?? String(e) }))
+      : undefined
   return {
     ok: Boolean(call),
+    ...(replay ? { replay } : {}),
     toolCall: call ? { name: call.function?.name, arguments: call.function?.arguments } : undefined,
     reply: call ? undefined : json?.choices?.[0]?.message?.content ?? "",
     usage: json?.usage,
@@ -881,6 +973,9 @@ async function handleSpeak(req, res) {
 
 // Local speech models: list (with download progress), download, remove.
 route("GET", /^\/clank\/api\/speech\/models$/, async () => {
+  if (env.CLANK_PROFILES && !env.CLANK_PROFILES.split(",").some(p => p === "voice" || p === "*")) {
+    return { models: speechModels.list(), service: { ok: false, optional: true, error: "Local speech is optional. Set COMPOSE_PROFILES=voice in Clank's .env and restart Clank to install it." } }
+  }
   const service = await speech.models().then(
     (r) => ({
       ok: true,
@@ -964,6 +1059,17 @@ route("POST", /^\/clank\/api\/git\/checkout$/, async (req) => {
   const body = await readJson(req)
   const output = await git.checkout(body.dir, body)
   return { output, branches: await git.branches(body.dir) }
+})
+
+route("POST", /^\/clank\/api\/git\/discard-reviewed$/, async req => {
+  const { sessionID, file, patch } = await readJson(req)
+  if (!/^ses_[\w-]+$/.test(sessionID)) throw new UserError("Invalid session")
+  const info = (await serverApi.request("GET", `/api/session/${sessionID}`)).data
+  if (info.metadata?.clankSurface !== "code" || info.revert || isIncognito(info)) throw new UserError("Unavailable in this session")
+  const diff = (await serverApi.request("GET", `/api/session/${sessionID}/diff`)).data
+  if (!diff.some(d => d.file === file && d.patch === patch)) throw new UserError("Review the latest diff first", 409)
+  await git.discardReviewed(info.location.directory, file, patch)
+  return { ok: true }
 })
 
 // A Code session's own worktree (Settings → Agents → Isolate each session in a worktree): made
@@ -1391,7 +1497,7 @@ server.keepAliveTimeout = 65_000
 
 await guard.start()
 if (env.CLANK_SANDBOX_URL !== "")
-  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, mcp, oauth: mcpOAuth, usage: tokenUsage, fromServer: (address) => guard.fromServer(address), log }).start()
+  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, mcp, oauth: mcpOAuth, usage: tokenUsage, instructions, store: summaryStore({ stateDir: env.CLANK_STATE_DIR ?? "/state", request: serverApi.request }), checkpoints: checkpointWriter({ request: serverApi.request, branches: dir => git.branches(dir), log }), fromServer: (address) => guard.fromServer(address), log }).start()
 // Installed packs decide which extra registries "Registries only" opens; the server may still be starting.
 ;(async () => {
   for (let i = 0; i < 30; i++) {

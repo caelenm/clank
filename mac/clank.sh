@@ -99,6 +99,10 @@ port_free() { ! lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 
 initialize() {
   local p
+  if [ -z "$(clank_env_get COMPOSE_PROFILES)" ]; then
+    if [ -n "$(clank_env_get CLANK_VERSION)" ]; then clank_env_set COMPOSE_PROFILES voice
+    else clank_env_set COMPOSE_PROFILES core; fi
+  fi
   [ -n "$(clank_env_get APP_PASSWORD)" ] || clank_env_set APP_PASSWORD "$(clank_secret)"
   [ -n "$(clank_env_get CLANK_HOST_TOKEN)" ] || clank_env_set CLANK_HOST_TOKEN "$(clank_secret)"
   if [ -z "$(clank_env_get CLANK_PORT)" ]; then
@@ -120,7 +124,7 @@ registry() {
 images_present() {
   local n reg
   reg=$(registry)
-  for n in server gateway egress speech; do
+  for n in $TARGETS; do
     docker image inspect "$reg/clank-$n:$VERSION" >/dev/null 2>&1 || return 1
   done
 }
@@ -145,7 +149,7 @@ build_images() {
   local context="$HERE/../apps/clank" reg t try
   [ -f "$context/Dockerfile" ] || { echo "no source to build from ($context)"; return 1; }
   reg=$(registry)
-  for t in egress gateway speech server; do
+  for t in $TARGETS; do
     docker image inspect "$reg/clank-$t:$VERSION" >/dev/null 2>&1 && continue
     # Twice: a build that dies because Docker Desktop restarted under it gets one more go.
     for try in 1 2; do
@@ -158,11 +162,32 @@ build_images() {
 
 start_clank() {
   local port
+  local previous
+  previous=$(clank_env_get CLANK_VERSION)
+  local profiles
+  profiles=${COMPOSE_PROFILES:-$(clank_env_get COMPOSE_PROFILES)}
+  if [ -z "$profiles" ] && [ -n "$previous" ]; then profiles=voice; fi
+  case ",$profiles," in
+    *,voice,*|*,\*,*) TARGETS="server gateway egress speech" ;;
+    *) TARGETS="server gateway egress" ;;
+  esac
+  if [ "${CLANK_ROLLBACK:-0}" = 1 ]; then
+    VERSION=$(clank_env_get CLANK_PREVIOUS_VERSION)
+    [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "No previous version recorded."
+    images_present || fail "Previous images are no longer cached."
+    say "Using the previous release $VERSION"
+  elif [ -n "$previous" ] && [ "$previous" != "$VERSION" ] && [ "$previous" = "$(clank_env_get CLANK_HEALTHY_VERSION)" ]; then
+    clank_env_set CLANK_PREVIOUS_VERSION "$previous"
+  fi
   initialize
   if ! images_present; then
-    with_progress "Downloading clank $VERSION (a few GB the first time)..." \
-      compose pull --quiet --ignore-pull-failures || true
+    for attempt in 1 2 3; do
+      with_progress "Downloading clank $VERSION (attempt $attempt of 3)..." compose pull || true
+      images_present && break
+      [ "$attempt" = 3 ] || sleep 2
+    done
     if ! images_present; then
+      [ "${CLANK_BUILD_FROM_SOURCE:-0}" = 1 ] || fail "Missing images for $VERSION. Check registry access, disk space and Docker. See $LOG. Retry or explicitly set CLANK_BUILD_FROM_SOURCE=1 for a 20-40 minute build."
       with_progress "Building clank $VERSION on $COMPUTER (first run only, 20-40 minutes)..." build_images \
         || fail "Couldn't download or build clank. See $LOG"
       images_present || fail "Couldn't download or build clank. See $LOG"
@@ -173,7 +198,10 @@ start_clank() {
   # Ready when the gateway serves its UI (it answers 503 until it has found the sandbox).
   port=$(clank_env_get CLANK_PORT)
   for _ in $(seq 180); do
-    curl -fsS -m 3 -o /dev/null "http://127.0.0.1:$port/manifest.webmanifest" 2>/dev/null && return 0
+    curl -fsS -m 3 -o /dev/null "http://127.0.0.1:$port/manifest.webmanifest" 2>/dev/null && {
+      clank_env_set CLANK_HEALTHY_VERSION "$VERSION"
+      return 0
+    }
     sleep 1
   done
   fail "clank started but isn't answering. See: clank.sh logs gateway"

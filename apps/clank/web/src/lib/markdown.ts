@@ -94,6 +94,9 @@ function getHighlighter() {
   return highlighter
 }
 
+// Bound the in-memory cache both by count and by the size of each block.
+const highlights = new Map<string, string>()
+
 /** Highlights the code blocks inside `root` in place. Safe to call repeatedly. */
 export async function highlightWithin(root: HTMLElement) {
   const blocks = [...root.querySelectorAll<HTMLElement>(".codeblock[data-lang]:not([data-hl])")]
@@ -113,9 +116,21 @@ export async function highlightWithin(root: HTMLElement) {
     const code = block.querySelector("code")?.textContent ?? ""
     const pre = block.querySelector("pre")
     if (!pre || block.dataset.hl) continue
-    const html = hl.codeToHtml(code, { lang: id, theme: "dark-plus" })
+    if (code.length > 50_000) {
+      block.dataset.hl = "plain"
+      continue
+    }
+    const key = id + "\n" + code
+    let html = highlights.get(key)
+    if (!html) {
+      html = DOMPurify.sanitize(hl.codeToHtml(code, { lang: id, theme: "dark-plus" }))
+      if (html.length <= 64_000) {
+        if (highlights.size >= 64) highlights.delete(highlights.keys().next().value!)
+        highlights.set(key, html)
+      }
+    }
     const wrapper = document.createElement("div")
-    wrapper.innerHTML = DOMPurify.sanitize(html)
+    wrapper.innerHTML = html
     const shiki = wrapper.firstElementChild
     if (shiki) pre.replaceWith(shiki)
     block.dataset.hl = "1"

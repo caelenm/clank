@@ -3,7 +3,10 @@
 //
 //   node mock-llm.mjs [port]            (default 11500)
 //
-// GET  /v1/models            -> mock-free (no cost reported) and mock-priced (reports usage.cost)
+// GET  /v1/models            -> mock-free (no cost reported), mock-priced (reports usage.cost) and
+//                               mock-deepseek-priced (priced, and thinks like DeepSeek's thinking mode:
+//                               every reply has reasoning_content, and a request with tools whose earlier
+//                               tool-call steps lack non-empty reasoning_content is refused with a 400)
 // POST /v1/chat/completions  -> streams (or returns) one reply, driven by the last user message:
 //   "#tool <name> <json args>"  first answer calls that tool; after its result arrives the model
 //                               replies "done: <first 80 chars of the result>". Repeat the
@@ -81,6 +84,15 @@ function plan(body) {
   return { think, text: `echo: ${user.replace(/\s+/g, " ").trim().slice(0, 200)}` }
 }
 
+/** A thinking model's reasoning for one reply: long enough that sending it back shows up in input. */
+const reasoningFor = (body) => `Thinking about step ${(body.messages ?? []).filter((m) => m.role === "assistant").length + 1}. `.repeat(60)
+const thinks = (body) => String(body.model).includes("deepseek")
+/** DeepSeek-style: with tools, every earlier tool-call step must bring its reasoning back (an empty one isn't enough). */
+const missingReasoning = (body) =>
+  thinks(body) &&
+  (body.tools ?? []).length > 0 &&
+  (body.messages ?? []).some((m) => m.role === "assistant" && (m.tool_calls ?? []).length && !(typeof m.reasoning_content === "string" && m.reasoning_content))
+
 function usage(body, priced) {
   const prompt = Math.max(1, Math.round(JSON.stringify(body.messages ?? []).length / 4))
   const u = { prompt_tokens: prompt, completion_tokens: 7, total_tokens: prompt + 7 }
@@ -101,6 +113,7 @@ const server = http.createServer((req, res) => {
           data: [
             { id: "mock-free", object: "model", owned_by: "mock" },
             { id: "mock-priced", object: "model", owned_by: "mock" },
+            { id: "mock-deepseek-priced", object: "model", owned_by: "mock" },
           ],
         }),
       )
@@ -112,7 +125,12 @@ const server = http.createServer((req, res) => {
     const body = JSON.parse(raw || "{}")
     if (process.env.MOCK_LLM_LOG)
       fs.appendFileSync(process.env.MOCK_LLM_LOG, JSON.stringify({ headers: req.headers, body }) + "\n")
+    if (missingReasoning(body)) {
+      res.writeHead(400, { "content-type": "application/json" })
+      return res.end(JSON.stringify({ error: { message: "The reasoning_content in the thinking mode must be passed back to the API.", type: "invalid_request_error" } }))
+    }
     const p = plan(body)
+    const reasoning = thinks(body) ? reasoningFor(body) : p.think ? "Thinking it over." : undefined
     const priced = String(body.model).includes("priced")
     const id = "chatcmpl-" + Math.random().toString(36).slice(2)
     const base = { id, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: body.model }
@@ -131,7 +149,12 @@ const server = http.createServer((req, res) => {
           choices: [
             {
               index: 0,
-              message: { role: "assistant", content: p.text ?? null, ...(toolCall ? { tool_calls: [toolCall] } : {}) },
+              message: {
+                role: "assistant",
+                content: p.text ?? null,
+                ...(reasoning ? { reasoning_content: reasoning } : {}),
+                ...(toolCall ? { tool_calls: [toolCall] } : {}),
+              },
               finish_reason: toolCall ? "tool_calls" : "stop",
             },
           ],
@@ -142,7 +165,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
     const send = (o) => res.write(`data: ${JSON.stringify({ ...base, ...o })}\n\n`)
     send({ choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }] })
-    if (p.think) send({ choices: [{ index: 0, delta: { reasoning_content: "Thinking it over." }, finish_reason: null }] })
+    if (reasoning) send({ choices: [{ index: 0, delta: { reasoning_content: reasoning }, finish_reason: null }] })
     if (p.text)
       for (const piece of p.text.match(/.{1,12}/gs))
         send({ choices: [{ index: 0, delta: { content: piece }, finish_reason: null }] })

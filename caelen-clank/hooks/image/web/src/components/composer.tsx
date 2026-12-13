@@ -4,7 +4,9 @@ import { gateway, opencode } from "../lib/api"
 import { costLine, formatCost, formatTokens, lastResponse, slug, sourceLabel } from "../lib/format"
 import { exportMarkdown } from "../lib/export"
 import { Icon } from "./icons"
-import { confirm, Menu } from "./ui"
+import { redact } from "../lib/redact"
+import { confirm, Menu, Modal } from "./ui"
+import { openSettings } from "./settings"
 import { Chips } from "./chips"
 import { micBlocked } from "./voice"
 import { draftMessage, latestTodos, setTaskDraft, taskDraft } from "../lib/tasks"
@@ -24,7 +26,7 @@ function readDataUrl(file: File) {
   })
 }
 
-export function Composer(props: { sessionID?: string }) {
+export function Composer(props: { sessionID?: string; answering?: boolean }) {
   let textarea!: HTMLTextAreaElement
   let fileInput!: HTMLInputElement
   const [text, setText] = createSignal("")
@@ -35,6 +37,9 @@ export function Composer(props: { sessionID?: string }) {
   const [sel, setSel] = createSignal(0)
   const [plusAnchor, setPlusAnchor] = createSignal<HTMLElement>()
   const [costOpen, setCostOpen] = createSignal(false)
+  createEffect(() => {
+    if (props.answering) setCostOpen(false)
+  })
   // This week's input on remote endpoints (gateway/usage.mjs), fetched when the popover opens.
   const [week] = createResource(
     () => (costOpen() ? Date.now() : undefined),
@@ -46,6 +51,19 @@ export function Composer(props: { sessionID?: string }) {
   const chat = () => (props.sessionID ? surfaceOf(session() as never) === "chat" : app.prefs.surface === "chat")
   const dir = () => session()?.location.directory ?? (chat() ? CHATS : (app.prefs.dir ?? WORKSPACE))
   const running = () => (props.sessionID ? app.data.session.status(props.sessionID) === "running" : false)
+
+  const [showSources, setShowSources] = createSignal(false)
+  const [sources] = createResource(() => showSources() && props.sessionID, gateway.instructions)
+  const injected = createMemo(() => {
+    if (!showSources() || !props.sessionID) return []
+    const paths = new Set<string>()
+    for (const m of app.data.session.message.list(props.sessionID) ?? []) {
+      if (m.type !== "synthetic") continue
+      const files = (m.metadata as { instruction?: { paths?: unknown } } | undefined)?.instruction?.paths
+      if (Array.isArray(files)) for (const path of files) if (typeof path === "string" && path.startsWith("/")) paths.add(redact(path))
+    }
+    return [...paths]
+  })
 
   // ---- cost line
   const last = createMemo(() => {
@@ -69,6 +87,38 @@ export function Composer(props: { sessionID?: string }) {
   const commands = createMemo<PaletteItem[]>(() => {
     const fromServer = (app.data.location.command.list({ directory: dir() }) ?? []) as { name: string; description?: string }[]
     const builtins: PaletteItem[] = [
+      { label: "/cost", desc: "Open usage and savings", run: () => openSettings("usage") },
+      { label: "/instructions", desc: "Show instruction sources and precedence", run: () => { setShowSources(true) } },
+      { label: "/context", desc: "Inspect context strategy and budgets", run: () => openSettings("endpoint") },
+      { label: "/model", desc: "Manage models and endpoints", run: () => openSettings("endpoint") },
+      { label: "/doctor", desc: "Check runtime and connections", run: () => openSettings("doctor") },
+      { label: "/resume", desc: "Prepare to resume the current task", run: () => {
+        setText("Check the current working tree and saved tasks, then resume from the last verified step. Flag unexpected changes before editing.")
+        textarea.value = text()
+        textarea.focus()
+      } },
+      { label: "/review", desc: "Review current changes", run: async () => {
+        const prompt = "Review the current working tree changes without editing. Check correctness, regressions and missing tests. Cite files and lines for each finding."
+        const ref = app.settings()?.subagents?.reviewer
+        if (ref && props.sessionID && !chat()) {
+          const m = app.endpointModels().find(x => x.ref === ref)
+          const info = session() as any
+          const allowed = m && app.settings()?.endpoints.find(e => e.providerID === m.providerID)?.models.find(x => x.id === m.id)?.modes
+          if (!m || m.blocked || (allowed?.length && !allowed.includes("plan"))) return app.toast("Choose a reviewer that supports Plan in Settings → Agents.", true)
+          if (info?.metadata?.clankIncognito) return app.toast("Separate reviews are unavailable in incognito sessions.", true)
+          if (!await confirm({ title: "Start independent review?", body: m.endpointName + " · " + m.name + " (" + m.hosting + ") will read files in " + dir() + ". The new session shares this working tree.", ok: "Review" })) return
+          try {
+            const id = await create({ location: { directory: info.location.directory }, title: "Review · " + (info.title ?? "changes"),
+              agent: "plan", model: { id: m.id, providerID: m.providerID }, metadata: { clankMode: "plan", clankSurface: "code", clankReviewOf: props.sessionID } })
+            app.navigate("/s/" + encodeURIComponent(id))
+            await app.data.session.prompt({ sessionID: id, text: prompt } as never)
+          } catch (error) { app.toast(errorText(error), true) }
+          return
+        }
+        setText(prompt)
+        textarea.value = text()
+        textarea.focus()
+      } },
       { label: "/compact", desc: "Summarize the conversation to free up context", run: () => compact() },
       { label: "/undo", desc: "Revert the last message and its file changes", run: () => undo() },
       { label: "/redo", desc: "Restore what /undo reverted", run: () => redo() },
@@ -262,7 +312,7 @@ export function Composer(props: { sessionID?: string }) {
     const p = palette()
     if (p?.kind === "/" ) {
       const exact = commands().find((c) => c.label === body)
-      if (exact && ["/compact", "/undo", "/redo", "/share"].includes(exact.label)) {
+      if (exact && ["/compact", "/undo", "/redo", "/share", "/review", "/resume", "/instructions", "/context", "/doctor", "/cost", "/model"].includes(exact.label)) {
         setText("")
         textarea.value = ""
         setPalette(undefined)
@@ -381,7 +431,13 @@ export function Composer(props: { sessionID?: string }) {
     const directory = app.prefs.dir ?? WORKSPACE
     const settings = app.settings()
     const endpoint = settings?.endpoints?.find((e) => e.providerID === model?.providerID)
-    const allowed = endpoint?.models.find((m) => m.id === model?.id)?.modes
+    const facts = endpoint?.models.find((m) => m.id === model?.id)
+    if (facts?.tools === false || (facts?.context && facts.context < 8192)) {
+      const reason = facts.tools === false ? "Tool calling was unavailable for this model." : "This model has a small context window."
+      if (!await confirm({ title: "Limited coding support", body: reason + " You can still use this model for chat or summaries.", ok: "Try anyway" }))
+        throw new Error("Choose another model for coding.")
+    }
+    const allowed = facts?.modes
     const mode = allowed?.length && !allowed.includes(app.prefs.mode) ? allowed[0] : app.prefs.mode
     if (directory !== WORKSPACE) await askTrust(directory)
     // Its own worktree: sessions running at once in one repo never edit the same files. Trust
@@ -443,13 +499,34 @@ export function Composer(props: { sessionID?: string }) {
 
   return (
     <>
+      <Show when={showSources()}>
+        <Modal small label="Instruction sources" onClose={() => setShowSources(false)}>
+          <div class="modal-body" style={{ "overflow-wrap": "anywhere" }}>
+            <h3>Instruction sources</h3>
+            <p>OpenCode loads global guidance first, then project files from the current directory up to the project root, then configured instructions. In each directory AGENTS.md takes precedence over CLAUDE.md.</p>
+            <h4>Last observed system prompt</h4>
+            <Show when={!sources.error} fallback={<p>Unable to check the gateway.</p>}>
+              <For each={sources()?.paths} fallback={<p>{sources.loading ? "Checking…" : "No local file markers recorded."}</p>}>
+                {path => <div><code>{path}</code></div>}
+              </For>
+            </Show>
+            <Show when={injected().length}>
+              <h4>Additional files loaded in session history</h4>
+              <For each={injected()}>{path => <div><code>{path}</code></div>}</For>
+            </Show>
+            <p class="muted">These are hints from metered prompts and loaded history. They can be incomplete or outdated. They do not grant trust to repository integrations.</p>
+            <button class="btn" onClick={() => setShowSources(false)}>Close</button>
+          </div>
+        </Modal>
+      </Show>
       <div class="composer" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); if (e.dataTransfer?.files) void addFiles(e.dataTransfer.files) }}>
         <Show when={last()}>
           {(l) => (
             <button
               class={`cost-line ${l().stale ? "stale" : ""}`}
+              disabled={props.answering}
               onClick={() => setCostOpen(!costOpen())}
-              onMouseEnter={() => setCostOpen(true)}
+              onMouseEnter={() => !props.answering && setCostOpen(true)}
               onMouseLeave={() => setCostOpen(false)}
               aria-label="Last response cost details"
             >
@@ -457,7 +534,7 @@ export function Composer(props: { sessionID?: string }) {
             </button>
           )}
         </Show>
-        <Show when={costOpen() && last()}>
+        <Show when={!props.answering && costOpen() && last()}>
           {(l) => (
             <div class="cost-pop" role="tooltip">
               <dl>
@@ -481,13 +558,28 @@ export function Composer(props: { sessionID?: string }) {
                         {formatTokens(w().week.input)}
                         {w().weeklyCap > 0 ? ` of ${formatTokens(w().weeklyCap)} (${Math.round((w().share ?? 0) * 100)}%)` : ""}
                       </dd>
+                      <Show when={w().lastRemote?.savings}>{(s) => <>
+                        <dt>Last remote call · estimated savings</dt>
+                        <dd>{formatTokens(s().avoided)} input after trimming · {s().wait} ms waiting {s().reason}</dd>
+                      </>}</Show>
+                      <Show when={w().lastRemote?.breakdown}>
+                        {(b) => (
+                          <>
+                            <dt>Last call's input</dt>
+                            <dd title="System prompt and tools · conversation · earlier reasoning · tool results">
+                              {formatTokens(b().fixed)} fixed · {formatTokens(b().conversation)} talk · {formatTokens(b().reasoning)} reasoning · {formatTokens(b().toolResults)} tools
+                            </dd>
+                          </>
+                        )}
+                      </Show>
                     </>
                   )}
                 </Show>
               </dl>
               <Show when={(week()?.share ?? 0) >= 0.8}>
                 <div class="notice err" style={{ "margin-top": "8px", "font-size": "12.5px" }}>
-                  Most of this week's input allowance is used. Settings → Model endpoints → Compaction can lower the input per request or per prompt.
+                  Most of this week's input allowance is used. Turn on input token efficiency mode for the endpoint in Settings → Model endpoints, or lower its
+                  input per request or per prompt under Compaction.
                 </div>
               </Show>
             </div>

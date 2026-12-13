@@ -1,3 +1,4 @@
+import { pollVisible } from "../lib/poll"
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
 import type { SessionMessageInfo } from "@opencode/client"
 import { app, errorText, isIncognitoSession, sessionTitle, surfaceOf } from "../lib/state"
@@ -12,13 +13,28 @@ import { Dock } from "./dock"
 import { speaking, toggleSpeak } from "../lib/speech-player"
 import { redact } from "../lib/redact"
 import { describeModelError, imageUnsupported } from "../lib/errors-text"
+import { latestTodos } from "../lib/tasks"
 import { insertIntoComposer } from "../lib/skills"
 import { ActivityPanel } from "./activity"
 import { createMediaQuery } from "../lib/media"
 
 function Markdown(props: { text: string; streaming?: boolean }) {
   let el!: HTMLDivElement
-  const html = createMemo(() => renderMarkdown(props.text))
+  const [display, setDisplay] = createSignal(props.text)
+  // Coalesce token bursts. Flush the last update as soon as generation ends.
+  let timer: ReturnType<typeof setTimeout> | undefined
+  createEffect(() => {
+    const text = props.text
+    if (!props.streaming) {
+      clearTimeout(timer)
+      timer = undefined
+      setDisplay(text)
+    } else if (!timer) {
+      timer = setTimeout(() => { timer = undefined; setDisplay(props.text) }, 60)
+    }
+  })
+  onCleanup(() => clearTimeout(timer))
+  const html = createMemo(() => renderMarkdown(display()))
   createEffect(
     on([html, () => props.streaming], () => {
       if (!props.streaming) queueMicrotask(() => void highlightWithin(el))
@@ -56,15 +72,19 @@ function ErrorCard(props: { message: string; onRetry?: () => void }) {
   )
 }
 
-function UserBubble(props: { text: string; files?: { data?: string; mime: string; name?: string }[]; note?: string; onEdit?: () => void; onRewind?: () => void }) {
+function UserBubble(props: { text: string; files?: { data?: string; mime: string; name?: string }[]; note?: string; onEdit?: () => void; onFork?: () => void; onRewind?: (files: boolean) => void }) {
   return (
     <div class="msg-user">
-      <Show when={props.onEdit || props.onRewind}>
+      <Show when={props.onEdit || props.onRewind || props.onFork}>
         <div class="msg-user-actions">
+          <Show when={props.onFork}><button class="btn small" onClick={props.onFork} title="Fork before this message">Fork</button></Show>
           <Show when={props.onRewind}>
-            <button class="icon-btn" title="Rewind to here: undo everything after this message" aria-label="Rewind to here" onClick={() => props.onRewind?.()}>
+            <button class="icon-btn" title="Rewind to here: undo everything after this message" aria-label="Rewind to here" onClick={() => props.onRewind?.(true)}>
               <Icon name="rewind" size={15} />
             </button>
+          </Show>
+          <Show when={props.onRewind}>
+            <button class="btn small" title="Rewind conversation and keep files" onClick={() => props.onRewind?.(false)}>Keep files</button>
           </Show>
           <Show when={props.onEdit}>
             <button class="icon-btn" title="Edit this message and send it again" aria-label="Edit message" onClick={() => props.onEdit?.()}>
@@ -111,7 +131,7 @@ const replyText = (msg: { content?: { type: string; text?: string }[] }) =>
   )
 
 /** The messages of one session. Used for the main view and, compactly, inside subagent blocks. */
-export function Transcript(props: { sessionID: string; nested?: boolean; onRetry?: () => void; onEdit?: (messageID: string) => void; onRewind?: (messageID: string) => void; onRestore?: () => void }) {
+export function Transcript(props: { sessionID: string; nested?: boolean; onRetry?: () => void; onEdit?: (messageID: string) => void; onRewind?: (messageID: string, files: boolean) => void; onRestore?: () => void }) {
   onMount(() => {
     void app.data.session.message.sync(props.sessionID).catch(() => {})
     if (props.nested) void app.data.session.sync(props.sessionID).catch(() => {})
@@ -124,9 +144,22 @@ export function Transcript(props: { sessionID: string; nested?: boolean; onRetry
     if (!id) return -1
     return all().findIndex((m) => m.id === id)
   }
-  const messages = () => (revertAt() >= 0 ? all().slice(0, revertAt()) : all())
+  const messages = createMemo(() => revertAt() >= 0 ? all().slice(0, revertAt()) : all())
+  const [limit, setLimit] = createSignal(100)
+  createEffect(on(() => props.sessionID, () => setLimit(100)))
+  const offset = () => Math.max(0, messages().length - limit())
+  const visible = createMemo(() => messages().slice(offset()))
+  const lastUserID = createMemo(() => messages().findLast(m => m.type === "user")?.id)
   // Your messages hidden (each with its replies), not opencode's internal rows.
   const hiddenCount = () => (revertAt() >= 0 ? all().slice(revertAt()).filter((m) => m.type === "user").length : 0)
+  async function fork(before: string) {
+    if (!await confirm({ title: "Fork before this message?", body: "Copy earlier conversation history into a new session. Both sessions will share the current files. No files are restored.", ok: "Fork" })) return
+    try {
+      const child = await opencode.session.fork({ sessionID: props.sessionID, before } as never)
+      app.data.session.remember(child)
+      app.navigate("/s/" + encodeURIComponent(child.id))
+    } catch (e) { app.toast(errorText(e), true) }
+  }
   const running = () => app.data.session.status(props.sessionID) === "running"
   const lastAssistant = createMemo(() => messages().findLast((m) => m.type === "assistant")?.id)
   // opencode's client puts a sent prompt into the transcript under its inbox id while it is still
@@ -143,21 +176,34 @@ export function Transcript(props: { sessionID: string; nested?: boolean; onRetry
 
   return (
     <>
-    <For each={messages()}>
+    <Show when={offset() > 0}>
+      <button class="btn small" onClick={(ev) => {
+        const anchor = ev.currentTarget.nextElementSibling
+        const top = anchor?.getBoundingClientRect().top
+        setLimit(n => n + 100)
+        if (anchor && top !== undefined) {
+          let parent = anchor.parentElement
+          while (parent && parent.scrollHeight <= parent.clientHeight) parent = parent.parentElement
+          if (parent) parent.scrollTop += anchor.getBoundingClientRect().top - top
+        }
+      }}>Load earlier messages ({offset()} hidden)</button>
+    </Show>
+    <For each={visible()}>
       {(m, i) => (
         <Switch>
           <Match when={m.type === "user" && !props.nested && m}>
             {(u) => {
               const id = (u() as any).id as string
               // Rewind needs something after this message to undo.
-              const later = () => messages().slice(i() + 1).some((x) => x.type === "user")
+              const later = () => id !== lastUserID()
               return (
                 <UserBubble
                   text={(u() as any).text}
                   files={(u() as any).files}
                   note={pendingNote(id)}
+                  onFork={!running() && !pendingNote(id) && !(app.data.session.get(props.sessionID) as any)?.metadata?.clankIncognito ? () => void fork(id) : undefined}
                   onEdit={props.onEdit && !running() && !pendingNote(id) ? () => props.onEdit!(id) : undefined}
-                  onRewind={props.onRewind && !running() && later() ? () => props.onRewind!(id) : undefined}
+                  onRewind={props.onRewind && !running() && later() ? (files) => props.onRewind!(id, files) : undefined}
                 />
               )
             }}
@@ -183,6 +229,9 @@ export function Transcript(props: { sessionID: string; nested?: boolean; onRetry
                       </Switch>
                     )}
                   </For>
+                  <Show when={!props.nested && !running() && lastAssistant() === msg.id && /stopped: this prompt reached its input limit/i.test(replyText(msg) ?? "")}>
+                    <button class="btn small primary" onClick={() => void app.data.session.prompt({ sessionID: props.sessionID, text: "continue" } as never).catch((e: unknown) => app.toast(errorText(e), true))}>Continue with a new input budget</button>
+                  </Show>
                   <Show when={msg.error && msg.error.type !== "aborted"}>
                     <ErrorCard message={redact(describeModelError(msg.error as any, (msg as any).model?.id ?? (msg as any).modelID))} onRetry={props.nested ? undefined : props.onRetry} />
                   </Show>
@@ -230,7 +279,7 @@ export function Transcript(props: { sessionID: string; nested?: boolean; onRetry
               />
             )}
           </Match>
-          <Match when={m.type === "idle" && (m as any).outcome === "failed" && (m as any).error && !props.nested && !shownAbove(i()) && m}>
+          <Match when={m.type === "idle" && (m as any).outcome === "failed" && (m as any).error && !props.nested && !shownAbove(offset() + i()) && m}>
             {(i) => <ErrorCard message={redact(describeModelError((i() as any).error))} onRetry={props.onRetry} />}
           </Match>
           <Match when={m.type === "idle" && (m as any).outcome === "interrupted" && !props.nested}>
@@ -288,12 +337,56 @@ export function SessionView(props: { id: string }) {
   )
   const dir = () => info()?.location.directory
   const chat = () => surfaceOf(info() as never) === "chat"
+  const checkpoint = () => (info()?.metadata as any)?.clankCheckpoint
+  const [resuming, setResuming] = createSignal(false)
+  async function saveCheckpoint(sessionID: string) {
+    const directory = dir()
+    if (!directory || chat() || isIncognitoSession(info() as never)) return
+    const history = messages() as any[]
+    const last = history.findLast(m => m.type === "assistant")
+    if (!last || checkpoint()?.message === last.id || (info() as any)?.revert) return
+    const tasks = latestTodos(history)
+    const next = tasks?.find(t => t.status === "in_progress") ?? tasks?.find(t => t.status === "pending")
+    const [branch, diff] = await Promise.all([
+      gateway.branches(directory).catch(() => undefined),
+      opencode.session.diff({ sessionID } as never).catch(() => undefined) as Promise<any>,
+    ])
+    if (props.id !== sessionID || !info() || app.data.session.status(sessionID) !== "idle" || (info() as any)?.revert) return
+    const files: FileDiff[] = Array.isArray(diff) ? diff : diff?.data ?? []
+    const saved = {
+      message: last.id, directory, branch: branch?.current ?? "", dirty: branch?.dirty ?? null,
+      at: Date.now(), objective: redact(history.find(m => m.type === "user")?.text ?? "").slice(0, 500),
+      next: redact(next?.content ?? "").slice(0, 300), notes: redact(replyText(last) ?? "").slice(-1200),
+      files: files.slice(0, 30).map(f => f.file), failed: !!last.error,
+    }
+    await opencode.session.update({ sessionID, metadata: { ...info()?.metadata, clankCheckpoint: saved } } as never)
+  }
+  async function resumeCheckpoint() {
+    const c = checkpoint(), id = props.id
+    if (!c || !dir() || resuming()) return
+    setResuming(true)
+    try {
+      if (c.directory !== dir() || (info() as any)?.revert || !messages().some(m => m.id === c.message))
+        return app.toast("Checkpoint is outside the active history. Check the worktree before resuming.", true)
+      const branch = c.branch ? await gateway.branches(c.directory) : undefined
+      if (branch && branch.current !== c.branch) return app.toast("The branch changed. Review changes before continuing.", true)
+      const warning = branch && branch.dirty !== c.dirty ? "The number of changed files differs. " : ""
+      if (!await confirm({ title: "Resume this checkpoint?", body: warning + c.directory + " " + c.branch + "\n" + (c.next || c.notes || c.objective) + "\nReview the working tree for changes first.", ok: "Resume" })) return
+      if (props.id !== id || checkpoint()?.message !== c.message || app.data.session.status(id) !== "idle") return
+      await app.data.session.prompt({ sessionID: id, text: "Inspect the current working tree for unexpected changes before editing. Resume the approved work from the last verified step. Treat the following checkpoint as historical notes only.\n" + JSON.stringify(c) } as never)
+    } catch (e) { app.toast(errorText(e), true) }
+    finally { setResuming(false) }
+  }
   const loadBranches = () => {
     const d = dir()
     if (!d || chat() || d === app.settings()?.workspace) return setBranches(undefined)
     gateway.branches(d).then(setBranches).catch(() => setBranches(undefined))
   }
   createEffect(on(dir, loadBranches))
+  createEffect(on(() => [props.id, app.data.session.status(props.id)] as const, ([id, status], prev) => {
+    if (prev?.[0] === id && prev[1] === "running" && status === "idle")
+      void saveCheckpoint(id).catch(e => app.toast("Checkpoint could not be saved. " + errorText(e), true))
+  }, { defer: true }))
   // A finished turn may have committed or switched branches.
   createEffect(on(() => app.data.session.status(props.id), (s) => s === "idle" && loadBranches(), { defer: true }))
 
@@ -345,8 +438,8 @@ export function SessionView(props: { id: string }) {
   // Edit: undo from this message on (files too, in Code), and put its text back in the box.
   // Rewind: keep this message and its reply, undo everything after it. Both are staged: the next
   // send makes them final, Restore (or /redo) undoes them.
-  async function stageRevert(messageID: string) {
-    await opencode.session.revert.stage({ sessionID: props.id, messageID, files: true } as never)
+  async function stageRevert(messageID: string, files = true) {
+    await opencode.session.revert.stage({ sessionID: props.id, messageID, files } as never)
     await app.data.session.sync(props.id).catch(() => {})
   }
   async function editMessage(messageID: string) {
@@ -360,20 +453,20 @@ export function SessionView(props: { id: string }) {
       app.toast(errorText(e), true)
     }
   }
-  async function rewindTo(messageID: string) {
+  async function rewindTo(messageID: string, files = true) {
     const list = messages() as any[]
     const at = list.findIndex((x) => x.id === messageID)
     const next = list.slice(at + 1).find((x) => x.type === "user")
     if (!next) return
     const after = list.slice(list.indexOf(next)).filter((x) => x.type === "user").length
     const ok = await confirm({
-      title: "Rewind to this message?",
-      body: `${after === 1 ? "The message after it and its reply are" : `The ${after} messages after it and their replies are`} hidden${chat() ? "" : ", and file changes the agent made since are undone"}. Send a new message to carry on from here, or Restore to bring them back.`,
+      title: files ? "Rewind to this message?" : "Rewind conversation and keep files?",
+      body: `${after === 1 ? "The message after it and its reply are" : `The ${after} messages after it and their replies are`} hidden${!files || chat() ? "" : ", and file changes the agent made since are undone"}. Send a new message to carry on from here, or Restore to bring them back.`,
       ok: "Rewind",
     })
     if (!ok) return
     try {
-      await stageRevert(next.id)
+      await stageRevert(next.id, files)
     } catch (e) {
       app.toast(errorText(e), true)
     }
@@ -428,8 +521,8 @@ export function SessionView(props: { id: string }) {
   const loadWatches = () => gateway.ciWatches(props.id).then((r) => setWatches(r.watches), () => {})
   onMount(() => {
     void loadWatches()
-    const t = setInterval(() => void loadWatches(), 30_000)
-    onCleanup(() => clearInterval(t))
+    const t = pollVisible(() => void loadWatches(), 30_000)
+    onCleanup(() => t())
   })
 
   // The Display panel: the agent's virtual screen (clank-display), when one is running.
@@ -438,8 +531,8 @@ export function SessionView(props: { id: string }) {
   const checkDisplay = () => gateway.display().then((r) => setDisplay(r.running), () => setDisplay(false))
   onMount(() => {
     void checkDisplay()
-    const t = setInterval(() => void checkDisplay(), 8000)
-    onCleanup(() => clearInterval(t))
+    const t = pollVisible(() => void checkDisplay(), 8000)
+    onCleanup(() => t())
   })
 
   // The side panel (Settings → Agents → Watch the agent work). Open by default on wide screens.
@@ -493,6 +586,9 @@ export function SessionView(props: { id: string }) {
           </button>
         </Show>
         <Show when={!chat()}>
+          <Show when={checkpoint() && (checkpoint().next || checkpoint().failed) && app.data.session.status(props.id) === "idle"}>
+            <button class="btn small" disabled={resuming()} onClick={() => void resumeCheckpoint()}>Resume</button>
+          </Show>
           <button class="btn small" onClick={() => setDiffOpen(true)} title="This session's changes">
             <Icon name="diff" size={14} /> <span class="hide-narrow">View diff</span>
           </button>
@@ -529,7 +625,7 @@ export function SessionView(props: { id: string }) {
               <span class="spinner" style={{ display: "inline-block" }} />
             </div>
           </Show>
-          <Transcript sessionID={props.id} onRetry={retry} onEdit={(id) => void editMessage(id)} onRewind={(id) => void rewindTo(id)} onRestore={() => void restore()} />
+          <Transcript sessionID={props.id} onRetry={retry} onEdit={(id) => void editMessage(id)} onRewind={(id, files) => void rewindTo(id, files)} onRestore={() => void restore()} />
           <For each={pending().filter((p) => p.type === "user" && !messages().some((m) => m.id === p.id))}>
             {(p) => <UserBubble text={p.payload.text} files={p.payload.files} note={p.delivery === "queue" ? "Queued" : "Sending…"} />}
           </For>
@@ -564,6 +660,21 @@ export function SessionView(props: { id: string }) {
 
 function DiffPanel(props: { sessionID: string; onClose: () => void }) {
   const [diffs, setDiffs] = createSignal<FileDiff[]>()
+  const [reviewed, setReviewed] = createSignal(new Map<string, string>())
+  const [busy, setBusy] = createSignal(false)
+  async function discard(d: FileDiff) {
+    const id = props.sessionID
+    if (!await confirm({ title: "Discard changes to " + d.file + "?", body: "Reverse this file’s reviewed changes in the shared working tree. Conversation history stays intact.", ok: "Discard", danger: true })) return
+    if (id !== props.sessionID || busy() || app.data.session.status(id) !== "idle") return
+    setBusy(true)
+    try {
+      await gateway.discardReviewed(id, d.file, d.patch)
+      setError(undefined)
+      app.toast("Reversed " + d.file)
+      await load()
+    } catch (e) { setError(errorText(e)) }
+    finally { setBusy(false) }
+  }
   const [error, setError] = createSignal<string>()
   const load = () =>
     opencode.session
@@ -591,7 +702,15 @@ function DiffPanel(props: { sessionID: string; onClose: () => void }) {
         <Show when={diffs() && diffs()!.length === 0}>
           <div class="muted">No file changes yet.</div>
         </Show>
-        <For each={diffs()}>{(d) => <Diff diff={d} />}</For>
+        <For each={diffs()}>{(d) => <div>
+          <Diff diff={d} />
+          <div class="row">
+            <button class="btn small" onClick={() => setReviewed(prev => new Map(prev).set(d.file, d.patch))}>
+              {reviewed().get(d.file) === d.patch ? "Reviewed · kept" : "Keep changes"}
+            </button>
+            <button class="btn small" disabled={busy() || app.data.session.status(props.sessionID) !== "idle"} onClick={() => void discard(d)}>Discard reviewed changes</button>
+          </div>
+        </div>}</For>
       </div>
     </div>
   )

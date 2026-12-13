@@ -1,7 +1,7 @@
 import { createResource, createSignal, For, Match, onMount, Show, Switch as SwitchCase } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import { app, errorText } from "../lib/state"
-import { gateway, opencode, type CiSupport, type Endpoint, type Remote } from "../lib/api"
+import { gateway, opencode, type CiSupport, type Endpoint, type InputBreakdown, type Remote, type Replay } from "../lib/api"
 import { formatCost, formatTokens, relativeTime, repoName } from "../lib/format"
 import { Icon } from "./icons"
 import { confirm, Modal, Switch } from "./ui"
@@ -89,6 +89,14 @@ function Notice(props: { msg?: { ok: boolean; text: string } }) {
 
 // ---------------------------------------------------------------------------------------------
 
+/** What an endpoint takes in place of earlier steps' reasoning, in words. */
+const replayLabel = (r: Replay) =>
+  r.mode === "empty"
+    ? "left out (the endpoint takes it)"
+    : r.mode === "placeholder"
+      ? "sent back as one short line"
+      : `sent back in full (${r.reason})`
+
 function EndpointPage() {
   const initial = app.settings()!
   const modes = ["build", "plan", "auto"] as const
@@ -102,6 +110,14 @@ function EndpointPage() {
       hosting: (e.hosting ?? guessHosting(e.baseURL)) as "self" | "remote",
       // Chosen by hand: a new URL no longer changes it.
       hostingSet: true,
+      efficiency: Boolean(e.efficiency),
+      localProfile: e.localProfile ?? "auto",
+      savingsMode: e.savingsMode ?? "background",
+      helperMaxOutput: e.helperMaxOutput ?? 128,
+      compactor: e.compactor ?? "",
+      helperApproval: e.helperApproval ?? "",
+      helperPricing: e.helperPricing ?? "metadata",
+      replay: e.replay,
       headers: Object.entries(e.headers).map(([k, v]) => ({ k, v })),
       models: e.models.map((m) => ({ ...m, modes: m.modes ?? [...modes], rates: m.rates ?? emptyRates() })),
       apiKey: "",
@@ -130,6 +146,19 @@ function EndpointPage() {
         .map((m) => ({ ref: `${e.providerID}/${m.id}`, label: `${e.name || "Endpoint"} · ${m.name || m.id}`, hosting: e.hosting })),
     )
 
+  const destination = (i: number) => form.endpoints.find((d) => form.endpoints[i].compactor.startsWith(d.providerID + "/"))
+  const approval = (i: number) => {
+    const e = form.endpoints[i], d = destination(i)
+    if (!d || !e.baseURL || !d.baseURL) return ""
+    return JSON.stringify([e.baseURL.replace(/\/+$/, ""), e.hosting, d.baseURL.replace(/\/+$/, ""), d.hosting, e.compactor, e.helperPricing])
+  }
+  const presets = [
+    ["Ollama", "http://host.docker.internal:11434/v1"],
+    ["LM Studio", "http://host.docker.internal:1234/v1"],
+    ["llama.cpp", "http://host.docker.internal:8080/v1"],
+    ["vLLM", "http://host.docker.internal:8000/v1"],
+    ["OpenRouter", "https://openrouter.ai/api/v1"],
+  ]
   function addEndpoint() {
     const used = new Set(form.endpoints.map((e) => e.id))
     let n = form.endpoints.length + 2
@@ -137,7 +166,7 @@ function EndpointPage() {
     while (used.has(id)) id = `endpoint-${++n}`
     setForm("endpoints", (es) => [
       ...es,
-      { id, providerID: `clank-${id}`, name: "", baseURL: "", hosting: "self" as const, hostingSet: false, headers: [], models: [], apiKey: "", clearKey: false, hasKey: false },
+      { id, providerID: `clank-${id}`, name: "", baseURL: "", hosting: "self" as const, hostingSet: false, efficiency: false, localProfile: "auto" as const, savingsMode: "background" as const, compactor: "", helperMaxOutput: 128, helperApproval: "", helperPricing: "metadata" as const, replay: undefined as Record<string, Replay> | undefined, headers: [], models: [], apiKey: "", clearKey: false, hasKey: false },
     ])
   }
 
@@ -158,6 +187,10 @@ function EndpointPage() {
             if (!x) continue
             // A refused image (learned) beats what the endpoint or the model's name suggests.
             if (x.vision !== undefined && m.visionSource !== "learned") (m.vision = x.vision), (m.visionSource = x.visionSource)
+            if (x.tools !== undefined) m.tools = x.tools
+            if (x.parallel !== undefined) m.parallel = x.parallel
+            if (x.structured !== undefined) m.structured = x.structured
+            if (x.rates) m.helperPriceUncertain = !!x.helperPriceUncertain
             if (x.rates && x.ratesSource === "endpoint") (m.rates = { ...x.rates }), (m.ratesSource = "endpoint")
             if (!m.context && x.context) m.context = x.context
             if (!m.output && x.output) m.output = x.output
@@ -182,13 +215,34 @@ function EndpointPage() {
     setMsg(undefined)
     try {
       const r = await gateway.testEndpoint({ ...probe(i), model })
+      const index = e.models.findIndex(m => m.id === model)
+      if (index >= 0) setForm("endpoints", i, "models", index, "tools", r.ok)
+      const replay = r.replay && "mode" in r.replay ? r.replay : undefined
+      if (replay) setForm("endpoints", i, "replay", (old) => ({ ...(old ?? {}), [model]: replay }))
+      const replayText = !r.replay ? "" : replay ? `\nEfficiency mode: earlier reasoning ${replayLabel(replay)}.` : `\nEfficiency mode: couldn't check how it takes earlier reasoning (${(r.replay as { error: string }).error}).`
       setMsg(
         r.ok
-          ? { ok: true, text: `Tool calling works (${r.toolCall?.name}, ${r.ms} ms).${r.reportsCost ? " The endpoint reports the cost of each request; clank shows that." : " The endpoint doesn't report cost per request: clank uses the prices its /models list publishes, if any (none for local servers)."}` }
+          ? { ok: true, text: `Tool calling works (${r.toolCall?.name}, ${r.ms} ms).${r.reportsCost ? " The endpoint reports the cost of each request; clank shows that." : " The endpoint doesn't report cost per request: clank uses the prices its /models list publishes, if any (none for local servers)."}${replayText}` }
           : { ok: false, text: `The model answered without calling the test tool. opencode needs tool calling.${r.reply ? `\nIt said: ${r.reply.slice(0, 200)}` : ""}` },
       )
     } catch (e) {
       setMsg({ ok: false, text: errorText(e) })
+    } finally {
+      setBusy(undefined)
+    }
+  }
+  async function checkReplay(i: number) {
+    const e = form.endpoints[i]
+    if (!e) return
+    setBusy(`${i}:replay`)
+    try {
+      const r = await gateway.replay(e.id)
+      app.setSettings(r.settings)
+      setForm("endpoints", i, "replay", r.settings.endpoints.find((x) => x.id === e.id)?.replay)
+      const lines = r.results.map((x) => ("error" in x ? `${x.model}: couldn't check (${x.error})` : `${x.model}: earlier reasoning ${replayLabel(x)}`))
+      setMsg({ ok: r.results.every((x) => !("error" in x)), text: `${e.name || "Endpoint"}\n${lines.join("\n")}` })
+    } catch (err) {
+      setMsg({ ok: false, text: `${e.name || "Endpoint"}: couldn't check how it takes earlier reasoning: ${errorText(err)}` })
     } finally {
       setBusy(undefined)
     }
@@ -203,9 +257,16 @@ function EndpointPage() {
           name: e.name,
           baseURL: e.baseURL,
           hosting: e.hosting,
+          efficiency: e.efficiency,
+          localProfile: e.localProfile,
+          savingsMode: e.savingsMode,
+          helperMaxOutput: e.helperMaxOutput,
+          compactor: e.compactor,
+          helperApproval: e.helperApproval === approval(i) ? e.helperApproval : "",
+          helperPricing: e.helperPricing,
           headers: headers(i),
           // Only prices the endpoint published are kept; clank never asks for rates.
-          models: e.models.map((m) => ({ ...m, rates: m.ratesSource === "endpoint" && Object.values(m.rates).some((v) => Number(v) > 0) ? m.rates : undefined })),
+          models: e.models.map((m) => ({ ...m, rates: m.ratesSource === "endpoint" ? m.rates : undefined })),
           ...(e.apiKey ? { apiKey: e.apiKey } : e.clearKey ? { clearKey: true } : {}),
         })),
         defaultModel: form.defaultModel,
@@ -254,6 +315,17 @@ function EndpointPage() {
             </div>
             <div class="grid2">
               <div class="field">
+                <Show when={!e.baseURL && !e.hasKey && e.models.length === 0}>
+                  <label>Connection preset</label>
+                  <select onChange={(ev) => {
+                    const preset = presets.find(([name]) => name === ev.currentTarget.value)
+                    if (preset) setForm("endpoints", i(), { name: preset[0], baseURL: preset[1], hosting: guessHosting(preset[1]), models: [], helperApproval: "" })
+                  }}>
+                    <option value="">Custom OpenAI-compatible</option>
+                    <For each={presets}>{([name]) => <option>{name}</option>}</For>
+                  </select>
+                  <span class="hint">For another machine or Umbrel, use the model server’s reachable address.</span>
+                </Show>
                 <label>Name</label>
                 <input value={e.name} placeholder="Ollama" onInput={(ev) => setForm("endpoints", i(), "name", ev.currentTarget.value)} />
               </div>
@@ -279,7 +351,7 @@ function EndpointPage() {
                   </label>
                 </Show>
               </div>
-              <span class="hint">Kept in /config/secrets, readable by opencode only through its config. Never shown again.</span>
+              <span class="hint">Stored by the gateway. Leave blank to keep a saved key.</span>
             </div>
             <div class="field">
               <label>Extra headers</label>
@@ -294,6 +366,70 @@ function EndpointPage() {
               </For>
               <button class="btn small" style={{ "align-self": "flex-start" }} onClick={() => setForm("endpoints", i(), "headers", (hs) => [...hs, { k: "", v: "" }])}>Add header</button>
             </div>
+            <div class="field">
+              <label class="row" style={{ gap: "8px" }}>
+                <input type="checkbox" checked={e.efficiency} onChange={(ev) => setForm("endpoints", i(), "efficiency", ev.currentTarget.checked)} />
+                Input token efficiency mode
+              </label>
+              <span class="hint">
+                For APIs that bill input tokens and give output away. Every step of an agent loop sends the whole conversation again, so this keeps each request
+                small: the input limits under Context strategy, earlier steps' reasoning sent back as one line, big tool output read first by your self-hosted
+                reader model, and fewer, bigger steps. Off, the endpoint uses regular compaction. Reasoning effort isn't changed.
+              </span>
+              <Show when={e.hosting === "self"}>
+                <div class="field">
+                  <label>Local context profile</label>
+                  <select value={e.localProfile} onChange={ev => setForm("endpoints", i(), "localProfile", ev.currentTarget.value as "auto" | "light" | "balanced" | "fast")}>
+                    <option value="auto">Automatic · model window</option>
+                    <option value="light">Lightweight · up to 16k</option>
+                    <option value="balanced">Balanced · up to 32k</option>
+                    <option value="fast">High throughput · up to 128k</option>
+                  </select>
+                  <span class="hint">Caps the trimming window without increasing the model limit. Switching models may unload the current one from memory.</span>
+                </div>
+              </Show>
+              <Show when={e.efficiency}>
+                <div class="field">
+                  <label>Savings</label>
+                  <select value={e.savingsMode} onChange={(ev) => setForm("endpoints", i(), "savingsMode", ev.currentTarget.value as "background" | "high" | "max")}>
+                    <option value="background">Background only · no waiting</option>
+                    <option value="high">When input high · up to 3s</option>
+                    <option value="max">Max · up to 15s</option>
+                  </select>
+                  <span class="hint">Remote request targets are 100%, 75% and 50% of your budget. Local models keep their prompt cache.</span>
+                  <label>Compactor</label>
+                  <select onChange={(ev) => setForm("endpoints", i(), { compactor: ev.currentTarget.value, helperApproval: "", helperPricing: "metadata" })}>
+                    <option value="">None · deterministic trimming</option>
+                    <For each={allModels()}>{(m) => <option value={m.ref} selected={m.ref === e.compactor}>{m.label}</option>}</For>
+                  </select>
+                  <Show when={destination(i())}>{(dest) => <>
+                    <label>Summary length</label>
+                    <select value={String(e.helperMaxOutput)} onChange={ev => setForm("endpoints", i(), "helperMaxOutput", Number(ev.currentTarget.value))}>
+                      <option value="0">Auto · 64–128 based on response speed</option>
+                      <option value="64">64 tokens · ~4s at 16 tok/s</option>
+                      <option value="128">128 tokens · ~8s at 16 tok/s</option>
+                    </select>
+                    <span class="hint">Destination · {dest().baseURL} ({dest().hosting}). Only self-hosted or zero-priced models qualify. Published positive or ambiguous rates disable the helper. On OpenRouter select a pinned :free model.</span>
+                    <Show when={dest().hosting === "remote"}>
+                      <label><input type="checkbox" checked={e.helperPricing === "free"} onChange={(ev) => setForm("endpoints", i(), { helperPricing: ev.currentTarget.checked ? "free" : "metadata", helperApproval: "" })} /> Treat as free if prices are unknown (your declaration)</label>
+                    </Show>
+                    <label><input type="checkbox" disabled={!approval(i())} checked={!!e.helperApproval && e.helperApproval === approval(i())} onChange={(ev) => setForm("endpoints", i(), "helperApproval", ev.currentTarget.checked ? approval(i()) : "")} /> Allow this endpoint to send task excerpts, earlier replies and tool output, including code, to this compactor</label>
+                  </>}</Show>
+                </div>
+                <div class="row" style={{ gap: "8px", "margin-top": "4px", "flex-wrap": "wrap" }}>
+                  <span class="hint" style={{ margin: 0, "white-space": "pre-line" }}>
+                    {e.replay && Object.keys(e.replay).length
+                      ? Object.entries(e.replay)
+                          .map(([model, r]) => `${model}: earlier reasoning ${replayLabel(r)}`)
+                          .join("\n") + "\nModels not listed send it back in full."
+                      : "Earlier reasoning is sent back in full until tested. Save first. Checking uses real model calls and may incur charges."}
+                  </span>
+                  <button class="btn small" disabled={Boolean(busy()) || !app.settings()?.endpoints.some((x) => x.id === e.id)} onClick={() => void checkReplay(i())}>
+                    {busy() === `${i()}:replay` ? "Checking…" : "Check replay (may cost tokens)"}
+                  </button>
+                </div>
+              </Show>
+            </div>
             <div class="row" style={{ "justify-content": "space-between", margin: "6px 0" }}>
               <b style={{ "font-size": "14px" }}>Models</b>
               <div class="row">
@@ -306,6 +442,7 @@ function EndpointPage() {
                 <thead>
                   <tr>
                     <th>Model ID</th><th>Display name</th><th class="num">Context</th><th class="num">Output</th><th>Modes</th>
+                    <th>Tools</th>
                     <th title="Whether the model takes images, from the endpoint's metadata">Vision</th>
                     <th title="Published by the endpoint's /models list, USD per million tokens">Price (in / out)</th><th />
                   </tr>
@@ -342,6 +479,9 @@ function EndpointPage() {
                             </For>
                           </div>
                         </td>
+                        <td class="muted" title={"Parallel calls: " + (m.parallel ?? "unknown") + " · Structured output: " + (m.structured ?? "unknown")}>
+                          {m.tools === undefined ? "Unknown" : m.tools ? "Yes" : "No · use for chat or summaries"}
+                        </td>
                         <td class="muted" style={{ "font-size": "12.5px", "white-space": "nowrap" }} title={m.visionSource === "learned" ? "The endpoint refused an image for this model, so clank sends it none" : m.visionSource === "guess" ? "Guessed from the model's name: the endpoint doesn't say" : m.vision === undefined ? "Fetch from /models to find out" : "From the endpoint"}>
                           {m.vision === undefined ? "—" : m.vision ? "Yes" : "No"}
                           {m.visionSource === "guess" ? "?" : m.visionSource === "learned" ? " (learned)" : ""}
@@ -358,7 +498,7 @@ function EndpointPage() {
             </div>
             <p class="hint muted" style={{ "font-size": "12px" }}>Modes: B build, P plan, A auto. Untick a mode to hide it for this model in chat (small models often can't follow build or auto). Cost is what the endpoint reports for each request (<span class="mono">usage.cost</span>, e.g. OpenRouter, LiteLLM); otherwise the prices its /models list publishes. Fetch again to pick up new prices. Local servers cost nothing.</p>
             <div class="row" style={{ "justify-content": "flex-end" }}>
-              <button class="btn" disabled={Boolean(busy()) || !e.baseURL} onClick={() => void test(i())}>{busy() === `${i()}:test` ? "Testing…" : "Test tool calling"}</button>
+              <button class="btn" disabled={Boolean(busy()) || !e.baseURL} onClick={() => void test(i())}>{busy() === `${i()}:test` ? "Testing…" : "Test tool calling (may cost tokens)"}</button>
             </div>
           </div>
         )}
@@ -407,8 +547,12 @@ function EndpointPage() {
  */
 function CompactionSettings() {
   const c = () =>
-    app.settings()?.compaction ?? { auto: true, percent: 90, model: "", strategy: "auto" as ContextStrategy, budget: 24000, promptBudget: 300000 }
+    app.settings()?.compaction ?? { auto: true, percent: 90, model: "", strategy: "auto" as ContextStrategy, budget: 24000, promptBudget: 300000, reader: "" }
   const strategy = () => c().strategy ?? "auto"
+  // Input token efficiency mode is per endpoint (Model endpoints); its limits and reader are set here.
+  const efficient = () => (app.settings()?.endpoints ?? []).filter((e) => e.efficiency)
+  const efficientRemote = () => efficient().filter((e) => (e.hosting ?? guessHosting(e.baseURL)) === "remote")
+  const readers = () => models().filter((m) => m.hosting === "self")
   // Every endpoint's models (the shared list); a bare id saved before is the first endpoint's.
   const models = () => app.endpointModels()
   const rates = (ref: string) => {
@@ -429,7 +573,7 @@ function CompactionSettings() {
     if (n === (c()[key] ?? undefined)) return
     void set({ [key]: n }).then(() => reset(String(c()[key] ?? 0)))
   }
-  async function set(patch: Partial<{ auto: boolean; percent: number; model: string; strategy: ContextStrategy; budget: number; promptBudget: number }>) {
+  async function set(patch: Partial<{ auto: boolean; percent: number; model: string; strategy: ContextStrategy; budget: number; promptBudget: number; reader: string }>) {
     try {
       const next = await gateway.setCompaction(patch)
       app.setSettings(next)
@@ -468,8 +612,8 @@ function CompactionSettings() {
           <label>Strategy</label>
           <select value={strategy()} onChange={(e) => void set({ strategy: e.currentTarget.value as ContextStrategy })}>
             <option value="auto" selected={strategy() === "auto"}>
-              {(c().budget ?? 0) > 0
-                ? "Automatic: trim self-hosted endpoints to their context, remote ones to the input per request"
+              {efficientRemote().length && (c().budget ?? 0) > 0
+                ? "Automatic: trim self-hosted endpoints, and remote ones in efficiency mode to the input per request; summarize other remote ones"
                 : "Automatic: trim self-hosted endpoints, summarize remote ones"}
             </option>
             <option value="trim" selected={strategy() === "trim"}>Trim everywhere (no model call)</option>
@@ -481,10 +625,18 @@ function CompactionSettings() {
         </p>
       </div>
       <div class="card" style={{ "margin-bottom": "12px" }}>
-        <b style={{ "font-size": "14px" }}>Input limits for remote endpoints</b>
+        <b style={{ "font-size": "14px" }}>Input token efficiency mode</b>
         <div class="muted" style={{ "font-size": "13px", margin: "4px 0 10px" }}>
           Every step of a task (each file read, command or edit) sends the whole conversation again, so input tokens add up fast on an API that charges
-          for them. These keep each request and each prompt small. Self-hosted endpoints don't count. 0 turns a limit off.
+          for them. For remote endpoints in efficiency mode (turn it on under Model endpoints), these keep each request and each prompt small. Other
+          endpoints use regular compaction. 0 turns a limit off.{" "}
+          {efficient().length ? (
+            <>
+              In the mode now: <b>{efficient().map((e) => e.name || e.providerID).join(", ")}</b>.
+            </>
+          ) : (
+            <b>No endpoint is in the mode, so none of this applies yet.</b>
+          )}
         </div>
         <div class="grid2">
           <div class="field">
@@ -520,6 +672,24 @@ function CompactionSettings() {
             <div class="hint muted" style={{ "font-size": "12px" }}>
               Past it the model stops, says where it got to, and waits: reply <i>continue</i> to go on. Default 300,000.
             </div>
+          </div>
+        </div>
+        <div class="field" style={{ margin: "4px 0 0" }}>
+          <label>Reader model (self-hosted)</label>
+          <select value={c().reader ?? ""} onChange={(e) => void set({ reader: e.currentTarget.value })}>
+            <option value="" selected={!c().reader}>None: cut big output to size</option>
+            <For each={readers()}>
+              {(m) => (
+                <option value={m.ref} selected={m.ref === c().reader}>
+                  {hostingMark(m.hosting)} {m.endpointName} · {m.name}
+                </option>
+              )}
+            </For>
+          </select>
+          <div class="hint muted" style={{ "font-size": "12px" }}>
+            {readers().length
+              ? "Big command and search output (over about 1,000 tokens) is read first by this model, which keeps the lines that matter for the task; the whole output stays in a file the agent can page through. The explore subagent runs on it too, so wide searches of the code cost no paid input. It needs tool calling."
+              : "Add a self-hosted endpoint (Ollama, llama.cpp) under Model endpoints to pick one. Without a reader, big output is cut to fit instead."}
           </div>
         </div>
       </div>
@@ -1151,6 +1321,39 @@ const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Frida
  * Input tokens on remote endpoints this week, against an allowance the user types in (an API plan
  * with a weekly input cap). Counted by the gateway from the usage each model call reports.
  */
+/** The parts of an input breakdown, in the order they are drawn. */
+const BREAKDOWN_PARTS: { key: keyof InputBreakdown; label: string; color: string; hint: string }[] = [
+  { key: "fixed", label: "Fixed text", color: "var(--text-muted)", hint: "System prompt and tool schemas, sent with every step" },
+  { key: "conversation", label: "Conversation", color: "var(--clank-blue)", hint: "Your messages and the agent's own words and tool calls" },
+  { key: "reasoning", label: "Earlier reasoning", color: "var(--remote)", hint: "Reasoning from earlier steps sent back (efficiency mode shortens it)" },
+  { key: "toolResults", label: "Tool results", color: "var(--accent)", hint: "What file reads, searches and commands returned" },
+]
+
+/** Where input tokens went, as one stacked bar and a legend. */
+function BreakdownBar(props: { title: string; b: InputBreakdown }) {
+  const total = () => BREAKDOWN_PARTS.reduce((n, p) => n + (props.b[p.key] ?? 0), 0) || 1
+  return (
+    <div style={{ margin: "10px 0 0" }}>
+      <div class="muted" style={{ "font-size": "12.5px", "margin-bottom": "4px" }}>{props.title}: where the input went</div>
+      <div style={{ display: "flex", height: "10px", "border-radius": "4px", overflow: "hidden", background: "var(--divider)" }}>
+        <For each={BREAKDOWN_PARTS}>
+          {(p) => <div title={`${p.label}: ${formatTokens(props.b[p.key] ?? 0)}`} style={{ width: `${((props.b[p.key] ?? 0) / total()) * 100}%`, background: p.color }} />}
+        </For>
+      </div>
+      <div class="row" style={{ gap: "12px", "flex-wrap": "wrap", "font-size": "12.5px", "margin-top": "4px" }}>
+        <For each={BREAKDOWN_PARTS}>
+          {(p) => (
+            <span title={p.hint}>
+              <span aria-hidden="true" style={{ display: "inline-block", width: "8px", height: "8px", "border-radius": "2px", background: p.color, "margin-right": "4px" }} />
+              {p.label} {formatTokens(props.b[p.key] ?? 0)} ({Math.round(((props.b[p.key] ?? 0) / total()) * 100)}%)
+            </span>
+          )}
+        </For>
+      </div>
+    </div>
+  )
+}
+
 function TokenAllowance() {
   const [tokens, { mutate }] = createResource(() => gateway.tokens())
   const u = () => app.settings()?.usage ?? { weeklyCap: 0, resetDay: 1 }
@@ -1193,8 +1396,28 @@ function TokenAllowance() {
             </Show>
             <div class="muted" style={{ "font-size": "13px" }}>
               Since {t().week.since} · today {formatTokens(t().today.input)} in
-              {t().last && !t().last!.local ? ` · last call ${formatTokens(t().last!.input)} in` : ""}
+              {t().lastRemote ? ` · last call ${formatTokens(t().lastRemote!.input)} in` : ""}
             </div>
+            <Show when={t().calls?.length}>
+              <h4>This week by endpoint and role</h4>
+              <For each={t().calls}>{(row) => <div class="field">
+                <b>{row.model || "Unknown model"} · {row.providerID} · {row.role}</b>
+                <Show when={row.session}><span class="hint">Session {row.session}</span></Show>
+                <Show when={row.elapsed > 0}><span class="hint">{(1000 * row.output / row.elapsed).toFixed(1)} output tok/s including processing
+                  {row.firstByte !== undefined ? " · " + Math.round(row.firstByte / row.requests) + " ms to first byte" : ""}</span></Show>
+                <span class="hint">{formatTokens(row.input)} in · {formatTokens(row.output)} out · {row.requests} calls
+                  {row.estimatedUSD !== undefined ? " · estimated input savings $" + row.estimatedUSD.toFixed(5) : ""}
+                  {row.cost !== undefined ? " · reported $" + row.cost.toFixed(5) : ""}
+                  {row.role === "compactor" ? " · " + row.elapsed + " ms running · " + row.queue + " ms queued" :
+                    " · estimated " + formatTokens(row.avoided) + " input saved after trimming (" + Math.round(100 * row.avoided / Math.max(1, row.input + row.avoided)) + "%) · " + row.wait + " ms waiting"}
+                </span>
+              </div>}</For>
+              <span class="hint">All remote input including helpers · {formatTokens(t().remoteInputIncludingHelpers ?? t().week.input)}. Compactor usage is separate from the primary remote allowance. {t().lastRemote?.savings?.reason}</span>
+            </Show>
+            <Show when={t().lastRemote?.breakdown}>
+              {(b) => <BreakdownBar title={`Last call (${t().lastRemote!.model ?? t().lastRemote!.providerID})`} b={b()} />}
+            </Show>
+            <Show when={t().week.breakdown}>{(b) => <BreakdownBar title="This week" b={b()} />}</Show>
             <table class="tbl" style={{ margin: "10px 0 0" }}>
               <tbody>
                 <For each={[...t().days].reverse().slice(0, 7)}>

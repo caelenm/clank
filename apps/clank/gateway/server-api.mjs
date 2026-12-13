@@ -1,6 +1,7 @@
 // Calls to the opencode server from the gateway, and git commands run inside the server's
 // container through its shell API. Git therefore runs where the agent runs, through the egress
 // proxy and the credential helper, never in the gateway.
+import { createHash } from "node:crypto"
 import http from "node:http"
 import { UserError } from "./settings.mjs"
 
@@ -138,6 +139,30 @@ export function createGit({ shell, workspace }) {
   }
 
   return {
+    async discardReviewed(dir, file, patch) {
+      if (typeof file !== "string" || !file || file.startsWith("/") || /[\x00-\x1f]/.test(file) ||
+          file.split("/").some(p => ["", ".", "..", ".git"].includes(p))) throw new UserError("Invalid file")
+      const start = typeof patch === "string" ? patch.search(/^@@ /m) : -1
+      if (start < 0) throw new UserError("Only tracked text modifications can be discarded")
+      const hunks = patch.slice(start).replace(/\n?$/, "\n")
+      const digest = createHash("sha256").update(hunks).digest("hex")
+      // Only reverse Git's own freshly generated patch. Never execute or apply client text.
+      await run(dir, [
+        "set -eo pipefail",
+        "export GIT_LITERAL_PATHSPECS=1",
+        "file=" + sq(file),
+        'test -f "$file" && test ! -L "$file" || exit 1',
+        'git diff --cached --quiet HEAD -- "$file" || { echo "File is staged. Review it manually."; exit 1; }',
+        'tmp=$(mktemp)',
+        "trap 'rm -f \"$tmp\"' EXIT",
+        'git diff --no-ext-diff --no-textconv --no-color --no-renames -U3 -- "$file" >"$tmp"',
+        'grep -q "^index .* 100[0-7]*$" "$tmp" || { echo "Expected a modified tracked file."; exit 1; }',
+        'actual=$(sed -n "/^@@ /,\\$p" "$tmp" | sha256sum | cut -d" " -f1)',
+        'test "$actual" = ' + digest + ' || { echo "Changes differ from the reviewed patch. Refresh and review."; exit 1; }',
+        'git apply --reverse --check "$tmp"',
+        'git apply --reverse "$tmp"',
+      ].join("\n"))
+    },
     async branches(dir) {
       const sep = "\x1f"
       const out = await run(

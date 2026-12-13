@@ -8,7 +8,7 @@
 # - On a tag v*: the same, and the installer is attached to the GitHub release.
 #
 # The first push creates the packages as private: make each one public once (Package settings →
-# Change visibility), or the apps can't pull them (they build the images themselves instead).
+# Change visibility), or the apps can't pull them (normal installs require public images).
 name: windows
 
 on:
@@ -74,15 +74,53 @@ jobs:
           owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           image="ghcr.io/$owner/clank-${{ matrix.target }}"
           scope="clank-${{ matrix.target }}-${{ matrix.arch }}"
-          docker buildx build apps/clank --target "${{ matrix.target }}" --platform "linux/${{ matrix.arch }}" \
+          docker buildx build apps/clank --provenance=mode=min --target "${{ matrix.target }}" --platform "linux/${{ matrix.arch }}" \
             --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
             --label "org.opencontainers.image.version=${{ needs.version.outputs.version }}" \
             --cache-from "type=gha,scope=$scope" --cache-to "type=gha,mode=max,scope=$scope" \
-            -t "$image:${{ needs.version.outputs.version }}-${{ matrix.arch }}" --push
+            -t "$image:${GITHUB_SHA}-${{ matrix.arch }}" --push
 
   # One tag for both: Docker pulls the one for the machine's architecture.
-  manifests:
+  verify:
     needs: [version, images]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - name: Pull anonymously and inspect all release components
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$(mktemp -d)"
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          for target in gateway server egress speech; do
+            image="ghcr.io/$owner/clank-$target"
+            candidate="$image:$GITHUB_SHA-$ARCH"
+            docker pull "$candidate"
+            test "$(docker image inspect --format '{{.Architecture}}' "$candidate")" = "$ARCH"
+            case "$target" in
+              gateway) smoke="node --check /app/gateway.mjs" ;;
+              server) smoke="test -x /usr/local/bin/clank-server" ;;
+              egress) smoke="test -x /usr/local/bin/clank-egress" ;;
+              speech) smoke="test -x /opt/speech/venv/bin/python" ;;
+            esac
+            docker run --rm --network none --entrypoint /bin/sh "$candidate" -ec "$smoke"
+            raw=$(docker buildx imagetools inspect "$candidate" --raw)
+            digest=$(jq -er --arg arch "$ARCH" '.manifests[] | select(.platform.architecture == $arch and .platform.os == "linux") | .digest' <<< "$raw")
+            docker buildx imagetools inspect "$image@$digest" --raw | jq -e --arg image "$image" --arg arch "$ARCH" --arg digest "$digest" \
+              '{image:$image, architecture:$arch, digest:$digest, compressedLayerBytes:([.layers[].size] | add)}' > "$target.json"
+          done
+          jq -s --arg version "$VERSION" --arg commit "$GITHUB_SHA" '{version:$version, commit:$commit, images:.}' gateway.json server.json egress.json speech.json > "release-$VERSION-$ARCH.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ needs.version.outputs.version }}-${{ matrix.arch }}
+          path: release-*.json
+
+  manifests:
+    needs: [version, verify]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -103,11 +141,11 @@ jobs:
           owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           image="ghcr.io/$owner/clank-${{ matrix.target }}"
           v="${{ needs.version.outputs.version }}"
-          docker buildx imagetools create -t "$image:$v" -t "$image:latest" "$image:$v-amd64" "$image:$v-arm64"
+          docker buildx imagetools create -t "$image:$v" -t "$image:latest" "$image:$GITHUB_SHA-amd64" "$image:$GITHUB_SHA-arm64"
           docker buildx imagetools inspect "$image:$v"
 
   installer:
-    needs: version
+    needs: [version, manifests]
     # The Windows installer: not for the Mac and Linux branches, which only need the images.
     if: github.ref_name != 'mac' && github.ref_name != 'linux'
     runs-on: windows-2025
@@ -195,6 +233,11 @@ jobs:
         with:
           name: clank-setup-${{ needs.version.outputs.version }}
           path: windows/installer/Output/*
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: windows/installer/Output
       - name: Attach to the release
         if: github.ref_type == 'tag'
         shell: pwsh

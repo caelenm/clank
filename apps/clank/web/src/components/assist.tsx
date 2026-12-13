@@ -1,3 +1,4 @@
+import { pollVisible } from "../lib/poll"
 // Cards that help the agent get what it needs, always with the user's click:
 //   RequestCard  the agent asked (pack_request / egress_request) to install a pack or reach a host
 //   RepoCard     what this repo seems to need: packs it uses, language versions it pins (mise),
@@ -15,7 +16,7 @@ export function watchRequests() {
   started = true
   const tick = () => gateway.requests().then((r) => setRequests(r.requests), () => {})
   void tick()
-  setInterval(tick, 2500)
+  pollVisible(tick, 2500)
 }
 
 export function RequestCard(props: { sessionID: string }) {

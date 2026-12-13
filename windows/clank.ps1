@@ -132,15 +132,25 @@ function Initialize-Clank {
     $p = 8517; while (-not (Test-PortFree $p) -and $p -lt 8600) { $p += 2 }
     $config["CLANK_PORT"] = "$p"; $config["CLANK_HOST_PORT"] = "$($p + 1)"; $changed = $true
   }
+  if (-not $config["COMPOSE_PROFILES"]) {
+    $config["COMPOSE_PROFILES"] = if ($config["CLANK_VERSION"]) { "voice" } else { "core" }
+    $changed = $true
+  }
   if ($config["CLANK_VERSION"] -ne $Version) { $config["CLANK_VERSION"] = $Version; $changed = $true }
   if ($changed) { Write-ClankEnv $EnvFile $config }
   if (-not (Test-Path $FoldersFile)) { Write-ClankFoldersOverride -Grants @() -DataDir $DataDir }
   return $config
 }
 
+function Test-VoiceEnabled($config) {
+  $profiles = if ($env:COMPOSE_PROFILES) { $env:COMPOSE_PROFILES } else { $config["COMPOSE_PROFILES"] }
+  return (-not $profiles -or $profiles -match '(^|,)(voice|\*)(,|$)')
+}
+
 function Test-ImagesPresent($config) {
   $reg = if ($config["CLANK_REGISTRY"]) { $config["CLANK_REGISTRY"] } else { "ghcr.io/caelenm" }
   foreach ($n in "server", "gateway", "egress", "speech") {
+    if ($n -eq "speech" -and -not (Test-VoiceEnabled $config)) { continue }
     if ((Invoke-Docker image inspect --format "{{.Id}}" "$reg/clank-${n}:$Version").Code -ne 0) { return $false }
   }
   return $true
@@ -169,7 +179,7 @@ function Build-Images($config) {
   $checkout = Join-Path (Split-Path $PSScriptRoot -Parent) "apps\clank"
   if (-not (Test-Path (Join-Path $checkout "Dockerfile"))) { $checkout = "" }
   $out = Invoke-WithProgress "Building clank $Version on this PC (first run only, 20-40 minutes)..." {
-    param($docker, $version, $reg, $src, $log, $checkout)
+    param($docker, $version, $reg, $src, $log, $checkout, $voice)
     $ErrorActionPreference = "Continue"
     $context = $checkout
     if (-not $context) {
@@ -182,6 +192,7 @@ function Build-Images($config) {
       $context = Join-Path $src "apps\clank"
     }
     foreach ($t in "egress", "gateway", "speech", "server") {
+      if ($t -eq "speech" -and -not $voice) { continue }
       & $docker image inspect "$reg/clank-${t}:$version" *> $null
       if ($LASTEXITCODE -eq 0) { continue }
       # Twice: a build that dies because Docker Desktop restarted under it gets one more go.
@@ -193,17 +204,33 @@ function Build-Images($config) {
       }
     }
     if (-not $checkout) { Remove-Item -Recurse -Force $src -ErrorAction SilentlyContinue }
-  } @($Docker, $Version, $reg, $src, $log, $checkout)
+  } @($Docker, $Version, $reg, $src, $log, $checkout, (Test-VoiceEnabled $config))
   return $out
 }
 
 function Start-Clank {
+  $previous = Read-ClankEnv $EnvFile
+  if ($env:CLANK_ROLLBACK -eq "1") {
+    $script:Version = $previous["CLANK_PREVIOUS_VERSION"]
+    if ($Version -notmatch '^\d+\.\d+\.\d+$' -or -not (Test-ImagesPresent $previous)) { Fail "No previous cached release is available." }
+  } elseif ($previous["CLANK_VERSION"] -and $previous["CLANK_VERSION"] -ne $Version -and $previous["CLANK_VERSION"] -eq $previous["CLANK_HEALTHY_VERSION"]) {
+    $previous["CLANK_PREVIOUS_VERSION"] = $previous["CLANK_VERSION"]
+    Write-ClankEnv $EnvFile $previous
+  }
   $config = Initialize-Clank
   if (-not (Test-ImagesPresent $config)) {
-    $out = Invoke-WithProgress "Downloading clank $Version (a few GB the first time)..." {
-      param($d, $e, $f) & $d compose -p clank --env-file $e -f $f pull --quiet --ignore-pull-failures 2>&1
-    } @($Docker, $EnvFile, $ComposeFile)
+    $out = ""
+    foreach ($attempt in 1..3) {
+      $out = Invoke-WithProgress "Downloading clank $Version (attempt $attempt of 3)..." {
+        param($d, $e, $f) & $d compose -p clank --env-file $e -f $f pull 2>&1
+      } @($Docker, $EnvFile, $ComposeFile)
+      if (Test-ImagesPresent $config) { break }
+      if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
+    }
     if (-not (Test-ImagesPresent $config)) {
+      if ($env:CLANK_BUILD_FROM_SOURCE -ne "1") {
+        Fail "Could not download all images for $Version. Check registry access, disk space and Docker, then retry. To opt into a 20-40 minute local build set CLANK_BUILD_FROM_SOURCE=1 and relaunch.`n$out"
+      }
       $out += Build-Images $config
       if (-not (Test-ImagesPresent $config)) { Fail "Couldn't download or build clank:`n`n$out" }
     }
@@ -215,7 +242,7 @@ function Start-Clank {
   $url = "http://127.0.0.1:$($config['CLANK_PORT'])/manifest.webmanifest"
   $deadline = [DateTime]::Now.AddMinutes(3)
   while ([DateTime]::Now -lt $deadline) {
-    try { if ((Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200) { return $config } } catch {}
+    try { if ((Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200) { if ($config["CLANK_HEALTHY_VERSION"] -ne $Version) { $config["CLANK_HEALTHY_VERSION"] = $Version; Write-ClankEnv $EnvFile $config }; return $config } } catch {}
     Wait-Tick 1000
   }
   Fail "clank started but isn't answering. See: clank.ps1 logs gateway"

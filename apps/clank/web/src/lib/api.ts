@@ -18,9 +18,10 @@ export type Api = typeof opencode
 
 export type Rates = { input: number; output: number; cacheRead: number; cacheWrite: number }
 export type ModelMode = "build" | "plan" | "auto"
-export type EndpointModel = { id: string; name: string; context: number; output: number; modes?: ModelMode[]; rates?: Rates; vision?: boolean; visionSource?: "endpoint" | "guess" | "learned"; ratesSource?: "endpoint" }
+type ModelCapabilities = { tools?: boolean; parallel?: boolean; structured?: boolean; helperPriceUncertain?: boolean }
+export type EndpointModel = ModelCapabilities & { id: string; name: string; context: number; output: number; modes?: ModelMode[]; rates?: Rates; vision?: boolean; visionSource?: "endpoint" | "guess" | "learned"; ratesSource?: "endpoint" }
 /** What an endpoint's metadata says about a model (no model call): see gateway/modelinfo.mjs. */
-export type ModelFacts = { vision?: boolean; visionSource?: "endpoint" | "guess" | "learned"; context?: number; output?: number; rates?: Rates; ratesSource?: "endpoint" }
+export type ModelFacts = ModelCapabilities & { vision?: boolean; visionSource?: "endpoint" | "guess" | "learned"; context?: number; output?: number; rates?: Rates; ratesSource?: "endpoint" }
 export type Endpoint = {
   id: string
   providerID: string
@@ -28,10 +29,22 @@ export type Endpoint = {
   baseURL: string
   /** "self": on your own hardware (green); "remote": someone else's service (yellow). */
   hosting?: "self" | "remote"
+  /** Input token efficiency mode (patches/0011): for APIs that bill input tokens and give output away. */
+  efficiency?: boolean
+  localProfile?: "auto" | "light" | "balanced" | "fast"
+  savingsMode?: "background" | "high" | "max"
+  helperMaxOutput?: number
+  compactor?: string
+  helperApproval?: string
+  helperPricing?: "free" | "metadata"
+  /** What each model took in place of earlier steps' reasoning, asked by the gateway. */
+  replay?: Record<string, Replay>
   headers: Record<string, string>
   models: EndpointModel[]
   hasKey: boolean
 }
+export type Replay = { mode: "empty" | "placeholder" | "full"; reason: string; at?: string }
+export type ReplayResult = (Replay & { model: string }) | { model: string; error: string }
 export type Remote = {
   id: string
   type: "github" | "gitea" | "generic"
@@ -82,7 +95,7 @@ export type Settings = {
   workspace: string
   tts?: { provider: "off" | "builtin" | "external"; voice: string; speed: number; baseURL: string; model: string; externalVoice: string; hasKey: boolean }
   personalization?: { name: string; avatar?: string; useMemories: boolean; agentMemories: boolean }
-  subagents?: { enabled: boolean; max: number; model: string }
+  subagents?: { enabled: boolean; max: number; model: string; explore?: string; reviewer?: string }
   search?: { provider: "builtin" | "searxng"; searxngURL: string; chosen?: boolean }
   /** The Windows or Mac app (local sign-in instead of Umbrel's). */
   desktop?: boolean
@@ -100,6 +113,8 @@ export type Settings = {
     budget?: number
     /** Most input tokens all the steps of one prompt to a remote endpoint may use (patches/0009); 0 = off. */
     promptBudget?: number
+    /** A self-hosted model ("<providerID>/<model>") that reads big tool results and runs explore in efficiency mode. */
+    reader?: string
   }
   /** A weekly input-token allowance to show spending against (0 = none), and the UTC weekday it resets on. */
   usage?: { weeklyCap: number; resetDay: number }
@@ -110,13 +125,20 @@ export type Settings = {
 }
 /** Input tokens spent on remote endpoints, from the gateway's tally of the model calls it relays. */
 export type TokenTotals = { input: number; output: number; cached: number; requests: number }
+/** Where input went: system prompt and tool schemas, the conversation, earlier reasoning sent back, tool results. */
+export type InputBreakdown = { fixed: number; conversation: number; reasoning: number; toolResults: number }
+export type TokenRequest = { at: number; providerID: string; model?: string; local: boolean; input: number; output: number; cached: number; savings?: { avoided: number; wait: number; reason?: string }; breakdown?: InputBreakdown }
 export type TokenSummary = {
+  remoteInputIncludingHelpers?: number
+  calls?: { providerID: string; session?: string; firstByte?: number; estimatedUSD?: number; model?: string; role: string; input: number; output: number; requests: number; avoided: number; wait: number; elapsed: number; queue: number; cost?: number }[]
   today: TokenTotals
-  week: TokenTotals & { since: string }
+  week: TokenTotals & { since: string; breakdown?: InputBreakdown }
   weeklyCap: number
   /** This week's input over the allowance, when there is one. */
   share?: number
-  last?: { at: number; providerID: string; model?: string; local: boolean; input: number; output: number; cached: number }
+  last?: TokenRequest
+  /** The last request to a remote endpoint (the reader's calls come between them). */
+  lastRemote?: TokenRequest
   days: { day: string; input: number; output: number; requests: number }[]
 }
 export type InstalledSkill = { plugin: string; pluginTitle: string; name: string; description: string }
@@ -185,8 +207,10 @@ export type SpeechModel = {
   note?: string
 }
 export type SpeechModels = {
+  // Local voice is an optional desktop component.
   models: SpeechModel[]
   service: {
+    optional?: boolean
     ok: boolean
     loaded?: string[]
     active?: string[]
@@ -366,6 +390,7 @@ export const gateway = {
   setCompaction: (s: Partial<NonNullable<Settings["compaction"]>>) => call<Settings>("PUT", "/compaction", s),
   testSearch: (url: string) => call<{ ok: boolean; results: number }>("POST", "/search/test", { url }),
   setUi: (u: Partial<NonNullable<Settings["ui"]>>) => call<Settings>("PUT", "/ui", u),
+  instructions: (id: string) => call<{ paths: string[] }>("GET", "/instructions/" + encodeURIComponent(id)),
   doctor: () => call<{ rows: DoctorRow[] }>("GET", "/doctor"),
   setPreferences: (p: { newBranchPerSession?: boolean; worktreePerSession?: boolean }) => call<Settings>("PUT", "/preferences", p),
   /** A new Code session's own git worktree, on a new branch oc/<name> (gateway/server-api.mjs). */
@@ -386,8 +411,10 @@ export const gateway = {
   endpointModels: (e: { endpointId?: string; baseURL?: string; apiKey?: string; headers?: Record<string, string> }) =>
     call<{ models: string[]; info?: Record<string, ModelFacts> }>("POST", "/endpoint/models", e),
   refreshModelInfo: () => call<Settings>("POST", "/endpoints/refresh-info"),
+  /** Efficiency mode: ask a saved endpoint what it takes in place of earlier steps' reasoning. */
+  replay: (endpointId: string) => call<{ results: ReplayResult[]; settings: Settings }>("POST", "/endpoint/replay", { endpointId }),
   testEndpoint: (e: { endpointId?: string; model: string; baseURL?: string; apiKey?: string; headers?: Record<string, string> }) =>
-    call<{ ok: boolean; toolCall?: { name: string }; reply?: string; reportsCost: boolean; ms: number }>(
+    call<{ ok: boolean; toolCall?: { name: string }; reply?: string; reportsCost: boolean; ms: number; replay?: ReplayResult }>(
       "POST",
       "/endpoint/test",
       e,
@@ -423,6 +450,8 @@ export const gateway = {
   workspace: () => call<{ root: string; repos: WorkspaceRepo[] }>("GET", "/workspace"),
   clone: (url: string) => call<{ dir: string; output: string }>("POST", "/workspace/clone", { url }),
   init: (name: string) => call<{ dir: string; output: string }>("POST", "/workspace/init", { name }),
+  discardReviewed: (sessionID: string, file: string, patch: string) =>
+    call<{ ok: boolean }>("POST", "/git/discard-reviewed", { sessionID, file, patch }),
   branches: (dir: string) => call<Branches>("GET", `/git/branches?dir=${encodeURIComponent(dir)}`),
   checkout: (b: { dir: string; branch: string; create?: boolean; from?: string; stash?: boolean }) =>
     call<{ output: string; branches: Branches }>("POST", "/git/checkout", b),

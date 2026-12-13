@@ -85,6 +85,7 @@ services:
       CLANK_SERVER_URL: http://clank-server:4096
       CLANK_EGRESS_HOST: clank-egress
       CLANK_PROXY_HOST: ""
+      CLANK_PROFILES: "${COMPOSE_PROFILES:-core}"
       CLANK_SPEECH_URL: http://clank-speech:8000
       CLANK_MEM_LIMIT: ${CLANK_MEM_LIMIT:-4g}
       CLANK_CPUS: "${CLANK_CPUS:-2}"
@@ -214,6 +215,7 @@ services:
         aliases: [clank-egress]
 
   speech:
+    profiles: [voice]
     <<: *hardening
     image: ${CLANK_REGISTRY:-ghcr.io/caelenm}/clank-speech:${CLANK_VERSION:?}
     container_name: clank-speech

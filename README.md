@@ -29,9 +29,15 @@ Linux.
   open formats (OpenDocument `.odt`, `.odp` and `.ods`, plus PDF and LaTeX). It renders each page
   and checks it before handing the file over. No subscription is needed to open what it makes.
 - **Answers questions.** Chat mode is for everything else, with web search when you want it.
-- **Listens and talks.** Speech-to-text and text-to-speech run locally. Your voice never leaves the
-  box.
+- **Listens and talks.** Optional built-in speech recognition and synthesis run locally.
 - **Goes where you go.** Install it on your phone as an app and pick up any session where you left it.
+
+## Model setup and input costs
+
+Start with a connection preset in **Settings → Model endpoints** or enter an OpenAI-compatible URL.
+Use a local context profile to limit the working window. For APIs that bill by input, try
+[the three savings levels](docs/efficiency.md). A second model is optional. Clank asks for explicit
+approval before sending code or task excerpts to an optional compactor.
 
 ## Why clank
 
@@ -74,6 +80,25 @@ The desktop installers set up Docker if needed and add clank to your apps. On a 
 [windows/](windows/README.md), [mac/](mac/README.md), [linux/](linux/README.md) and
 [docker/](docker/README.md).
 
+### Local voice
+
+Fresh desktop and Docker installs skip the speech image. Upgrades from earlier versions keep it enabled.
+To install it, change `COMPOSE_PROFILES=core` to `COMPOSE_PROFILES=voice` in Clank's `.env`,
+restart through the launcher, then download a model under **Settings → Voice**.
+Keep this file private because it also contains credentials.
+
+| Platform | Settings file |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\Clank\.env` |
+| macOS | `~/Library/Application Support/Clank/.env` |
+| Linux | `~/.local/share/clank/.env` or `$XDG_DATA_HOME/clank/.env` |
+| Docker | `docker/.env` beside the launcher |
+
+Umbrel still includes the speech service.
+
+Desktop and Docker host installs try the prebuilt images three times. For a deliberate source
+build, set `CLANK_BUILD_FROM_SOURCE=1` in the launcher environment. Umbrel builds its own images.
+
 ## Update and uninstall
 
 **Update:** run the install command again. On a Docker host, run `./clank.sh update` in
@@ -87,7 +112,13 @@ The desktop installers set up Docker if needed and add clank to your apps. On a 
 
 Folders you shared are never touched, and Docker stays installed.
 
+If an upgrade fails, set `CLANK_ROLLBACK=1` for one launch to select the previous recorded
+healthy image version when still cached. Remove it to retry the current release. This changes
+the running images only. Keep backups of data before upgrading.
+
 ## Contributing
+
+See [developer setup and release checks](CONTRIBUTING.md) and [the roadmap](docs/roadmap.md).
 
 Edit `main`. The `umbrel`, `windows`, `mac` and `linux` branches are downstreams: when CI passes
 on `main`, [downstream.yml](.github/workflows/downstream.yml) merges it into each of them. Files

@@ -1,7 +1,6 @@
 # clank on Linux: the scripts (shared with the Mac app), then a real install on a fresh Ubuntu
 # runner, as a user would do it: linux/get.sh, with Docker Engine, a systemd user session and no
-# desktop. The images are pulled from GHCR when windows.yml has pushed this version, else built
-# here (the fallback users get too).
+# desktop. Wait for the release pipeline to publish both architectures before installing.
 name: linux
 
 on:
@@ -55,6 +54,18 @@ jobs:
           XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user is-system-running || true
           docker version --format 'Docker {{.Server.Version}}'
           sudo apt-get install -y -qq desktop-file-utils >/dev/null
+      - name: Wait for the prebuilt release
+        timeout-minutes: 90
+        run: |
+          set -eu
+          version=$(tr -d '[:space:]' < mac/VERSION)
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          for service in gateway server egress speech; do
+            until docker buildx imagetools inspect "ghcr.io/$owner/clank-$service:$version" >/dev/null 2>&1; do
+              echo "Waiting for clank-$service:$version"
+              sleep 30
+            done
+          done
       - name: Install with get.sh (this branch)
         env:
           CLANK_BRANCH: ${{ github.ref_name }}

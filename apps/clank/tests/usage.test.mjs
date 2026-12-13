@@ -76,10 +76,13 @@ test("usage: weekStart picks the latest reset day on or before now", () => {
 test("usage: the sandbox port counts chat completions it relays, and only those", async () => {
   const records = []
   const usage = { record: (r) => records.push(r) }
-  const fetchImpl = async (url) =>
-    String(url).endsWith("/chat/completions")
+  // Like a real endpoint, it reads the whole request before it answers.
+  const fetchImpl = async (url, init) => {
+    if (init?.body) await new Response(init.body).text()
+    return String(url).endsWith("/chat/completions")
       ? new Response('data: {"model":"m","choices":[],"usage":{"prompt_tokens":4321,"completion_tokens":7}}\n\ndata: [DONE]\n\n', { headers: { "content-type": "text/event-stream" } })
       : new Response('{"data":[{"id":"m"}]}', { headers: { "content-type": "application/json" } })
+  }
   const settings = {
     endpoints: () => [{ id: "or", providerID: "clank-or", baseURL: "https://api.example.com/v1" }],
     apiKey: () => "k",
@@ -96,10 +99,24 @@ test("usage: the sandbox port counts chat completions it relays, and only those"
       req.on("error", reject)
       req.end(body)
     })
-  const streamed = await call("/llm/clank-or/chat/completions", "POST", "{}")
+  const request = {
+    model: "m",
+    tools: [{ type: "function", function: { name: "read", parameters: {} } }],
+    messages: [
+      { role: "system", content: "s".repeat(700) },
+      { role: "user", content: "u".repeat(350) },
+      { role: "assistant", content: "", reasoning_content: "r".repeat(1400), tool_calls: [{ id: "1", type: "function", function: { name: "read", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "1", content: "t".repeat(3500) },
+    ],
+  }
+  const streamed = await call("/llm/clank-or/chat/completions", "POST", JSON.stringify(request))
   assert.match(streamed, /prompt_tokens/)
   await call("/llm/clank-or/models")
   proxy.close()
   assert.equal(records.length, 1)
-  assert.deepEqual(records[0], { providerID: "clank-or", model: "m", local: false, usage: { input: 4321, output: 7, cached: 0 } })
+  const { breakdown, ...rest } = records[0]
+  assert.deepEqual(rest, { providerID: "clank-or", model: "m", local: false, usage: { input: 4321, output: 7, cached: 0 } })
+  // Where the input went, scaled to the endpoint's own count.
+  assert.equal(breakdown.fixed + breakdown.conversation + breakdown.reasoning + breakdown.toolResults, 4321)
+  assert.ok(breakdown.toolResults > breakdown.reasoning && breakdown.reasoning > breakdown.fixed && breakdown.fixed > breakdown.conversation, JSON.stringify(breakdown))
 })
