@@ -977,10 +977,34 @@ async function handleSpeak(req, res) {
   }
 }
 
+// A fixed request marker in gateway-only state. Launchers read it on the
+// next start. No host filesystem paths or container engine access in the UI.
+const docsRequest = path.join(env.CLANK_STATE_DIR ?? "/state", "install-documents")
+route("GET", /^\/clank\/api\/components\/documents$/, () => ({
+  installed: env.CLANK_SERVER_IMAGE !== "server-core", pending: fs.existsSync(docsRequest),
+}))
+route("POST", /^\/clank\/api\/components\/documents$/, () => {
+  if (env.CLANK_SERVER_IMAGE !== "server-core" || settings.get().offline) throw new UserError("Enable internet access to install TeX.", 400)
+  fs.writeFileSync(docsRequest, "documents", { mode: 0o600 })
+  return { pending: true }
+})
+if (env.CLANK_SERVER_IMAGE === "server") {
+  try { fs.unlinkSync(docsRequest) } catch {}
+}
+const voiceRequest = path.join(env.CLANK_STATE_DIR ?? "/state", "install-voice")
+route("POST", /^\/clank\/api\/components\/voice$/, () => {
+  if (!env.CLANK_PROFILES || settings.get().offline) throw new UserError("Enable internet access before requesting local speech.", 400)
+  fs.writeFileSync(voiceRequest, "voice", { mode: 0o600 })
+  return { pending: true }
+})
+if (env.CLANK_PROFILES?.split(",").includes("voice")) {
+  try { fs.unlinkSync(voiceRequest) } catch {}
+}
+
 // Local speech models: list (with download progress), download, remove.
 route("GET", /^\/clank\/api\/speech\/models$/, async () => {
   if (env.CLANK_PROFILES && !env.CLANK_PROFILES.split(",").some(p => p === "voice" || p === "*")) {
-    return { models: speechModels.list(), service: { ok: false, optional: true, error: "Local speech is optional. Set COMPOSE_PROFILES=voice in Clank's .env and restart Clank to install it." } }
+    return { models: speechModels.list(), service: { ok: false, optional: true, pending: fs.existsSync(voiceRequest), error: "The local speech service needs an additional image download." } }
   }
   const service = await speech.models().then(
     (r) => ({

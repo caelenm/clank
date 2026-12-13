@@ -14,7 +14,7 @@ import { AgentsPage, SearchPage } from "./agents"
 import { PluginsPage } from "./plugins"
 import { FoldersPage } from "./folders"
 import type { ContextStrategy, EgressMode } from "../lib/api"
-import { guessHosting, hostingMark } from "../lib/hosting"
+import { guessHosting, hostingMark, presets } from "../lib/hosting"
 
 type Page = "folders" | "endpoint" | "git" | "personalization" | "agents" | "plugins" | "search" | "internet" | "permissions" | "usage" | "voice" | "tools" | "packs" | "doctor"
 const [page, setPage] = createSignal<Page>()
@@ -153,13 +153,6 @@ function EndpointPage() {
     if (!d || !e.baseURL || !d.baseURL) return ""
     return JSON.stringify([e.baseURL.replace(/\/+$/, ""), e.hosting, d.baseURL.replace(/\/+$/, ""), d.hosting, e.compactor, e.helperPricing])
   }
-  const presets = [
-    ["Ollama", "http://host.docker.internal:11434/v1"],
-    ["LM Studio", "http://host.docker.internal:1234/v1"],
-    ["llama.cpp", "http://host.docker.internal:8080/v1"],
-    ["vLLM", "http://host.docker.internal:8000/v1"],
-    ["OpenRouter", "https://openrouter.ai/api/v1"],
-  ]
   function addEndpoint() {
     const used = new Set(form.endpoints.map((e) => e.id))
     let n = form.endpoints.length + 2
@@ -1419,7 +1412,7 @@ function TokenAllowance() {
                   {row.estimatedUSD !== undefined ? " · estimated input savings $" + row.estimatedUSD.toFixed(5) : ""}
                   {row.cost !== undefined ? " · reported $" + row.cost.toFixed(5) : ""}
                   {row.role === "compactor" ? " · " + row.elapsed + " ms running · " + row.queue + " ms queued" :
-                    " · estimated " + formatTokens(row.avoided) + " input saved after trimming (" + Math.round(100 * row.avoided / Math.max(1, row.input + row.avoided)) + "%) · " + row.wait + " ms waiting"}
+                    " · estimated " + formatTokens(row.avoided) + " input saved (" + Math.round(100 * row.avoided / Math.max(1, row.input + row.avoided)) + "%) · " + formatTokens(row.trimmed ?? 0) + " by OpenCode · " + formatTokens(row.avoided - (row.trimmed ?? 0)) + " by gateway · " + row.wait + " ms waiting"}
                 </span>
               </div>}</For>
               <span class="hint">All remote input including helpers · {formatTokens(t().remoteInputIncludingHelpers ?? t().week.input)}. Compactor usage is separate from the primary remote allowance. {t().lastRemote?.savings?.reason}</span>

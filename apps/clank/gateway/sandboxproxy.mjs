@@ -30,7 +30,7 @@ import { inputBreakdown, requestCopy } from "./efficiency.mjs"
 
 const HOP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authorization", "transfer-encoding", "upgrade", "te", "trailer", "host", "content-length"])
 // Never forwarded from the sandbox: credentials are the gateway's to add.
-const DROP = new Set([...HOP, "authorization", "cookie", "x-api-key", "api-key"])
+const DROP = new Set([...HOP, "x-clank-trimmed-input", "authorization", "cookie", "x-api-key", "api-key"])
 
 /** git's smart HTTP and Git LFS, relative to the remote's URL (owner/repo(.git)/...). */
 export function gitPathAllowed(rest, search) {
@@ -170,6 +170,14 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, s
             const changed = adapt && adaptLocalRequest(r.endpoint, payload)
             savings = await compactor.prepare(r.endpoint, payload, controller.signal, session)
             if (changed || savings.avoided) raw = Buffer.from(JSON.stringify(payload))
+            const trimmed = Number(req.headers["x-clank-trimmed-input"])
+            if (r.endpoint.efficiency && Number.isSafeInteger(trimmed) && trimmed > 0 && trimmed <= 10000000) {
+              savings.trimmed = trimmed
+              savings.avoided += trimmed
+              const model = r.endpoint.models?.find(m => m.id === payload.model)
+              if (endpointHosting(r.endpoint) !== "self" && model?.ratesSource === "endpoint" && Number.isFinite(model.rates?.input))
+                savings.estimatedUSD = savings.avoided * model.rates.input / 1e6
+            }
           } catch { /* Invalid or unsupported requests pass through unchanged. */ }
           input = Readable.from([raw])
         }

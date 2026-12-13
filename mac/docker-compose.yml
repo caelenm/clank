@@ -83,6 +83,7 @@ services:
       CLANK_SERVER_URL: http://clank-server:4096
       CLANK_EGRESS_HOST: clank-egress
       CLANK_PROXY_HOST: ""
+      CLANK_SERVER_IMAGE: ${CLANK_SERVER_IMAGE:-server}
       CLANK_PROFILES: "${COMPOSE_PROFILES:-core}"
       CLANK_SPEECH_URL: http://clank-speech:8000
       CLANK_MEM_LIMIT: ${CLANK_MEM_LIMIT:-4g}
@@ -108,7 +109,7 @@ services:
 
   server:
     <<: *hardening
-    image: ${CLANK_REGISTRY:-ghcr.io/caelenm}/clank-server:${CLANK_VERSION:?}
+    image: ${CLANK_REGISTRY:-ghcr.io/caelenm}/clank-${CLANK_SERVER_IMAGE:-server}:${CLANK_VERSION:?}
     container_name: clank-server
     depends_on:
       init: { condition: service_completed_successfully }
@@ -151,7 +152,7 @@ services:
   # /opt/packages, the workspace or anything else the agent can write.
   mcp:
     <<: *hardening
-    image: ${CLANK_REGISTRY:-ghcr.io/caelenm}/clank-server:${CLANK_VERSION:?}
+    image: ${CLANK_REGISTRY:-ghcr.io/caelenm}/clank-${CLANK_SERVER_IMAGE:-server}:${CLANK_VERSION:?}
     container_name: clank-mcp
     init: true
     depends_on:

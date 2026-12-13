@@ -114,15 +114,64 @@ pair() {
   say "Run ./clank.sh pair again for a new link, on another device or when this one expires."
 }
 
+# Compare the local repository digest with the registry's multi-arch index.
+# Pin successful checks per version so offline restarts need no registry.
+verify_images() {
+  local target reg name key pin digest refs
+  reg=$(registry)
+  for target in $TARGETS; do
+    name="$reg/clank-$target"
+    key="CLANK_PIN_${target//-/_}_${VERSION//./_}"
+    pin=$(env_get "$key")
+    refs=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$name:$VERSION") || return 1
+    if [ -z "$refs" ] && [ "${CLANK_BUILD_FROM_SOURCE:-0}" = 1 ]; then continue; fi
+    if [ -z "$pin" ]; then
+      digest=$(docker buildx imagetools inspect "$name:$VERSION" 2>/dev/null | awk '$1=="Digest:" && !seen++ {print $2}') || return 1
+      [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+      pin="$name@$digest"
+    fi
+    printf '%s\n' "$refs" | grep -Fxq "$pin" || return 1
+    [ "$(env_get "$key")" = "$pin" ] || env_set "$key" "$pin"
+  done
+}
+
+recover_start() {
+  local healthy
+  healthy=$(env_get CLANK_HEALTHY_VERSION)
+  if [ "${CLANK_ROLLBACK:-0}" != 1 ] && [ -n "$healthy" ] && [ "$healthy" != "$VERSION" ] &&
+      [ "$healthy" = "$(env_get CLANK_PREVIOUS_VERSION)" ]; then
+    say "Startup failed for $VERSION. Restoring the last healthy release $healthy."
+    CLANK_ROLLBACK=1 up
+    return
+  fi
+  fail "$1"
+}
+
 up() {
   local previous
   previous=$(env_get CLANK_VERSION)
   local profiles
   profiles=${COMPOSE_PROFILES:-$(env_get COMPOSE_PROFILES)}
   if [ -z "$profiles" ] && [ -n "$previous" ]; then profiles=voice; fi
+  if [ "$profiles" = core ] && [ -n "$previous" ] && [ "${CLANK_ROLLBACK:-0}" != 1 ] &&
+    docker cp clank-gateway:/state/install-voice - >/dev/null 2>&1; then
+    profiles=voice
+    env_set COMPOSE_PROFILES voice
+  fi
+  local server_image
+  server_image=$(env_get CLANK_SERVER_IMAGE)
+  if [ -z "$server_image" ]; then
+    if [ -z "$previous" ]; then server_image=server-core; else server_image=server; fi
+    env_set CLANK_SERVER_IMAGE "$server_image"
+  fi
+  if [ "$server_image" = server-core ] && [ "${CLANK_ROLLBACK:-0}" != 1 ] &&
+    docker cp clank-gateway:/state/install-documents - >/dev/null 2>&1; then
+    server_image=server
+    env_set CLANK_SERVER_IMAGE server
+  fi
   case ",$profiles," in
-    *,voice,*|*,\*,*) TARGETS="server gateway egress speech" ;;
-    *) TARGETS="server gateway egress" ;;
+    *,voice,*|*,\*,*) TARGETS="$server_image gateway egress speech" ;;
+    *) TARGETS="$server_image gateway egress" ;;
   esac
   if [ "${CLANK_ROLLBACK:-0}" = 1 ]; then
     VERSION=$(env_get CLANK_PREVIOUS_VERSION)
@@ -146,11 +195,21 @@ up() {
       build_images
     fi
   fi
-  compose up -d --remove-orphans
-  say "clank $VERSION is running on port $(env_get CLANK_PORT)."
-  if command -v curl >/dev/null && curl -fsS --retry 10 --retry-connrefused --retry-delay 2 -m 3 -o /dev/null "http://127.0.0.1:$(env_get CLANK_PORT)/manifest.webmanifest"; then
-    env_set CLANK_HEALTHY_VERSION "$VERSION"
+  verify_images || { recover_start "Image digest verification failed. Check registry access and Docker Buildx."; return; }
+  if ! compose up -d --remove-orphans; then recover_start "Could not start clank."; return; fi
+  if command -v curl >/dev/null; then
+    curl -fsS --retry 20 --retry-connrefused --retry-delay 2 -m 3 -o /dev/null "http://127.0.0.1:$(env_get CLANK_PORT)/manifest.webmanifest" ||
+      { recover_start "Gateway did not become healthy."; return; }
+  else
+    local ready=0
+    for attempt in {1..45}; do
+      if docker exec clank-gateway node -e 'require("http").get({host:"127.0.0.1",port:8080,path:"/manifest.webmanifest",headers:{Host:"localhost:"+process.argv[1]},timeout:3000},r=>process.exit(r.statusCode===200?0:1)).on("timeout",()=>process.exit(1)).on("error",()=>process.exit(1))' "$(env_get CLANK_PORT)"; then ready=1; break; fi
+      sleep 1
+    done
+    [ "$ready" = 1 ] || { recover_start "Gateway did not become healthy."; return; }
   fi
+  env_set CLANK_HEALTHY_VERSION "$VERSION"
+  say "clank $VERSION is running on port $(env_get CLANK_PORT)."
   # The gateway takes a moment to write its state folder.
   local i; for i in 1 2 3 4 5 6 7 8 9 10; do docker exec clank-gateway true >/dev/null 2>&1 && break; sleep 1; done
   pair

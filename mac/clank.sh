@@ -160,6 +160,39 @@ build_images() {
   done
 }
 
+# Compare the local repository digest with the registry's multi-arch index.
+# Pin successful checks per version so offline restarts need no registry.
+verify_images() {
+  local target reg name key pin digest refs
+  reg=$(registry)
+  for target in $TARGETS; do
+    name="$reg/clank-$target"
+    key="CLANK_PIN_${target//-/_}_${VERSION//./_}"
+    pin=$(clank_env_get "$key")
+    refs=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$name:$VERSION") || return 1
+    if [ -z "$refs" ] && [ "${CLANK_BUILD_FROM_SOURCE:-0}" = 1 ]; then continue; fi
+    if [ -z "$pin" ]; then
+      digest=$(docker buildx imagetools inspect "$name:$VERSION" 2>/dev/null | awk '$1=="Digest:" && !seen++ {print $2}') || return 1
+      [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+      pin="$name@$digest"
+    fi
+    printf '%s\n' "$refs" | grep -Fxq "$pin" || return 1
+    [ "$(clank_env_get "$key")" = "$pin" ] || clank_env_set "$key" "$pin"
+  done
+}
+
+recover_start() {
+  local healthy
+  healthy=$(clank_env_get CLANK_HEALTHY_VERSION)
+  if [ "${CLANK_ROLLBACK:-0}" != 1 ] && [ -n "$healthy" ] && [ "$healthy" != "$VERSION" ] &&
+      [ "$healthy" = "$(clank_env_get CLANK_PREVIOUS_VERSION)" ]; then
+    say "Startup failed for $VERSION. Restoring the last healthy release $healthy."
+    CLANK_ROLLBACK=1 start_clank
+    return
+  fi
+  fail "$1"
+}
+
 start_clank() {
   local port
   local previous
@@ -167,9 +200,25 @@ start_clank() {
   local profiles
   profiles=${COMPOSE_PROFILES:-$(clank_env_get COMPOSE_PROFILES)}
   if [ -z "$profiles" ] && [ -n "$previous" ]; then profiles=voice; fi
+  if [ "$profiles" = core ] && [ -n "$previous" ] && [ "${CLANK_ROLLBACK:-0}" != 1 ] &&
+    docker cp clank-gateway:/state/install-voice - >/dev/null 2>&1; then
+    profiles=voice
+    clank_env_set COMPOSE_PROFILES voice
+  fi
+  local server_image
+  server_image=$(clank_env_get CLANK_SERVER_IMAGE)
+  if [ -z "$server_image" ]; then
+    if [ -z "$previous" ]; then server_image=server-core; else server_image=server; fi
+    clank_env_set CLANK_SERVER_IMAGE "$server_image"
+  fi
+  if [ "$server_image" = server-core ] && [ "${CLANK_ROLLBACK:-0}" != 1 ] &&
+    docker cp clank-gateway:/state/install-documents - >/dev/null 2>&1; then
+    server_image=server
+    clank_env_set CLANK_SERVER_IMAGE server
+  fi
   case ",$profiles," in
-    *,voice,*|*,\*,*) TARGETS="server gateway egress speech" ;;
-    *) TARGETS="server gateway egress" ;;
+    *,voice,*|*,\*,*) TARGETS="$server_image gateway egress speech" ;;
+    *) TARGETS="$server_image gateway egress" ;;
   esac
   if [ "${CLANK_ROLLBACK:-0}" = 1 ]; then
     VERSION=$(clank_env_get CLANK_PREVIOUS_VERSION)
@@ -193,8 +242,9 @@ start_clank() {
       images_present || fail "Couldn't download or build clank. See $LOG"
     fi
   fi
+  verify_images || { recover_start "Image digest verification failed. Check registry access and Docker Buildx."; return; }
   say "Starting clank..."
-  compose up -d --remove-orphans >>"$LOG" 2>&1 || fail "clank didn't start. See $LOG"
+  compose up -d --remove-orphans >>"$LOG" 2>&1 || { recover_start "clank didn't start. See $LOG"; return; }
   # Ready when the gateway serves its UI (it answers 503 until it has found the sandbox).
   port=$(clank_env_get CLANK_PORT)
   for _ in $(seq 180); do
@@ -204,7 +254,7 @@ start_clank() {
     }
     sleep 1
   done
-  fail "clank started but isn't answering. See: clank.sh logs gateway"
+  recover_start "clank started but isn't answering. See: clank.sh logs gateway"
 }
 
 # ---------------------------------------------------------------------------------------------

@@ -562,7 +562,7 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
                       </dd>
                       <Show when={w().lastRemote?.savings}>{(s) => <>
                         <dt>Last remote call · estimated savings</dt>
-                        <dd>{formatTokens(s().avoided)} input after trimming · {s().wait} ms waiting {s().reason}</dd>
+                        <dd>{formatTokens(s().avoided)} total input avoided · {s().wait} ms waiting {s().reason}</dd>
                       </>}</Show>
                       <Show when={w().lastRemote?.breakdown}>
                         {(b) => (

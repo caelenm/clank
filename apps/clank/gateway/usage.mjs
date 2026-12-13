@@ -152,6 +152,7 @@ export function createUsage({ stateDir, now = () => Date.now(), log = console })
         row.output += usage.output
         row.requests++
         row.avoided += savings?.avoided ?? 0
+        row.trimmed = (row.trimmed ?? 0) + (savings?.trimmed ?? 0)
         row.wait += savings?.wait ?? 0
         if (savings?.estimatedUSD !== undefined) row.estimatedUSD = (row.estimatedUSD ?? 0) + savings.estimatedUSD
         row.elapsed += elapsed

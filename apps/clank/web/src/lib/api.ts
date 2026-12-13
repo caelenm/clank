@@ -131,7 +131,7 @@ export type InputBreakdown = { fixed: number; conversation: number; reasoning: n
 export type TokenRequest = { at: number; providerID: string; model?: string; local: boolean; input: number; output: number; cached: number; savings?: { avoided: number; wait: number; reason?: string }; breakdown?: InputBreakdown }
 export type TokenSummary = {
   remoteInputIncludingHelpers?: number
-  calls?: { providerID: string; session?: string; firstByte?: number; firstToken?: number; timed?: number; estimatedUSD?: number; model?: string; role: string; input: number; output: number; requests: number; avoided: number; wait: number; elapsed: number; queue: number; cost?: number }[]
+  calls?: { providerID: string; session?: string; firstByte?: number; trimmed?: number; firstToken?: number; timed?: number; estimatedUSD?: number; model?: string; role: string; input: number; output: number; requests: number; avoided: number; wait: number; elapsed: number; queue: number; cost?: number }[]
   today: TokenTotals
   week: TokenTotals & { since: string; breakdown?: InputBreakdown }
   weeklyCap: number
@@ -212,6 +212,7 @@ export type SpeechModels = {
   models: SpeechModel[]
   service: {
     optional?: boolean
+    pending?: boolean
     ok: boolean
     loaded?: string[]
     active?: string[]
@@ -424,6 +425,9 @@ export const gateway = {
   saveStt: (s: { provider: Settings["stt"]["provider"]; baseURL?: string; model?: string; apiKey?: string }) => call<Settings>("PUT", "/stt", s),
   saveTts: (t: Partial<NonNullable<Settings["tts"]>> & { apiKey?: string }) => call<Settings>("PUT", "/tts", t),
   ttsVoices: () => call<{ default: string; voices: { id: string; name: string }[] }>("GET", "/tts/voices"),
+  documents: () => call<{installed:boolean; pending:boolean}>("GET", "/components/documents"),
+  installDocuments: () => call<{pending:boolean}>("POST", "/components/documents", {}),
+  installVoice: () => call<{pending:boolean}>("POST", "/components/voice", {}),
   speechModels: () => call<SpeechModels>("GET", "/speech/models"),
   downloadSpeechModel: (id: string) => call<{ models: SpeechModel[] }>("POST", `/speech/models/${id}/download`),
   removeSpeechModel: (id: string) => call<{ models: SpeechModel[] }>("DELETE", `/speech/models/${id}`),

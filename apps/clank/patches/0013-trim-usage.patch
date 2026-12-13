@@ -1,0 +1,35 @@
+diff --git a/packages/core/src/plugin/context-trim.ts b/packages/core/src/plugin/context-trim.ts
+--- a/packages/core/src/plugin/context-trim.ts
++++ b/packages/core/src/plugin/context-trim.ts
+@@ -15,2 +15,3 @@
++import { trimmedInputs } from "../session/clank-savings.js"
+ import { SystemPart, ToolFailure } from "@opencode/ai/effect"
+ import { define, type Context } from "@opencode/plugin/effect/plugin"
+@@ -160,3 +161,9 @@
+         // Edit in place: the request is built from this array.
++        if (efficient) {
++          const sizeOf = (messages: typeof original | ReadonlyArray<(typeof original)[number]>) =>
++            messages.reduce((total, message) => total + ContextTrim.messageTokens(message), 0)
++          const avoided = sizeOf(original) - sizeOf(replayed ?? out.messages)
++          if (avoided > 0) trimmedInputs.set(event.messages, avoided)
++        }
+         event.messages.splice(0, event.messages.length, ...(replayed ?? out.messages))
+       }).pipe(Effect.catch(() => Effect.void)),
+diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/session/model-request.ts
+--- a/packages/core/src/session/model-request.ts
++++ b/packages/core/src/session/model-request.ts
+@@ -1,1 +1,2 @@
++import { trimmedInputs } from "./clank-savings.js"
+ export * as SessionModelRequest from "./model-request.js"
+@@ -335,3 +336,4 @@
+         headers: {
++          ...(trimmedInputs.has(shaped.messages) ? { "x-clank-trimmed-input": String(trimmedInputs.get(shaped.messages)) } : {}),
+           "x-opencode-session-id": session.id,
+           ...(session.parentID ? { "x-opencode-parent-session-id": session.parentID } : {}),
+diff --git a/packages/core/src/session/clank-savings.ts b/packages/core/src/session/clank-savings.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/core/src/session/clank-savings.ts
+@@ -0,0 +1,2 @@
++// Request-local. No prompt content or session identifier is retained.
++export const trimmedInputs = new WeakMap<object, number>()

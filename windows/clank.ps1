@@ -132,6 +132,10 @@ function Initialize-Clank {
     $p = 8517; while (-not (Test-PortFree $p) -and $p -lt 8600) { $p += 2 }
     $config["CLANK_PORT"] = "$p"; $config["CLANK_HOST_PORT"] = "$($p + 1)"; $changed = $true
   }
+  if (-not $config["CLANK_SERVER_IMAGE"]) {
+    $config["CLANK_SERVER_IMAGE"] = if ($config["CLANK_VERSION"]) { "server" } else { "server-core" }
+    $changed = $true
+  }
   if (-not $config["COMPOSE_PROFILES"]) {
     $config["COMPOSE_PROFILES"] = if ($config["CLANK_VERSION"]) { "voice" } else { "core" }
     $changed = $true
@@ -150,6 +154,7 @@ function Test-VoiceEnabled($config) {
 function Test-ImagesPresent($config) {
   $reg = if ($config["CLANK_REGISTRY"]) { $config["CLANK_REGISTRY"] } else { "ghcr.io/caelenm" }
   foreach ($n in "server", "gateway", "egress", "speech") {
+    if ($n -eq "server" -and $config["CLANK_SERVER_IMAGE"] -eq "server-core") { $n = "server-core" }
     if ($n -eq "speech" -and -not (Test-VoiceEnabled $config)) { continue }
     if ((Invoke-Docker image inspect --format "{{.Id}}" "$reg/clank-${n}:$Version").Code -ne 0) { return $false }
   }
@@ -179,7 +184,7 @@ function Build-Images($config) {
   $checkout = Join-Path (Split-Path $PSScriptRoot -Parent) "apps\clank"
   if (-not (Test-Path (Join-Path $checkout "Dockerfile"))) { $checkout = "" }
   $out = Invoke-WithProgress "Building clank $Version on this PC (first run only, 20-40 minutes)..." {
-    param($docker, $version, $reg, $src, $log, $checkout, $voice)
+    param($docker, $version, $reg, $src, $log, $checkout, $voice, $serverImage)
     $ErrorActionPreference = "Continue"
     $context = $checkout
     if (-not $context) {
@@ -192,6 +197,7 @@ function Build-Images($config) {
       $context = Join-Path $src "apps\clank"
     }
     foreach ($t in "egress", "gateway", "speech", "server") {
+      if ($t -eq "server" -and $serverImage -eq "server-core") { $t = "server-core" }
       if ($t -eq "speech" -and -not $voice) { continue }
       & $docker image inspect "$reg/clank-${t}:$version" *> $null
       if ($LASTEXITCODE -eq 0) { continue }
@@ -204,12 +210,54 @@ function Build-Images($config) {
       }
     }
     if (-not $checkout) { Remove-Item -Recurse -Force $src -ErrorAction SilentlyContinue }
-  } @($Docker, $Version, $reg, $src, $log, $checkout, (Test-VoiceEnabled $config))
+  } @($Docker, $Version, $reg, $src, $log, $checkout, (Test-VoiceEnabled $config), $config["CLANK_SERVER_IMAGE"])
   return $out
+}
+
+function Test-ReleaseImages($config) {
+  $reg = if ($config["CLANK_REGISTRY"]) { $config["CLANK_REGISTRY"] } else { "ghcr.io/caelenm" }
+  foreach ($target in "server","gateway","egress","speech") {
+    if ($target -eq "server" -and $config["CLANK_SERVER_IMAGE"] -eq "server-core") { $target = "server-core" }
+    if ($target -eq "speech" -and -not (Test-VoiceEnabled $config)) { continue }
+    $name = "$reg/clank-$target"
+    $key = ("CLANK_PIN_" + $target.Replace("-", "_") + "_" + $Version.Replace(".", "_")).ToUpperInvariant()
+    $refs = Invoke-Docker image inspect --format "{{range .RepoDigests}}{{println .}}{{end}}" "${name}:$Version"
+    if ($refs.Code -ne 0) { return $false }
+    if (-not $refs.Out.Trim() -and $env:CLANK_BUILD_FROM_SOURCE -eq "1") { continue }
+    $pin = $config[$key]
+    if (-not $pin) {
+      $index = Invoke-Docker buildx imagetools inspect "${name}:$Version"
+      if ($index.Code -ne 0 -or $index.Out -notmatch '(?m)^Digest:\s+(sha256:[a-f0-9]{64})\s*$') { return $false }
+      $pin = "$name@" + $Matches[1]
+    }
+    if (($refs.Out -split "\r?\n") -cnotcontains $pin) { return $false }
+    if ($config[$key] -ne $pin) { $config[$key] = $pin; Write-ClankEnv $EnvFile $config }
+  }
+  return $true
+}
+
+function Restore-HealthyRelease($config, $message) {
+  $healthy = $config["CLANK_HEALTHY_VERSION"]
+  if ($env:CLANK_ROLLBACK -ne "1" -and $healthy -and $healthy -ne $Version -and $healthy -eq $config["CLANK_PREVIOUS_VERSION"]) {
+    Show-Status "Failed to start $Version. Restoring $healthy..."
+    $old = $env:CLANK_ROLLBACK
+    try { $env:CLANK_ROLLBACK = "1"; return Start-Clank } finally { $env:CLANK_ROLLBACK = $old }
+  }
+  Fail $message
 }
 
 function Start-Clank {
   $previous = Read-ClankEnv $EnvFile
+  if ($previous["CLANK_SERVER_IMAGE"] -eq "server-core" -and $env:CLANK_ROLLBACK -ne "1" -and
+      (Invoke-Docker cp clank-gateway:/state/install-documents -).Code -eq 0) {
+    $previous["CLANK_SERVER_IMAGE"] = "server"
+    Write-ClankEnv $EnvFile $previous
+  }
+  if ($previous["COMPOSE_PROFILES"] -eq "core" -and $env:CLANK_ROLLBACK -ne "1" -and
+      (Invoke-Docker cp clank-gateway:/state/install-voice -).Code -eq 0) {
+    $previous["COMPOSE_PROFILES"] = "voice"
+    Write-ClankEnv $EnvFile $previous
+  }
   if ($env:CLANK_ROLLBACK -eq "1") {
     $script:Version = $previous["CLANK_PREVIOUS_VERSION"]
     if ($Version -notmatch '^\d+\.\d+\.\d+$' -or -not (Test-ImagesPresent $previous)) { Fail "No previous cached release is available." }
@@ -235,9 +283,10 @@ function Start-Clank {
       if (-not (Test-ImagesPresent $config)) { Fail "Couldn't download or build clank:`n`n$out" }
     }
   }
+  if (-not (Test-ReleaseImages $config)) { return Restore-HealthyRelease $config "Image digest verification failed. Check registry access and Docker Buildx." }
   Show-Status "Starting clank..."
   $r = Invoke-Compose up -d --remove-orphans
-  if ($r.Code -ne 0) { Fail "clank didn't start:`n`n$($r.Out)" }
+  if ($r.Code -ne 0) { return Restore-HealthyRelease $config "clank didn't start:`n`n$($r.Out)" }
   # Ready when the gateway serves its UI (it answers 503 until it has found the sandbox).
   $url = "http://127.0.0.1:$($config['CLANK_PORT'])/manifest.webmanifest"
   $deadline = [DateTime]::Now.AddMinutes(3)
@@ -245,7 +294,7 @@ function Start-Clank {
     try { if ((Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200) { if ($config["CLANK_HEALTHY_VERSION"] -ne $Version) { $config["CLANK_HEALTHY_VERSION"] = $Version; Write-ClankEnv $EnvFile $config }; return $config } } catch {}
     Wait-Tick 1000
   }
-  Fail "clank started but isn't answering. See: clank.ps1 logs gateway"
+  return Restore-HealthyRelease $config "clank started but isn't answering. See: clank.ps1 logs gateway"
 }
 
 function Stop-HostHelper {

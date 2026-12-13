@@ -48,4 +48,4 @@ On 2026-12-13 the Ollama qwen4:latest test retained src/cache.ts:42, CACHE_LIMIT
 
 High and Max reused 1857 cached prompt tokens on the local server. The task fit below High's blocking threshold. These results isolate helper substitution and do not predict complete coding-task costs or accuracy.
 
-The usage panel estimates additional post-trim savings by byte length. It excludes savings from the earlier OpenCode trimming stage. Calls without provider usage data cannot contribute to reported totals.
+Usage combines OpenCode's message-token difference with the gateway's estimated replacement savings for eligible efficiency requests. The gateway removes the internal estimate header before forwarding. Large requests that bypass buffering and older usage records can lack the OpenCode component. These estimates exclude changes to tool schemas and fixed instructions. Calls without provider usage data cannot contribute to reported totals.

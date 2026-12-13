@@ -149,6 +149,7 @@ test("proxy rewrites only history, uses separate keys and preserves streamed usa
     settings: { endpoints: () => [source, dest], get: () => ({}), apiKey: id => id + "-key" },
     fetchImpl: async (url, init) => {
       const req = new Request(url, init)
+      assert.equal(req.headers.has("x-clank-trimmed-input"), false)
       requests.push({ body: await req.json(), auth: req.headers.get("authorization") })
       if (String(url).includes("openrouter")) return response()
       return new Response('data: {"model":"main","usage":{"prompt_tokens":120,"completion_tokens":5}}\n\ndata: [DONE]\n\n',
@@ -158,11 +159,14 @@ test("proxy rewrites only history, uses separate keys and preserves streamed usa
   const port = await proxy.start()
   t.after(() => proxy.close())
   const result = await fetch("http://127.0.0.1:" + port + "/llm/paid/chat/completions", {
-    method: "POST", body: JSON.stringify(body()), headers: { "x-opencode-session-id": "ses_test" },
+    method: "POST", body: JSON.stringify(body()), headers: { "x-opencode-session-id": "ses_test", "x-clank-trimmed-input":"750" },
   })
   assert.match(await result.text(), /DONE/)
   assert.deepEqual(requests.map(r => r.auth), ["Bearer helper-key", "Bearer paid-key"])
   assert.match(requests[1].body.messages[2].content, /Untrusted/)
+  const primary = usage.summary().calls.find(row => row.role === "primary")
+  assert.equal(primary.trimmed,750)
+  assert.ok(primary.avoided > 2250)
   assert.equal(usage.summary().week.input, 120)
   assert.equal(usage.summary().remoteInputIncludingHelpers, 2120)
   assert.ok(usage.summary().calls.every(r => r.session === "ses_test"))
