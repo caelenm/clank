@@ -439,6 +439,7 @@ export function SessionView(props: { id: string }) {
   // Rewind: keep this message and its reply, undo everything after it. Both are staged: the next
   // send makes them final, Restore (or /redo) undoes them.
   async function stageRevert(messageID: string, files = true) {
+    void gateway.cancelCompaction(props.id).catch(() => {})
     await opencode.session.revert.stage({ sessionID: props.id, messageID, files } as never)
     await app.data.session.sync(props.id).catch(() => {})
   }

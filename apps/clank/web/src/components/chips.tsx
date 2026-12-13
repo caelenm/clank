@@ -78,12 +78,22 @@ export function Chips(props: { sessionID?: string; chat?: boolean }) {
 
   async function chooseModel(m: ModelInfo) {
     close()
+    const previous = currentModel()
+    const endpoints = app.settings()?.endpoints ?? []
+    const from = endpoints.find(e => e.providerID === previous?.providerID)
+    const to = endpoints.find(e => e.providerID === m.providerID)
+    if (previous && from?.hosting === "self" && to?.hosting === "self" && previous.id !== m.id) {
+      const device = (e: typeof from) => e.deviceGroup || new URL(e.baseURL).hostname
+      if (device(from) === device(to) && !await confirm({ title: "Switch local model?",
+        body: "Loading " + m.id + " on this device may unload " + previous.id + ". The first response may take longer.", ok: "Switch" })) return
+    }
     const modes = modesFor(m)
     const nextMode = modes.includes(mode()) ? mode() : modes[0] ?? "plan"
     if (!props.sessionID) {
       app.setNextModel(`${m.providerID}/${m.id}`)
       return app.setPrefs({ variant: undefined, mode: nextMode })
     }
+    void gateway.cancelCompaction(props.sessionID).catch(() => {})
     await opencode.session
       .switchModel({ sessionID: props.sessionID, model: { id: m.id, providerID: m.providerID } } as never)
       .catch((e: unknown) => app.toast(errorText(e), true))

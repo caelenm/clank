@@ -21,7 +21,7 @@ The gateway stores up to 256 helper notes in memory. For verified regular Code s
 
 Clank keeps the original transcript. It replaces eligible older long plain-text replies and tool results in the outgoing request with a cached summary. The latest tool result, instructions and user messages stay intact at this stage. Identical results may be referenced once on remote calls. Error-like output bypasses helper summarization. The existing reader and Explore settings are independent.
 
-Compaction is opportunistic. The gateway processes up to two new results per request, under a 4 MiB request cap. It prefetches the last completed plain-text reply and skips fenced code in replies and large or unsupported inputs. Older turns can reuse cached notes. It avoids local helper inference during local primary calls. Late results remain usable within the same unchanged task. Timeouts, invalid output, cooldowns and revoked approval leave the original result available. A helper job has its own 30-second deadline. The shorter wait limit controls how long the primary request may wait. Disabling efficiency stops new work and revokes its approval.
+Compaction is opportunistic. The gateway processes up to two new results per request, under a 4 MiB request cap. It prefetches the last completed plain-text reply and skips fenced code in replies and large or unsupported inputs. Older turns can reuse cached notes. It avoids local helper inference during local primary calls. Late results remain usable within the same unchanged task. Timeouts, invalid output, cooldowns and revoked approval leave the original result available. Remote helper jobs expire after 30 seconds. Local ones get 120 seconds for loading and generation. Local servers on a host share one inference lane by default. Set an identical device group across host aliases or distinct names for separate GPUs. The shorter wait limit controls how long the primary request may wait. Disabling efficiency stops new work and revokes its approval.
 
 ## Replay benchmark
 
@@ -32,5 +32,20 @@ The fixture in patch 0012 uses the actual patched trimmer, a synthetic file-read
 | 1 | 6,456 | 6,456 | 6,456 | 6,456 | 6,456 |
 | 40 | 3,393,376 | 572,556 | 572,556 | 470,390 | 344,980 |
 | 80 | 13,291,484 | 1,227,044 | 1,227,044 | 1,018,836 | 712,905 |
+
+### Local helper experiment
+
+Run `node apps/clank/dev/bench-helper.mjs` for a simulated helper. For real inference, set `CLANK_BENCH_URL` to a local OpenAI-compatible base ending in `/v1`, set `CLANK_BENCH_MODEL`, then add `--local`. This sends only a synthetic file listing with one relevant constant to the specified server. The primary is always simulated. A second request follows helper completion to measure reuse.
+
+On 2026-12-13 the Ollama qwen4:latest test retained src/cache.ts:42, CACHE_LIMIT, 256 and the exact test failure in all modes. Local Qwen helpers on port 11434 use zero temperature and disabled reasoning. Earlier trials exhausted the 128-token limit with reasoning enabled.
+
+| Mode | Estimated first / repeat primary tokens | Reported helper in / out | Helper duration | Intentional wait |
+| --- | --- | --- | --- | --- |
+| Disabled or 0.4.32 | 1978 / 1978 | 0 / 0 | 0 | 0 |
+| Background | 1978 / 270 | 1861 / 86 | 8255 ms | 0 |
+| High | 1978 / 270 | 1861 / 86 | 2800 ms | 0 |
+| Max | 270 / 270 | 1861 / 86 | 2746 ms | 2746 ms |
+
+High and Max reused 1857 cached prompt tokens on the local server. The task fit below High's blocking threshold. These results isolate helper substitution and do not predict complete coding-task costs or accuracy.
 
 The usage panel estimates additional post-trim savings by byte length. It excludes savings from the earlier OpenCode trimming stage. Calls without provider usage data cannot contribute to reported totals.

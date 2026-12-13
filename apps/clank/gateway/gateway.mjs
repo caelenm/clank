@@ -40,7 +40,7 @@ import { createLocalAuth, hostAllowed, parseAllowedHosts, LOCKED_HTML, PAIR_HTML
 import { createFolders } from "./folders.mjs"
 import { checkpointWriter } from "./checkpoints.mjs"
 import { instructionIndex } from "./efficiency.mjs"
-import { summaryStore } from "./compact.mjs"
+import { createCompactor, summaryStore } from "./compact.mjs"
 import { createSandboxProxy } from "./sandboxproxy.mjs"
 import { createUsage } from "./usage.mjs"
 
@@ -139,6 +139,8 @@ const SANDBOX_URL = env.CLANK_SANDBOX_URL ?? "http://clank-gateway:8090"
 const mcpOAuth = createMcpOAuth({ stateDir: env.CLANK_STATE_DIR ?? "/state", server: (id) => mcp.server(id), log })
 const instructions = instructionIndex()
 const tokenUsage = createUsage({ stateDir: env.CLANK_STATE_DIR ?? "/state", log })
+const helper = createCompactor({ settings, usage: tokenUsage,
+  store: summaryStore({ stateDir: env.CLANK_STATE_DIR ?? "/state", request: serverApi.request }) })
 const mcp = createMcp({
   oauth: mcpOAuth,
   settings,
@@ -641,6 +643,10 @@ route("PUT", /^\/clank\/api\/compaction$/, async (req) => {
   return publicSettings()
 })
 route("GET", /^\/clank\/api\/instructions\/(ses_[\w-]{1,128})$/, (_req, m) => ({ paths: instructions.list(m[1]) }))
+route("POST", /^\/clank\/api\/compaction\/(ses_[\w-]{1,128})\/cancel$/, (_req, m) => {
+  helper.cancelSession(m[1])
+  return { ok: true }
+})
 // Input tokens spent on remote model endpoints (usage.mjs), and the weekly allowance to show them against.
 route("GET", /^\/clank\/api\/tokens$/, async () => tokenUsage.summary(settings.get().usage))
 route("PUT", /^\/clank\/api\/tokens$/, async (req) => {
@@ -1497,7 +1503,7 @@ server.keepAliveTimeout = 65_000
 
 await guard.start()
 if (env.CLANK_SANDBOX_URL !== "")
-  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, mcp, oauth: mcpOAuth, usage: tokenUsage, instructions, store: summaryStore({ stateDir: env.CLANK_STATE_DIR ?? "/state", request: serverApi.request }), checkpoints: checkpointWriter({ request: serverApi.request, branches: dir => git.branches(dir), log }), fromServer: (address) => guard.fromServer(address), log }).start()
+  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, mcp, oauth: mcpOAuth, usage: tokenUsage, instructions, helper, checkpoints: checkpointWriter({ request: serverApi.request, branches: dir => git.branches(dir), log }), fromServer: (address) => guard.fromServer(address), log }).start()
 // Installed packs decide which extra registries "Registries only" opens; the server may still be starting.
 ;(async () => {
   for (let i = 0; i < 30; i++) {

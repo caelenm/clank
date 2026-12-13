@@ -111,6 +111,7 @@ function EndpointPage() {
       // Chosen by hand: a new URL no longer changes it.
       hostingSet: true,
       efficiency: Boolean(e.efficiency),
+      deviceGroup: e.deviceGroup ?? "",
       localProfile: e.localProfile ?? "auto",
       savingsMode: e.savingsMode ?? "background",
       helperMaxOutput: e.helperMaxOutput ?? 128,
@@ -166,7 +167,7 @@ function EndpointPage() {
     while (used.has(id)) id = `endpoint-${++n}`
     setForm("endpoints", (es) => [
       ...es,
-      { id, providerID: `clank-${id}`, name: "", baseURL: "", hosting: "self" as const, hostingSet: false, efficiency: false, localProfile: "auto" as const, savingsMode: "background" as const, compactor: "", helperMaxOutput: 128, helperApproval: "", helperPricing: "metadata" as const, replay: undefined as Record<string, Replay> | undefined, headers: [], models: [], apiKey: "", clearKey: false, hasKey: false },
+      { id, providerID: `clank-${id}`, name: "", baseURL: "", hosting: "self" as const, hostingSet: false, efficiency: false, deviceGroup: "", localProfile: "auto" as const, savingsMode: "background" as const, compactor: "", helperMaxOutput: 128, helperApproval: "", helperPricing: "metadata" as const, replay: undefined as Record<string, Replay> | undefined, headers: [], models: [], apiKey: "", clearKey: false, hasKey: false },
     ])
   }
 
@@ -199,9 +200,14 @@ function EndpointPage() {
         }),
       )
       const priced = Object.values(info).some((x) => x.ratesSource === "endpoint")
+      if (!models.length) return setMsg({ok:false, text:"Connected, but no models were advertised. Load a model or enter its ID manually."})
       setMsg({ ok: true, text: `${models.length} model(s) from ${form.endpoints[i].baseURL}/models.${priced ? " Prices from the endpoint." : ""}` })
     } catch (e) {
-      setMsg({ ok: false, text: errorText(e) })
+      const message = errorText(e)
+      const hint = /401|403|auth|key/i.test(message) ? "Check the API key and model permissions."
+        : /404|not found/i.test(message) ? "Check the OpenAI-compatible base URL. Usually it ends in /v1."
+        : form.endpoints[i].hosting === "self" ? "Use host.docker.internal on desktop or a reachable LAN address on Umbrel. Check the listening address and port." : "Check the provider URL and network connection."
+      setMsg({ ok: false, text: message + " " + hint })
     } finally {
       setBusy(undefined)
     }
@@ -258,6 +264,7 @@ function EndpointPage() {
           baseURL: e.baseURL,
           hosting: e.hosting,
           efficiency: e.efficiency,
+          deviceGroup: e.deviceGroup,
           localProfile: e.localProfile,
           savingsMode: e.savingsMode,
           helperMaxOutput: e.helperMaxOutput,
@@ -378,6 +385,9 @@ function EndpointPage() {
               </span>
               <Show when={e.hosting === "self"}>
                 <div class="field">
+                  <label>Inference device group</label>
+                  <input value={e.deviceGroup} maxLength={64} placeholder="Automatic by hostname" onInput={ev => setForm("endpoints", i(), "deviceGroup", ev.currentTarget.value)} />
+                  <span class="hint">Give servers sharing a GPU the same name. Clank pauses local helper work on this device during primary generation.</span>
                   <label>Local context profile</label>
                   <select value={e.localProfile} onChange={ev => setForm("endpoints", i(), "localProfile", ev.currentTarget.value as "auto" | "light" | "balanced" | "fast")}>
                     <option value="auto">Automatic · model window</option>
@@ -1404,7 +1414,7 @@ function TokenAllowance() {
                 <b>{row.model || "Unknown model"} · {row.providerID} · {row.role}</b>
                 <Show when={row.session}><span class="hint">Session {row.session}</span></Show>
                 <Show when={row.elapsed > 0}><span class="hint">{(1000 * row.output / row.elapsed).toFixed(1)} output tok/s including processing
-                  {row.firstByte !== undefined ? " · " + Math.round(row.firstByte / row.requests) + " ms to first byte" : ""}</span></Show>
+                  {row.timed && row.firstToken !== undefined ? " · " + Math.round(row.firstToken / row.timed) + " ms to first token" : row.firstByte !== undefined ? " · " + Math.round(row.firstByte / row.requests) + " ms to first byte" : ""}</span></Show>
                 <span class="hint">{formatTokens(row.input)} in · {formatTokens(row.output)} out · {row.requests} calls
                   {row.estimatedUSD !== undefined ? " · estimated input savings $" + row.estimatedUSD.toFixed(5) : ""}
                   {row.cost !== undefined ? " · reported $" + row.cost.toFixed(5) : ""}

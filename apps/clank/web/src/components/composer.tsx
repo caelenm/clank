@@ -208,6 +208,7 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
     const target = users.at(-1)
     if (!target) return app.toast("Nothing to undo")
     try {
+      void gateway.cancelCompaction(props.sessionID).catch(() => {})
       await opencode.session.revert.stage({ sessionID: props.sessionID, messageID: target.id, files: true } as never)
       void app.data.session.sync(props.sessionID)
       setText(target.text ?? "")
@@ -228,6 +229,7 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
   }
   async function interrupt() {
     if (!props.sessionID) return
+    void gateway.cancelCompaction(props.sessionID).catch(() => {})
     await opencode.session.interrupt({ sessionID: props.sessionID } as never).catch((e: unknown) => app.toast(errorText(e), true))
   }
 

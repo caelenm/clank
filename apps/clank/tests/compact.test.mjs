@@ -328,3 +328,67 @@ test("automatic helper output adapts to effective speed and respects manual sele
   }
   assert.deepEqual(limits, [128, 64, 128])
 })
+
+test("local primary priority follows shared host and configured device group", async () => {
+  const f = fixture(async () => response())
+  f.dest.hosting = "self"
+  f.dest.baseURL = "http://desktop:11434/v1"
+  f.approve()
+  const done = f.primaryStarted({ baseURL: "http://desktop:1234/v1" })
+  assert.equal((await f.prepare(f.source, f.body())).reason, "local busy")
+  done()
+  f.dest.deviceGroup = "shared"
+  const stop = f.primaryStarted({baseURL:"http://alias/v1", deviceGroup:"shared"})
+  assert.equal((await f.prepare(f.source, f.body())).reason, "local busy")
+  stop()
+  const other = f.primaryStarted({baseURL:"http://alias/v1", deviceGroup:"other"})
+  assert.ok((await f.prepare(f.source, f.body())).avoided > 0)
+  other()
+})
+
+test("rewind aborts only the selected session and rejects late notes", async () => {
+  const started = Promise.withResolvers(), finished = Promise.withResolvers()
+  const f = fixture(async (_, req) => { started.resolve(req.signal); await finished.promise; return response() })
+  const pending = f.prepare(f.source, f.body(), undefined, "ses_a")
+  const signal = await started.promise
+  f.cancelSession("ses_b")
+  assert.equal(signal.aborted, false)
+  f.cancelSession("ses_a")
+  assert.equal(signal.aborted, true)
+  finished.resolve()
+  assert.equal((await pending).avoided, 0)
+})
+
+test("rejects invented path references in helper notes", async () => {
+  const f = fixture(async () => Response.json({choices:[{message:{content:"edit invented.ts:82"}}]}))
+  assert.equal((await f.prepare(f.source, f.body())).reason, "unknown file reference")
+})
+
+test("first token skips role-only events and fires once on split SSE", async () => {
+  const { meter } = await import("../gateway/usage.mjs")
+  let seen = 0
+  const m = meter("sse", () => {}, () => seen++)
+  m.resume()
+  m.write('data: {"choices":[{"delta":{"role":"assistant"}}]}\n')
+  assert.equal(seen, 0)
+  m.write('data: {"choices":[{"delta":{"content":')
+  m.write('"a"}}]}\n')
+  m.end('data: {"choices":[{"delta":{"content":"b"}}]}\n')
+  assert.equal(seen, 1)
+})
+
+test("small model adaptation keeps required tools, full schemas and user text", async () => {
+  const { adaptLocalRequest } = await import("../gateway/sandboxproxy.mjs")
+  const model = { id: "small", context:4096 }
+  const endpoint = {hosting:"self", models:[model]}
+  const payload = { model:"small", tools:[{type:"function",function:{name:"read"}}], messages:[{role:"user",content:"check"}] }
+  const first = structuredClone(payload)
+  assert.equal(adaptLocalRequest(endpoint, first),true)
+  assert.equal(first.parallel_tool_calls,false)
+  assert.deepEqual(first.tools,payload.tools)
+  assert.deepEqual(first.messages.at(-1),payload.messages[0])
+  model.tools=false
+  assert.equal(adaptLocalRequest(endpoint,{...payload,tool_choice:"required"}),false)
+  assert.equal(adaptLocalRequest(endpoint,payload),true)
+  assert.equal(payload.tools,undefined)
+})

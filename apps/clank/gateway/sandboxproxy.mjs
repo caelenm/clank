@@ -79,9 +79,31 @@ export function route(url, { endpoints, remote, mcp = () => undefined }) {
 /** Model calls whose responses carry token usage. */
 const METERED = /\/(chat\/completions|completions)$/
 
+// Keep schemas and permissions intact for tool-capable models. Only adjust
+// optional calls, never silently drop a required tool or break a tool pair.
+export function adaptLocalRequest(endpoint, payload) {
+  if (endpointHosting(endpoint) !== "self" || !Array.isArray(payload?.messages) || !payload.tools?.length) return false
+  const facts = endpoint.models?.find(m => m.id === payload.model)
+  if (facts?.tools === false) {
+    if (payload.tool_choice && !["auto","none"].includes(payload.tool_choice)) return false
+    if (payload.messages.some(m => m.role === "tool" || m.tool_calls?.length)) return false
+    delete payload.tools
+    delete payload.tool_choice
+    delete payload.parallel_tool_calls
+    return true
+  }
+  if (endpoint.localProfile !== "light" && !(facts?.context > 0 && facts.context < 8192)) return false
+  payload.parallel_tool_calls = false
+  const guidance = "Use one tool at a time. Outline files before reading targeted ranges. Make small changes, check each result and change approach after a failed call."
+  const first = payload.messages[0]
+  if (first?.role === "system" && typeof first.content === "string") first.content += "\n" + guidance
+  else payload.messages.unshift({role:"system",content:guidance})
+  return true
+}
+
 /** `usage` (usage.mjs) records the input tokens each model call used. */
-export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, store, instructions, checkpoints, fromServer, log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
-  const compactor = createCompactor({ settings, usage, fetchImpl, store })
+export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, store, helper, instructions, checkpoints, fromServer, log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
+  const compactor = helper ?? createCompactor({ settings, usage, fetchImpl, store })
   const server = http.createServer(async (req, res) => {
     const fail = (status, message) => {
       if (!res.headersSent) res.writeHead(status, { "content-type": "text/plain; charset=utf-8" })
@@ -122,13 +144,15 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, s
     const session = typeof sid === "string" && /^ses_[a-zA-Z0-9_-]{1,128}$/.test(sid) ? sid : undefined
     const llm = r.kind === "llm" && req.method === "POST" && /\/chat\/completions$/.test(r.target.pathname)
     if (llm && session && checkpoints) res.once("finish", () => checkpoints.schedule(session))
-    if (llm && endpointHosting(r.endpoint) === "self") res.once("close", compactor.primaryStarted())
+    if (llm && endpointHosting(r.endpoint) === "self") res.once("close", compactor.primaryStarted(r.endpoint))
     const hasBody = req.method !== "GET" && req.method !== "HEAD"
     // A model call's request is copied as it goes, so its input can be split up (efficiency.mjs) once the usage is in.
     const copy = usage && r.kind === "llm" && hasBody && METERED.test(r.target.pathname) ? requestCopy() : undefined
     try {
       let input = req
-      if (llm && r.endpoint.efficiency && !headers["content-encoding"] && (r.endpoint.compactor || r.endpoint.hosting !== "self")) {
+      const adapt = llm && endpointHosting(r.endpoint) === "self" && (r.endpoint.localProfile === "light" ||
+        r.endpoint.models?.some(m => m.tools === false || (m.context > 0 && m.context < 8192)))
+      if (llm && !headers["content-encoding"] && (adapt || (r.endpoint.efficiency && (r.endpoint.compactor || r.endpoint.hosting !== "self")))) {
         const chunks = []
         let size = 0
         const iterator = req.iterator({ destroyOnReturn: false })
@@ -143,8 +167,9 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, s
           let raw = Buffer.concat(chunks)
           try {
             const payload = JSON.parse(raw.toString())
+            const changed = adapt && adaptLocalRequest(r.endpoint, payload)
             savings = await compactor.prepare(r.endpoint, payload, controller.signal, session)
-            if (savings.avoided) raw = Buffer.from(JSON.stringify(payload))
+            if (changed || savings.avoided) raw = Buffer.from(JSON.stringify(payload))
           } catch { /* Invalid or unsupported requests pass through unchanged. */ }
           input = Readable.from([raw])
         }
@@ -174,12 +199,12 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, s
       // Counted as it streams by: nothing is held back or kept but the usage numbers.
       const kind = /event-stream/.test(up.headers.get("content-type") ?? "") ? "sse" : "json"
       const local = endpointHosting(r.endpoint) === "self"
-      let firstByte
+      let firstByte, firstToken
       const counted = meter(kind, (u, model) => {
         const request = u && copy ? copy.body() : undefined
         if (llm && session) instructions?.observe(session, request)
-        usage.record({ providerID: r.endpoint.providerID, model, local, usage: u, ...(session && { session, elapsed: Date.now() - started, firstByte }), ...(savings && { savings }), breakdown: request ? inputBreakdown(request, u.input) : undefined })
-      })
+        usage.record({ providerID: r.endpoint.providerID, model, local, usage: u, ...(session && { session, elapsed: Date.now() - started, firstByte, firstToken }), ...(savings && { savings }), breakdown: request ? inputBreakdown(request, u.input) : undefined })
+      }, () => { firstToken = Date.now() - started })
       counted.once("data", () => { firstByte = Date.now() - started })
       return body.pipe(counted).on("error", () => res.destroy()).pipe(res)
     }
