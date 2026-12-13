@@ -7,7 +7,7 @@ on:
   # this workflow passes (downstream.yml). The image and stack jobs skip when nothing under
   # apps/clank or caelen-clank changed.
   push:
-    branches: [main, codex/post-0433-priorities]
+    branches: [main]
   pull_request:
     paths:
       - "apps/clank/**"
@@ -64,6 +64,9 @@ jobs:
             node --test tests/gateway.test.mjs tests/storage.test.mjs tests/kiwix.test.mjs tests/outline.test.mjs tests/usage.test.mjs tests/compact.test.mjs tests/efficiency.test.mjs tests/browser-view.test.mjs tests/pwa.test.mjs tests/redact.test.mjs tests/localauth.test.mjs tests/sandboxproxy.test.mjs tests/mcp-isolation.test.mjs tests/mcp-oauth.test.mjs
       - name: Installer behavior without a registry
         run: bash apps/clank/tests/test-installer.sh
+      - name: Windows launcher digest and rollback fixture
+        shell: pwsh
+        run: ./apps/clank/tests/test-windows-launcher.ps1
       - name: Check core and voice Compose profiles
         run: bash apps/clank/tests/test-profiles.sh
       - name: Session worktrees (real git)

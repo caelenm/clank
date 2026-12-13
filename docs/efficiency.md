@@ -35,7 +35,7 @@ The fixture in patch 0012 uses the actual patched trimmer, a synthetic file-read
 
 ### Local helper experiment
 
-Run `node apps/clank/dev/bench-helper.mjs` for a simulated helper. For real inference, set `CLANK_BENCH_URL` to a local OpenAI-compatible base ending in `/v1`, set `CLANK_BENCH_MODEL`, then add `--local`. This sends only a synthetic file listing with one relevant constant to the specified server. The primary is always simulated. A second request follows helper completion to measure reuse.
+Run `node apps/clank/dev/bench-helper.mjs` for a simulated helper. For real inference, set `CLANK_BENCH_URL` to a local OpenAI-compatible base ending in `/v1`, set `CLANK_BENCH_MODEL`, then add `--local`. This sends only a synthetic file listing with one relevant constant to the specified server. The primary is simulated by default. Add `--local --answer` to evaluate a one-line edit on the same local server after the helper completes. The test requires an exact answer and never executes the generated text. This isolates helper quality from the normal same-device scheduling policy. The default rate is a hypothetical USD 1 per million input tokens with free output. Set `CLANK_BENCH_USD_PER_MILLION` to simulate another rate. Savings compare two primary requests to two uncompressed requests and assume no helper charge. A second request follows helper completion to measure reuse.
 
 On 2026-12-13 the Ollama qwen4:latest test retained src/cache.ts:42, CACHE_LIMIT, 256 and the exact test failure in all modes. Local Qwen helpers on port 11434 use zero temperature and disabled reasoning. Earlier trials exhausted the 128-token limit with reasoning enabled.
 
@@ -45,6 +45,8 @@ On 2026-12-13 the Ollama qwen4:latest test retained src/cache.ts:42, CACHE_LIMIT
 | Background | 1978 / 270 | 1861 / 86 | 8255 ms | 0 |
 | High | 1978 / 270 | 1861 / 86 | 2800 ms | 0 |
 | Max | 270 / 270 | 1861 / 86 | 2746 ms | 2746 ms |
+
+A second run with `--local --answer` asked Qwen to double the constant. All five modes returned `src/cache.ts:42 CACHE_LIMIT = 512`. The local primary reported 1,808 input tokens without substitution and 164 with a cached note. At the hypothetical rate above, that is $0.001808 and $0.000164 respectively for the final answer. Each helper used 1,861 input and 86 output tokens. Total local computation increased for a single reuse. First-token latency ranged from 113 ms on a warm prompt to 22.65 seconds on the first request. These sequential runs share caches.
 
 High and Max reused 1857 cached prompt tokens on the local server. The task fit below High's blocking threshold. These results isolate helper substitution and do not predict complete coding-task costs or accuracy.
 

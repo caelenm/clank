@@ -4,6 +4,7 @@ import { gateway, opencode } from "../lib/api"
 import { costLine, formatCost, formatTokens, lastResponse, slug, sourceLabel } from "../lib/format"
 import { exportMarkdown } from "../lib/export"
 import { Icon } from "./icons"
+import { currentSources } from "../lib/instructions"
 import { redact } from "../lib/redact"
 import { confirm, Menu, Modal } from "./ui"
 import { openSettings } from "./settings"
@@ -54,6 +55,9 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
 
   const [showSources, setShowSources] = createSignal(false)
   const [sources] = createResource(() => showSources() && props.sessionID, gateway.instructions)
+  const activeSources = createMemo(() => showSources() && props.sessionID && !sources.error
+    ? currentSources(sources()?.paths ?? [], app.data.session.message.list(props.sessionID) ?? [])
+    : [])
   const injected = createMemo(() => {
     if (!showSources() || !props.sessionID) return []
     const paths = new Set<string>()
@@ -506,9 +510,9 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
           <div class="modal-body" style={{ "overflow-wrap": "anywhere" }}>
             <h3>Instruction sources</h3>
             <p>OpenCode loads global guidance first, then project files from the current directory up to the project root, then configured instructions. In each directory AGENTS.md takes precedence over CLAUDE.md.</p>
-            <h4>Last observed system prompt</h4>
+            <h4>Observed prompt and instruction updates</h4>
             <Show when={!sources.error} fallback={<p>Unable to check the gateway.</p>}>
-              <For each={sources()?.paths} fallback={<p>{sources.loading ? "Checking…" : "No local file markers recorded."}</p>}>
+              <For each={activeSources()} fallback={<p>{sources.loading ? "Checking…" : "No local file markers recorded."}</p>}>
                 {path => <div><code>{path}</code></div>}
               </For>
             </Show>
