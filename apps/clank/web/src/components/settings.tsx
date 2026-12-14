@@ -13,7 +13,7 @@ import { PersonalizationPage } from "./personalization"
 import { AgentsPage, SearchPage } from "./agents"
 import { PluginsPage } from "./plugins"
 import { FoldersPage } from "./folders"
-import type { ContextStrategy, EgressMode } from "../lib/api"
+import type { EgressMode } from "../lib/api"
 import { guessHosting, hostingMark, presets } from "../lib/hosting"
 
 type Page = "folders" | "endpoint" | "git" | "personalization" | "agents" | "plugins" | "search" | "internet" | "permissions" | "usage" | "voice" | "tools" | "packs" | "doctor"
@@ -110,11 +110,9 @@ function EndpointPage() {
       hosting: (e.hosting ?? guessHosting(e.baseURL)) as "self" | "remote",
       // Chosen by hand: a new URL no longer changes it.
       hostingSet: true,
-      efficiency: Boolean(e.efficiency),
+      retained: e.retained ?? 50,
       deviceGroup: e.deviceGroup ?? "",
       localProfile: e.localProfile ?? "auto",
-      savingsMode: e.savingsMode ?? "background",
-      helperMaxOutput: e.helperMaxOutput ?? 128,
       compactor: e.compactor ?? "",
       helperApproval: e.helperApproval ?? "",
       helperPricing: e.helperPricing ?? "metadata",
@@ -144,7 +142,10 @@ function EndpointPage() {
     form.endpoints.flatMap((e) =>
       e.models
         .filter((m) => m.id)
-        .map((m) => ({ ref: `${e.providerID}/${m.id}`, label: `${e.name || "Endpoint"} · ${m.name || m.id}`, hosting: e.hosting })),
+        .map((m) => ({ ref: `${e.providerID}/${m.id}`, label: `${e.name || "Endpoint"} · ${m.name || m.id}`, hosting: e.hosting,
+          eligible: e.hosting === "self" || (m.ratesSource === "endpoint" && !m.helperPriceUncertain &&
+            m.rates?.input === 0 && m.rates.output === 0 && Object.values(m.rates).every(rate => rate === 0) &&
+            (!/\/\/openrouter\.ai(?:[:/]|$)/i.test(e.baseURL) || m.id.endsWith(":free"))) })),
     )
 
   const destination = (i: number) => form.endpoints.find((d) => form.endpoints[i].compactor.startsWith(d.providerID + "/"))
@@ -160,7 +161,7 @@ function EndpointPage() {
     while (used.has(id)) id = `endpoint-${++n}`
     setForm("endpoints", (es) => [
       ...es,
-      { id, providerID: `clank-${id}`, name: "", baseURL: "", hosting: "self" as const, hostingSet: false, efficiency: false, deviceGroup: "", localProfile: "auto" as const, savingsMode: "background" as const, compactor: "", helperMaxOutput: 128, helperApproval: "", helperPricing: "metadata" as const, replay: undefined as Record<string, Replay> | undefined, headers: [], models: [], apiKey: "", clearKey: false, hasKey: false },
+      { id, providerID: `clank-${id}`, name: "", baseURL: "", hosting: "self" as const, hostingSet: false, retained: 50, deviceGroup: "", localProfile: "auto" as const, compactor: "", helperApproval: "", helperPricing: "metadata" as const, replay: undefined as Record<string, Replay> | undefined, headers: [], models: [], apiKey: "", clearKey: false, hasKey: false },
     ])
   }
 
@@ -256,12 +257,11 @@ function EndpointPage() {
           name: e.name,
           baseURL: e.baseURL,
           hosting: e.hosting,
-          efficiency: e.efficiency,
+          retained: e.retained,
+          efficiency: e.hosting === "remote",
           deviceGroup: e.deviceGroup,
           localProfile: e.localProfile,
-          savingsMode: e.savingsMode,
-          helperMaxOutput: e.helperMaxOutput,
-          compactor: e.compactor,
+          compactor: e.hosting === "remote" ? e.compactor : "",
           helperApproval: e.helperApproval === approval(i) ? e.helperApproval : "",
           helperPricing: e.helperPricing,
           headers: headers(i),
@@ -367,16 +367,9 @@ function EndpointPage() {
               <button class="btn small" style={{ "align-self": "flex-start" }} onClick={() => setForm("endpoints", i(), "headers", (hs) => [...hs, { k: "", v: "" }])}>Add header</button>
             </div>
             <div class="field">
-              <label class="row" style={{ gap: "8px" }}>
-                <input type="checkbox" checked={e.efficiency} onChange={(ev) => setForm("endpoints", i(), "efficiency", ev.currentTarget.checked)} />
-                Input token efficiency mode
-              </label>
-              <span class="hint">
-                For APIs that bill input tokens and give output away. Every step of an agent loop sends the whole conversation again, so this keeps each request
-                small: the input limits under Context strategy, earlier steps' reasoning sent back as one line, big tool output read first by your self-hosted
-                reader model, and fewer, bigger steps. Off, the endpoint uses regular compaction. Reasoning effort isn't changed.
-              </span>
+              <b>Context management</b>
               <Show when={e.hosting === "self"}>
+                <span class="hint">Trim only. Older context is shortened locally. No summarizer receives this conversation.</span>
                 <div class="field">
                   <label>Inference device group</label>
                   <input value={e.deviceGroup} maxLength={64} placeholder="Automatic by hostname" onInput={ev => setForm("endpoints", i(), "deviceGroup", ev.currentTarget.value)} />
@@ -391,31 +384,21 @@ function EndpointPage() {
                   <span class="hint">Caps the trimming window without increasing the model limit. Switching models may unload the current one from memory.</span>
                 </div>
               </Show>
-              <Show when={e.efficiency}>
+              <Show when={e.hosting === "remote"}>
                 <div class="field">
-                  <label>Savings</label>
-                  <select value={e.savingsMode} onChange={(ev) => setForm("endpoints", i(), "savingsMode", ev.currentTarget.value as "background" | "high" | "max")}>
-                    <option value="background">Background only · no waiting</option>
-                    <option value="high">When input high · up to 3s</option>
-                    <option value="max">Max · up to 15s</option>
+                  <label>Context retained · {e.retained}%</label>
+                  <input type="range" min="10" max="100" step="5" value={e.retained} aria-label="Context retained" onInput={ev => setForm("endpoints", i(), "retained", Number(ev.currentTarget.value))} />
+                  <span class="hint">Lower values save input. Higher values keep more history. This target never stops a task.</span>
+                  <For each={e.models.filter(m => m.context)}>{m => <span class="hint">{m.name || m.id} · up to {formatTokens(Math.min(m.context!, Math.max(8000, Math.floor(m.context! * e.retained / 100))))} tokens</span>}</For>
+                  <label>Summarizer</label>
+                  <select value={e.compactor} onChange={(ev) => setForm("endpoints", i(), { compactor: ev.currentTarget.value, helperApproval: "", helperPricing: "metadata" })}>
+                    <option value="">Trim only</option>
+                    <Show when={e.compactor && !allModels().some(m => m.ref === e.compactor && m.eligible)}><option selected disabled value={e.compactor}>Unavailable · trimming only</option></Show>
+                    <For each={allModels().filter(m => m.eligible)}>{(m) => <option value={m.ref} selected={m.ref === e.compactor}>Trim + summarize · {m.label}</option>}</For>
                   </select>
-                  <span class="hint">Remote request targets are 100%, 75% and 50% of your budget. Local models keep their prompt cache.</span>
-                  <label>Compactor</label>
-                  <select onChange={(ev) => setForm("endpoints", i(), { compactor: ev.currentTarget.value, helperApproval: "", helperPricing: "metadata" })}>
-                    <option value="">None · deterministic trimming</option>
-                    <For each={allModels()}>{(m) => <option value={m.ref} selected={m.ref === e.compactor}>{m.label}</option>}</For>
-                  </select>
-                  <Show when={destination(i())}>{(dest) => <>
-                    <label>Summary length</label>
-                    <select value={String(e.helperMaxOutput)} onChange={ev => setForm("endpoints", i(), "helperMaxOutput", Number(ev.currentTarget.value))}>
-                      <option value="0">Auto · 64–128 based on response speed</option>
-                      <option value="64">64 tokens · ~4s at 16 tok/s</option>
-                      <option value="128">128 tokens · ~8s at 16 tok/s</option>
-                    </select>
-                    <span class="hint">Destination · {dest().baseURL} ({dest().hosting}). Only self-hosted or zero-priced models qualify. Published positive or ambiguous rates disable the helper. On OpenRouter select a pinned :free model.</span>
-                    <Show when={dest().hosting === "remote"}>
-                      <label><input type="checkbox" checked={e.helperPricing === "free"} onChange={(ev) => setForm("endpoints", i(), { helperPricing: ev.currentTarget.checked ? "free" : "metadata", helperApproval: "" })} /> Treat as free if prices are unknown (your declaration)</label>
-                    </Show>
+                  <span class="hint">Add a local model or refresh provider prices to list free summarizers. Older or mixed sessions use trimming when remote-only history cannot be verified.</span>
+                  <Show when={allModels().some(m => m.ref === e.compactor && m.eligible) && destination(i())}>{(dest) => <>
+                    <span class="hint">Only completed history near the target is summarized. Remote helpers cannot process local sessions. Destination · {dest().baseURL} ({dest().hosting}). Only self-hosted or zero-priced models qualify. Published positive or ambiguous rates disable the helper. On OpenRouter select a pinned :free model.</span>
                     <label><input type="checkbox" disabled={!approval(i())} checked={!!e.helperApproval && e.helperApproval === approval(i())} onChange={(ev) => setForm("endpoints", i(), "helperApproval", ev.currentTarget.checked ? approval(i()) : "")} /> Allow this endpoint to send task excerpts, earlier replies and tool output, including code, to this compactor</label>
                   </>}</Show>
                 </div>
@@ -525,7 +508,7 @@ function EndpointPage() {
       </div>
       <div class="grid2">
         <div class="field">
-          <label>Small model (titles, summaries)</label>
+          <label>Small model (titles)</label>
           <select value={form.smallModel} onChange={(ev) => setForm("smallModel", ev.currentTarget.value)}>
             <option value="" selected={!form.smallModel}>Same as the session's model</option>
             <For each={allModels()}>{(m) => <option value={m.ref} selected={m.ref === form.smallModel}>{hostingMark(m.hosting)} {m.label}</option>}</For>
@@ -536,229 +519,9 @@ function EndpointPage() {
       <div class="row" style={{ "justify-content": "flex-end" }}>
         <button class="btn primary" disabled={Boolean(busy())} onClick={save}>{busy() === "save" ? "Saving…" : "Save"}</button>
       </div>
-      <CompactionSettings />
     </>
   )
 }
-
-/**
- * Settings → Model endpoint → Compaction. The strategy picks trimming (patches/0007: no model call,
- * the prompt's start stays the same so a local server reuses its cache) or opencode's own
- * summarizing compaction, per endpoint. For summarizing, Settings writes `compaction` (buffer from
- * the percentage, keep at most 20k) and the compaction agent's model in opencode.json; the server
- * keeps what is left under 25% of the window (patches/0004).
- */
-function CompactionSettings() {
-  const c = () =>
-    app.settings()?.compaction ?? { auto: true, percent: 90, model: "", strategy: "auto" as ContextStrategy, budget: 24000, promptBudget: 300000, reader: "" }
-  const strategy = () => c().strategy ?? "auto"
-  // Input token efficiency mode is per endpoint (Model endpoints); its limits and reader are set here.
-  const efficient = () => (app.settings()?.endpoints ?? []).filter((e) => e.efficiency)
-  const efficientRemote = () => efficient().filter((e) => (e.hosting ?? guessHosting(e.baseURL)) === "remote")
-  const readers = () => models().filter((m) => m.hosting === "self")
-  // Every endpoint's models (the shared list); a bare id saved before is the first endpoint's.
-  const models = () => app.endpointModels()
-  const rates = (ref: string) => {
-    for (const e of app.settings()?.endpoints ?? []) for (const m of e.models) if (`${e.providerID}/${m.id}` === ref) return m
-  }
-  const [percent, setPercent] = createSignal(String(c().percent))
-  const [model, setModel] = createSignal(c().model)
-  const isPick = (m: { ref: string; id: string; providerID: string }) => m.ref === model() || (m.providerID === app.settings()?.providerID && m.id === model())
-  const autoName = () => {
-    const m = models().find((x) => x.providerID === app.settings()?.providerID && x.id === app.settings()?.compactionModel)
-    return m ? m.name : "the session's model"
-  }
-  const [budget, setBudget] = createSignal(String(c().budget ?? 24000))
-  const [promptBudget, setPromptBudget] = createSignal(String(c().promptBudget ?? 300000))
-  /** Commits one of the two input limits; the gateway says what's allowed if it isn't. */
-  const commitLimit = (key: "budget" | "promptBudget", value: string, reset: (v: string) => void) => {
-    const n = Number(value.replace(/[,_\s]/g, ""))
-    if (n === (c()[key] ?? undefined)) return
-    void set({ [key]: n }).then(() => reset(String(c()[key] ?? 0)))
-  }
-  async function set(patch: Partial<{ auto: boolean; percent: number; model: string; strategy: ContextStrategy; budget: number; promptBudget: number; reader: string }>) {
-    try {
-      const next = await gateway.setCompaction(patch)
-      app.setSettings(next)
-      if (patch.model !== undefined) setModel(next.compaction?.model ?? "")
-    } catch (e) {
-      app.toast(errorText(e), true)
-      setPercent(String(c().percent))
-      setModel(c().model)
-    }
-  }
-  const chooseModel = (value: string) => {
-    if (value === model()) return
-    setModel(value)
-    void set({ model: value })
-  }
-  const commitPercent = () => {
-    const n = Number(percent())
-    if (!Number.isInteger(n) || n < 50 || n > 99) {
-      setPercent(String(c().percent))
-      app.toast("Compact between 50% and 99% of the context", true)
-      return
-    }
-    if (n !== c().percent) void set({ percent: n })
-  }
-  return (
-    <>
-      <h3 style={{ "margin-top": "26px" }}>Compaction</h3>
-      <p class="lede">
-        Long conversations fill the model's context. clank keeps them short in one of two ways. <b>Trimming</b> drops the oldest turns and shortens older ones
-        to what you asked and the final answer, with no model call; the start of the prompt stays the same between trims, so a local server reuses its prompt
-        cache, and the model can search what was cut. <b>Summarizing</b> asks a model to summarize the conversation and carries on from the summary: what is
-        left stays under 25% of the model's context, or 16k tokens when the endpoint doesn't say how big it is.
-      </p>
-      <div class="card" style={{ "margin-bottom": "12px" }}>
-        <div class="field" style={{ margin: 0 }}>
-          <label>Strategy</label>
-          <select value={strategy()} onChange={(e) => void set({ strategy: e.currentTarget.value as ContextStrategy })}>
-            <option value="auto" selected={strategy() === "auto"}>
-              {efficientRemote().length && (c().budget ?? 0) > 0
-                ? "Automatic: trim self-hosted endpoints, and remote ones in efficiency mode to the input per request; summarize other remote ones"
-                : "Automatic: trim self-hosted endpoints, summarize remote ones"}
-            </option>
-            <option value="trim" selected={strategy() === "trim"}>Trim everywhere (no model call)</option>
-            <option value="summarize" selected={strategy() === "summarize"}>Summarize everywhere</option>
-          </select>
-        </div>
-        <p class="hint muted" style={{ "font-size": "12.5px", margin: "10px 0 0" }}>
-          Trimming starts at 60% of the model's context and brings it back to about 35%. Your first message and short notes of what was dropped stay in.
-        </p>
-      </div>
-      <div class="card" style={{ "margin-bottom": "12px" }}>
-        <b style={{ "font-size": "14px" }}>Input token efficiency mode</b>
-        <div class="muted" style={{ "font-size": "13px", margin: "4px 0 10px" }}>
-          Every step of a task (each file read, command or edit) sends the whole conversation again, so input tokens add up fast on an API that charges
-          for them. For remote endpoints in efficiency mode (turn it on under Model endpoints), these keep each request and each prompt small. Other
-          endpoints use regular compaction. 0 turns a limit off.{" "}
-          {efficient().length ? (
-            <>
-              In the mode now: <b>{efficient().map((e) => e.name || e.providerID).join(", ")}</b>.
-            </>
-          ) : (
-            <b>No endpoint is in the mode, so none of this applies yet.</b>
-          )}
-        </div>
-        <div class="grid2">
-          <div class="field">
-            <label>Input per request</label>
-            <div class="row" style={{ gap: "6px", "font-size": "14px", "flex-wrap": "nowrap" }}>
-              <input
-                class="input"
-                inputmode="numeric"
-                style={{ width: "110px" }}
-                value={budget()}
-                onInput={(e) => setBudget(e.currentTarget.value)}
-                onChange={() => commitLimit("budget", budget(), setBudget)}
-              />
-              <span class="muted">tokens</span>
-            </div>
-            <div class="hint muted" style={{ "font-size": "12px" }}>
-              Older steps are shortened to what the model wrote about them, and file reads and command output are sized to fit. Default 24,000.
-            </div>
-          </div>
-          <div class="field">
-            <label>Input per prompt</label>
-            <div class="row" style={{ gap: "6px", "font-size": "14px", "flex-wrap": "nowrap" }}>
-              <input
-                class="input"
-                inputmode="numeric"
-                style={{ width: "110px" }}
-                value={promptBudget()}
-                onInput={(e) => setPromptBudget(e.currentTarget.value)}
-                onChange={() => commitLimit("promptBudget", promptBudget(), setPromptBudget)}
-              />
-              <span class="muted">tokens</span>
-            </div>
-            <div class="hint muted" style={{ "font-size": "12px" }}>
-              Past it the model stops, says where it got to, and waits: reply <i>continue</i> to go on. Default 300,000.
-            </div>
-          </div>
-        </div>
-        <div class="field" style={{ margin: "4px 0 0" }}>
-          <label>Reader model (self-hosted)</label>
-          <select value={c().reader ?? ""} onChange={(e) => void set({ reader: e.currentTarget.value })}>
-            <option value="" selected={!c().reader}>None: cut big output to size</option>
-            <For each={readers()}>
-              {(m) => (
-                <option value={m.ref} selected={m.ref === c().reader}>
-                  {hostingMark(m.hosting)} {m.endpointName} · {m.name}
-                </option>
-              )}
-            </For>
-          </select>
-          <div class="hint muted" style={{ "font-size": "12px" }}>
-            {readers().length
-              ? "Big command and search output (over about 1,000 tokens) is read first by this model, which keeps the lines that matter for the task; the whole output stays in a file the agent can page through. The explore subagent runs on it too, so wide searches of the code cost no paid input. It needs tool calling."
-              : "Add a self-hosted endpoint (Ollama, llama.cpp) under Model endpoints to pick one. Without a reader, big output is cut to fit instead."}
-          </div>
-        </div>
-      </div>
-      <div class="card">
-        <div class="row" style={{ "justify-content": "space-between", "flex-wrap": "nowrap" }}>
-          <div style={{ "min-width": 0 }}>
-            <b style={{ "font-size": "14px" }}>Summarize automatically</b>
-            <div class="muted" style={{ "font-size": "13px" }}>
-              {strategy() === "trim"
-                ? "Only if trimming isn't enough. Then the summary is written without a model call."
-                : "Once the conversation is full enough, summarize it before the next turn."}
-            </div>
-          </div>
-          <Switch label="Summarize automatically" on={c().auto} onChange={(on) => void set({ auto: on })} />
-        </div>
-        <div class="grid2" style={{ "margin-top": "12px" }}>
-          <div class="field">
-            <label>When</label>
-            <div class="row" style={{ gap: "6px", "font-size": "14px", "flex-wrap": "nowrap" }}>
-              <span class="muted">at</span>
-              <input
-                class="input"
-                type="number"
-                min="50"
-                max="99"
-                step="1"
-                style={{ width: "72px" }}
-                disabled={!c().auto}
-                value={percent()}
-                onInput={(e) => setPercent(e.currentTarget.value)}
-                onChange={commitPercent}
-                onBlur={commitPercent}
-              />
-              <span class="muted">% of the model's context</span>
-            </div>
-          </div>
-          <div class="field">
-            <label>Summary model</label>
-            {/* `selected` on each option, not only `value` on the select: the options are rebuilt
-                whenever settings refresh, and a bare value would fall back to the first one. */}
-            <select value={model()} onChange={(e) => chooseModel(e.currentTarget.value)}>
-              <option value="" selected={!model()}>Automatic (cheapest: {autoName()})</option>
-              <For each={models()}>
-                {(m) => {
-                  const r = rates(m.ref)
-                  return (
-                    <option value={m.ref} selected={isPick(m)}>
-                      {hostingMark(m.hosting)} {m.endpointName} · {m.name}
-                      {r?.ratesSource === "endpoint" && Number(r.rates?.input) > 0 ? ` — $${r.rates!.input}/M in` : ""}
-                    </option>
-                  )
-                }}
-              </For>
-            </select>
-          </div>
-        </div>
-        <p class="hint muted" style={{ "font-size": "12.5px", margin: "10px 0 0" }}>
-          The chat keeps its full history; the model continues from the summary. Models with no known context size compact at 32k tokens. Type /compact to do
-          it now.
-        </p>
-      </div>
-    </>
-  )
-}
-
-// ---------------------------------------------------------------------------------------------
 
 /** Settings → Git: watch CI and pull requests on a Gitea remote (1.21 or later). */
 function CiWatchRow(props: { remote: Remote }) {
@@ -1328,7 +1091,7 @@ const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Frida
 const BREAKDOWN_PARTS: { key: keyof InputBreakdown; label: string; color: string; hint: string }[] = [
   { key: "fixed", label: "Fixed text", color: "var(--text-muted)", hint: "System prompt and tool schemas, sent with every step" },
   { key: "conversation", label: "Conversation", color: "var(--clank-blue)", hint: "Your messages and the agent's own words and tool calls" },
-  { key: "reasoning", label: "Earlier reasoning", color: "var(--remote)", hint: "Reasoning from earlier steps sent back (efficiency mode shortens it)" },
+  { key: "reasoning", label: "Earlier reasoning", color: "var(--remote)", hint: "Reasoning from earlier steps sent back" },
   { key: "toolResults", label: "Tool results", color: "var(--accent)", hint: "What file reads, searches and commands returned" },
 ]
 

@@ -40,7 +40,7 @@ import { createLocalAuth, hostAllowed, parseAllowedHosts, LOCKED_HTML, PAIR_HTML
 import { createFolders } from "./folders.mjs"
 import { checkpointWriter } from "./checkpoints.mjs"
 import { instructionIndex } from "./efficiency.mjs"
-import { createCompactor, summaryStore } from "./compact.mjs"
+import { createCompactor, remoteHistory, summaryStore } from "./compact.mjs"
 import { createSandboxProxy } from "./sandboxproxy.mjs"
 import { createUsage } from "./usage.mjs"
 
@@ -140,6 +140,7 @@ const mcpOAuth = createMcpOAuth({ stateDir: env.CLANK_STATE_DIR ?? "/state", ser
 const instructions = instructionIndex()
 const tokenUsage = createUsage({ stateDir: env.CLANK_STATE_DIR ?? "/state", log })
 const helper = createCompactor({ settings, usage: tokenUsage,
+  verifyHistory: (id, provider, since) => remoteHistory(serverApi.request, id, provider, since),
   store: summaryStore({ stateDir: env.CLANK_STATE_DIR ?? "/state", request: serverApi.request }) })
 const mcp = createMcp({
   oauth: mcpOAuth,

@@ -32,6 +32,7 @@ export type Endpoint = {
   /** Input token efficiency mode (patches/0011): for APIs that bill input tokens and give output away. */
   efficiency?: boolean
   deviceGroup?: string
+  retained?: number
   localProfile?: "auto" | "light" | "balanced" | "fast"
   savingsMode?: "background" | "high" | "max"
   helperMaxOutput?: number

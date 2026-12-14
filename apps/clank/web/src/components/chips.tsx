@@ -87,6 +87,8 @@ export function Chips(props: { sessionID?: string; chat?: boolean }) {
       if (device(from) === device(to) && !await confirm({ title: "Switch local model?",
         body: "Loading " + m.id + " on this device may unload " + previous.id + ". The first response may take longer.", ok: "Switch" })) return
     }
+    if (props.sessionID && from?.hosting === "self" && to?.hosting === "remote" &&
+      !await confirm({ title: "Send this chat to a remote model?", body: "Continuing sends local history to " + to.baseURL + ". Remote summarization is blocked for mixed sessions.", ok: "Switch and share history" })) return
     const modes = modesFor(m)
     const nextMode = modes.includes(mode()) ? mode() : modes[0] ?? "plan"
     if (!props.sessionID) {

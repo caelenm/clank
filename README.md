@@ -36,7 +36,7 @@ Linux.
 
 Start with a connection preset in **Settings → Model endpoints** or enter an OpenAI-compatible URL.
 Use a local context profile to limit the working window. For APIs that bill by input, try
-[the three savings levels](docs/efficiency.md). A second model is optional. Clank asks for explicit
+[the context retention slider](docs/efficiency.md). A second model is optional. Clank asks for explicit
 approval before sending code or task excerpts to an optional compactor.
 
 ## Why clank

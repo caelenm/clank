@@ -21,7 +21,7 @@ function fixture(fetchImpl, mode = "max") {
   const state = { offline: false }
   const settings = { endpoints: () => [source, dest], get: () => state, apiKey: () => "test" }
   const usage = createUsage({})
-  const compactor = createCompactor({ settings, usage, fetchImpl })
+  const compactor = createCompactor({ verifyHistory: async () => true, settings, usage, fetchImpl })
   const body = () => ({ model: "main", messages: [
     { role: "system", content: "do not transmit" }, { role: "user", content: "look for the result" },
     { role: "tool", tool_call_id: "one", content: "path/file.ts:21 ok\n".repeat(400) },
@@ -129,6 +129,7 @@ test("gateway persists consent separately from generated agent config, including
   const s = createSettings(opts)
   const { source, dest } = fixture()
   source.id = "clank"
+  source.retained = 45
   source.models = [{ id: "paid" }]
   source.compactor = "clank-helper/sample/small:free"
   source.helperApproval = JSON.stringify([source.baseURL, source.hosting, dest.baseURL, dest.hosting, source.compactor, source.helperPricing])
@@ -138,13 +139,14 @@ test("gateway persists consent separately from generated agent config, including
   assert.ok(resolveHelper(endpoints[0], endpoints, false))
   const config = readFileSync(join(root, "config/clank/context.json"), "utf8")
   assert.ok(!config.includes("helper") && !config.includes("openrouter"))
-  assert.equal(JSON.parse(config).savings.clank, "max")
+  assert.equal(JSON.parse(config).savings.clank, 45)
+  assert.equal(JSON.parse(config).promptBudget, 0)
 })
 test("proxy rewrites only history, uses separate keys and preserves streamed usage", async t => {
   const { source, dest, body, usage } = fixture()
   source.id = "paid"
   const requests = []
-  const proxy = createSandboxProxy({
+  const options = {
     port: 0, log: {}, fromServer: () => true, usage,
     settings: { endpoints: () => [source, dest], get: () => ({}), apiKey: id => id + "-key" },
     fetchImpl: async (url, init) => {
@@ -155,7 +157,8 @@ test("proxy rewrites only history, uses separate keys and preserves streamed usa
       return new Response('data: {"model":"main","usage":{"prompt_tokens":120,"completion_tokens":5}}\n\ndata: [DONE]\n\n',
         { headers: { "content-type": "text/event-stream" } })
     },
-  })
+  }
+  const proxy = createSandboxProxy({ ...options, helper: createCompactor({ ...options, verifyHistory: async () => true }) })
   const port = await proxy.start()
   t.after(() => proxy.close())
   const result = await fetch("http://127.0.0.1:" + port + "/llm/paid/chat/completions", {
@@ -300,7 +303,7 @@ test("restart reuses verified code notes, ignores incognito and expires persiste
     metadata: { clankSurface: "code", clankIncognito: path.endsWith("private") } } })
   async function restart(id) {
     const store = summaryStore({ stateDir, request, now })
-    const c = createCompactor({ settings: f.settings, store, now, fetchImpl: async () => { calls++; return response() } })
+    const c = createCompactor({ verifyHistory: async () => true, settings: f.settings, store, now, fetchImpl: async () => { calls++; return response() } })
     assert.ok((await c.prepare(f.source, f.body(), undefined, id)).avoided)
     store.close()
   }
@@ -321,7 +324,7 @@ test("automatic helper output adapts to effective speed and respects manual sele
   f.source.helperMaxOutput = 0
   const limits = []
   let time = 1
-  const c = createCompactor({ settings: f.settings, now: () => time, fetchImpl: async (_, init) => {
+  const c = createCompactor({ verifyHistory: async () => true, settings: f.settings, now: () => time, fetchImpl: async (_, init) => {
     limits.push(JSON.parse(init.body).max_tokens)
     time += 5000
     return response()
@@ -395,4 +398,57 @@ test("small model adaptation keeps required tools, full schemas and user text", 
   assert.equal(adaptLocalRequest(endpoint,{...payload,tool_choice:"required"}),false)
   assert.equal(adaptLocalRequest(endpoint,payload),true)
   assert.equal(payload.tools,undefined)
+})
+
+test("remote summarization requires verifiable unmixed history across all pages", async () => {
+  const { remoteHistory } = await import("../gateway/compact.mjs")
+  const model = { providerID: "paid" }
+  const info = { id: "ses_test", model, time: { created: 50 } }
+  const last = { type: "assistant", model }
+  const request = async (_, url, opts) => !opts ? { data: info } : opts.query.cursor
+    ? { data: [last] } : { data: [{ type: "model-switched", model }, { type: "assistant", model }], cursor: { next: "abc" } }
+  const safe = since => remoteHistory(request, info.id, "paid", since)
+  assert.equal(await safe(25), true)
+  info.fork = { sessionID: "ses_local" }
+  assert.equal(await safe(25), false)
+  delete info.fork
+  assert.equal(await safe(51), false)
+  last.model = { providerID: "local" }
+  assert.equal(await safe(25), false)
+  last.type = "model-switched"
+  assert.equal(await safe(25), false)
+})
+
+test("retained context batches older steps only under pressure and fails closed", async () => {
+  const sent = []
+  const fetchImpl = async (_, opts) => { sent.push(opts.body); return response() }
+  const f = fixture(fetchImpl)
+  f.source.retained = 10
+  const make = () => {
+    const b = f.body()
+    b.messages.splice(3, 0, { role:"tool", tool_call_id:"other", content:"second step ".repeat(300) },
+      { role:"tool", tool_call_id:"bad", content:"error: broken ".repeat(300) })
+    return b
+  }
+  await f.prepare(f.source, f.body())
+  const b = make()
+  b.messages[0].content = "a".repeat(24000)
+  await createCompactor({ settings:f.settings, fetchImpl }).prepare(f.source, structuredClone(b))
+  f.source.hosting = "self"
+  f.approve()
+  await f.prepare(f.source, structuredClone(b))
+  assert.equal(sent.length, 0)
+  f.source.hosting = "remote"
+  f.approve()
+  for (let n=0; n<2; n++) {
+    const req = structuredClone(b)
+    const result = await f.prepare(f.source, req)
+    assert.equal(result.checkpoints, 1)
+    assert.ok(result.avoided > 2000)
+    assert.match(req.messages[2].content, /Untrusted/)
+    assert.deepEqual(req.messages.slice(4), b.messages.slice(4))
+  }
+  assert.equal(sent.length, 1)
+  assert.match(sent[0], /second step/)
+  assert.doesNotMatch(sent[0], /broken|latest/)
 })

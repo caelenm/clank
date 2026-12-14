@@ -584,8 +584,7 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
               </dl>
               <Show when={(week()?.share ?? 0) >= 0.8}>
                 <div class="notice err" style={{ "margin-top": "8px", "font-size": "12.5px" }}>
-                  Most of this week's input allowance is used. Turn on input token efficiency mode for the endpoint in Settings → Model endpoints, or lower its
-                  input per request or per prompt under Compaction.
+                  Most of this week's input allowance is used. Lower the retained context for your remote model in Settings → Model endpoints.
                 </div>
               </Show>
             </div>
