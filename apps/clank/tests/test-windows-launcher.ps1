@@ -22,11 +22,12 @@ function Invoke-Docker {
   }
   return @{ Code=0; Out=($name + "@sha256:" + $script:digest) }
 }
-$Version = "0.4.35"
+$Version = (Get-Content -Raw (Join-Path $PSScriptRoot "../../../windows/VERSION")).Trim()
+$pinKey = "CLANK_PIN_SERVER_CORE_" + ($Version -replace '\.', '_')
 $script:digest = "a" * 64
 $settings = @{CLANK_SERVER_IMAGE="server-core"; COMPOSE_PROFILES="core"}
 if (-not (Test-ReleaseImages $settings)) { throw "Fresh image verification failed" }
-if (-not $settings["CLANK_PIN_SERVER_CORE_0_4_34"]) { throw "Missing core image pin" }
+if (-not $settings[$pinKey]) { throw "Missing core image pin" }
 $script:offline = $true
 if (-not (Test-ReleaseImages $settings)) { throw "Offline launch failed" }
 $script:digest = "b" * 64
