@@ -37,18 +37,23 @@ export function readUsage(json) {
  * A pass-through stream that calls `done(usage)` once the response ends, with the last usage it
  * saw (or undefined). `kind` is "sse" for event streams, else the body is read as one JSON.
  */
-export function meter(kind, done) {
+export function meter(kind, done, onToken) {
   let last
   let model
   let buffer = ""
   let size = 0
   let skip = false
   const line = (text) => {
-    if (!text.startsWith("data:") || !text.includes('"usage"')) return
+    if (!text.startsWith("data:") || (!onToken && !text.includes('"usage"'))) return
     const data = text.slice(5).trim()
     if (data === "[DONE]") return
     try {
       const json = JSON.parse(data)
+      const delta = json.choices?.[0]?.delta
+      if (onToken && (delta?.content || delta?.reasoning_content || delta?.reasoning || delta?.tool_calls?.length)) {
+        onToken()
+        onToken = undefined
+      }
       last = readUsage(json) ?? last
       if (typeof json.model === "string") model = json.model
     } catch {}
@@ -126,7 +131,7 @@ export function createUsage({ stateDir, now = () => Date.now(), log = console })
 
   return {
     /** One model call's usage. `local`: a self-hosted endpoint. `breakdown`: where its input went. */
-    record({ providerID, model, local = false, usage, breakdown, savings, session, firstByte, role = "primary", elapsed = 0, queue = 0 }) {
+    record({ providerID, model, local = false, usage, breakdown, savings, session, firstByte, firstToken, role = "primary", elapsed = 0, queue = 0 }) {
       if (!usage) return
       const at = now()
       const day = dayOf(at)
@@ -147,10 +152,15 @@ export function createUsage({ stateDir, now = () => Date.now(), log = console })
         row.output += usage.output
         row.requests++
         row.avoided += savings?.avoided ?? 0
+        row.trimmed = (row.trimmed ?? 0) + (savings?.trimmed ?? 0)
         row.wait += savings?.wait ?? 0
         if (savings?.estimatedUSD !== undefined) row.estimatedUSD = (row.estimatedUSD ?? 0) + savings.estimatedUSD
         row.elapsed += elapsed
         row.queue += queue
+        if (Number.isFinite(firstToken)) {
+          row.firstToken = (row.firstToken ?? 0) + firstToken
+          row.timed = (row.timed ?? 0) + 1
+        }
         if (Number.isFinite(firstByte)) row.firstByte = (row.firstByte ?? 0) + firstByte
         if (usage.cost !== undefined) row.cost = (row.cost ?? 0) + usage.cost
       }

@@ -123,10 +123,9 @@ CMD ["/opt/speech/venv/bin/python", "/opt/speech/server.py"]
 FROM ${NODE_IMAGE} AS node
 FROM ${MAMBA_IMAGE} AS mamba
 FROM ${GO_IMAGE} AS go
-FROM ${UBUNTU_IMAGE} AS server
+FROM ${UBUNTU_IMAGE} AS server-core
 # LaTeX for theses and papers (texlive-latex-extra, texlive-science, biblatex + biber, ~0.7 GB more):
 # build with --build-arg TEX_EXTRA=true (docker-compose.yml sets it).
-ARG TEX_EXTRA=false
 # GUI testing: a virtual screen (Xvfb, Openbox), xdotool, AT-SPI, screenshots and noVNC for the
 # Display panel (~250 MB more). These need system packages, so they're a build option, not a pack.
 ARG GUI_TEST=false
@@ -141,9 +140,7 @@ RUN --mount=type=secret,id=extra_ca,required=false set -eu; \
     pkgs="ca-certificates curl git git-lfs ripgrep fd-find universal-ctags build-essential pkg-config libssl-dev \
           xz-utils unzip zip procps jq tini less file patch sqlite3 iproute2 lsof \
           python3 python3-venv python3-dev python3-pip \
-          python3-pil python3-matplotlib graphviz librsvg2-bin fonts-dejavu-core \
-          latexmk texlive-latex-base texlive-latex-recommended texlive-fonts-recommended"; \
-    if [ "$TEX_EXTRA" = true ]; then pkgs="$pkgs texlive-latex-extra texlive-science texlive-bibtex-extra biber"; fi; \
+          python3-pil python3-matplotlib graphviz librsvg2-bin fonts-dejavu-core"; \
     if [ "$GUI_TEST" = true ]; then pkgs="$pkgs xvfb openbox xdotool x11vnc novnc websockify scrot dbus-x11 at-spi2-core python3-pyatspi x11-utils fonts-dejavu-core"; fi; \
     apt-install $pkgs; \
     ln -s /usr/bin/fdfind /usr/local/bin/fd; \
@@ -260,3 +257,17 @@ WORKDIR /workspace
 EXPOSE 4096
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/clank-server"]
 CMD ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
+
+# Full server shares the core image. Keep TeX in the final optional layer.
+FROM server-core AS server
+ARG TEX_EXTRA=false
+USER root
+COPY build/apt-install.sh /usr/local/sbin/apt-install
+RUN --mount=type=secret,id=extra_ca,required=false set -eu; \
+    pkgs="latexmk texlive-latex-base texlive-latex-recommended texlive-fonts-recommended"; \
+    if [ "$TEX_EXTRA" = true ]; then pkgs="$pkgs texlive-latex-extra texlive-science texlive-bibtex-extra biber"; fi; \
+    HOME=/root USER=root apt-install $pkgs; \
+    rm -f /usr/local/sbin/apt-install /usr/bin/su /bin/su /usr/bin/sudo /usr/sbin/gosu; \
+    find / -xdev -perm /6000 -type f -exec chmod a-s {} +; \
+    test -z "$(find / -xdev -perm /6000 -type f)"
+USER 1000:1000

@@ -60,7 +60,7 @@ jobs:
           set -eu
           version=$(tr -d '[:space:]' < mac/VERSION)
           owner="${GITHUB_REPOSITORY_OWNER,,}"
-          for service in gateway server egress speech; do
+          for service in gateway server server-core egress speech; do
             until docker buildx imagetools inspect "ghcr.io/$owner/clank-$service:$version" >/dev/null 2>&1; do
               echo "Waiting for clank-$service:$version"
               sleep 30

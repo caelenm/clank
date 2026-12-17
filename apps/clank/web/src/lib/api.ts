@@ -31,6 +31,8 @@ export type Endpoint = {
   hosting?: "self" | "remote"
   /** Input token efficiency mode (patches/0011): for APIs that bill input tokens and give output away. */
   efficiency?: boolean
+  deviceGroup?: string
+  retained?: number
   localProfile?: "auto" | "light" | "balanced" | "fast"
   savingsMode?: "background" | "high" | "max"
   helperMaxOutput?: number
@@ -130,7 +132,7 @@ export type InputBreakdown = { fixed: number; conversation: number; reasoning: n
 export type TokenRequest = { at: number; providerID: string; model?: string; local: boolean; input: number; output: number; cached: number; savings?: { avoided: number; wait: number; reason?: string }; breakdown?: InputBreakdown }
 export type TokenSummary = {
   remoteInputIncludingHelpers?: number
-  calls?: { providerID: string; session?: string; firstByte?: number; estimatedUSD?: number; model?: string; role: string; input: number; output: number; requests: number; avoided: number; wait: number; elapsed: number; queue: number; cost?: number }[]
+  calls?: { providerID: string; session?: string; firstByte?: number; trimmed?: number; firstToken?: number; timed?: number; estimatedUSD?: number; model?: string; role: string; input: number; output: number; requests: number; avoided: number; wait: number; elapsed: number; queue: number; cost?: number }[]
   today: TokenTotals
   week: TokenTotals & { since: string; breakdown?: InputBreakdown }
   weeklyCap: number
@@ -211,6 +213,7 @@ export type SpeechModels = {
   models: SpeechModel[]
   service: {
     optional?: boolean
+    pending?: boolean
     ok: boolean
     loaded?: string[]
     active?: string[]
@@ -390,6 +393,7 @@ export const gateway = {
   setCompaction: (s: Partial<NonNullable<Settings["compaction"]>>) => call<Settings>("PUT", "/compaction", s),
   testSearch: (url: string) => call<{ ok: boolean; results: number }>("POST", "/search/test", { url }),
   setUi: (u: Partial<NonNullable<Settings["ui"]>>) => call<Settings>("PUT", "/ui", u),
+  cancelCompaction: (id: string) => call("POST", "/compaction/" + encodeURIComponent(id) + "/cancel", {}),
   instructions: (id: string) => call<{ paths: string[] }>("GET", "/instructions/" + encodeURIComponent(id)),
   doctor: () => call<{ rows: DoctorRow[] }>("GET", "/doctor"),
   setPreferences: (p: { newBranchPerSession?: boolean; worktreePerSession?: boolean }) => call<Settings>("PUT", "/preferences", p),
@@ -422,6 +426,9 @@ export const gateway = {
   saveStt: (s: { provider: Settings["stt"]["provider"]; baseURL?: string; model?: string; apiKey?: string }) => call<Settings>("PUT", "/stt", s),
   saveTts: (t: Partial<NonNullable<Settings["tts"]>> & { apiKey?: string }) => call<Settings>("PUT", "/tts", t),
   ttsVoices: () => call<{ default: string; voices: { id: string; name: string }[] }>("GET", "/tts/voices"),
+  documents: () => call<{installed:boolean; pending:boolean}>("GET", "/components/documents"),
+  installDocuments: () => call<{pending:boolean}>("POST", "/components/documents", {}),
+  installVoice: () => call<{pending:boolean}>("POST", "/components/voice", {}),
   speechModels: () => call<SpeechModels>("GET", "/speech/models"),
   downloadSpeechModel: (id: string) => call<{ models: SpeechModel[] }>("POST", `/speech/models/${id}/download`),
   removeSpeechModel: (id: string) => call<{ models: SpeechModel[] }>("DELETE", `/speech/models/${id}`),

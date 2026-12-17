@@ -53,6 +53,13 @@ export async function refreshSpeech() {
 
 /** Every built-in model of a kind. With an NVIDIA GPU the larger ones are recommended. */
 export function ModelCard(props: { kind: "stt" | "tts" }) {
+  async function requestVoice() {
+    if (!await confirm({title:"Install local speech?",body:"Clank will download the speech image on its next launcher start. It can use several GB of disk space. Voice models are downloaded separately.",ok:"Schedule install"})) return
+    try {
+      await gateway.installVoice()
+      await refreshSpeech()
+    } catch (error) { app.toast(errorText(error), true) }
+  }
   const onGpu = () => speech()?.service.provider === "cuda"
   const models = () => (speech()?.models ?? []).filter((m) => m.kind === props.kind).sort((a, b) => Number(Boolean(b.gpu) === onGpu()) - Number(Boolean(a.gpu) === onGpu()))
   return (
@@ -62,7 +69,12 @@ export function ModelCard(props: { kind: "stt" | "tts" }) {
           {onGpu() ? `Running on the GPU (${speech()!.service.gpu ?? "NVIDIA"}).` : "Running on the CPU."} clank uses the best downloaded model for it.
         </div>
       </Show>
-      <Show when={!speech()?.service.optional} fallback={<p class="muted">{speech()?.service.error}</p>}>
+      <Show when={!speech()?.service.optional} fallback={
+        <Show when={!speech()?.service.pending} fallback={<p>Installation scheduled. Close and reopen Clank through the launcher, or run the Docker host launcher again.</p>}>
+          <p class="muted">{speech()?.service.error}</p>
+          <button class="btn small primary" onClick={requestVoice}>Install local speech</button>
+        </Show>
+      }>
         <For each={models()}>{(m) => <OneModel model={m} recommended={Boolean(m.gpu) === onGpu()} />}</For>
       </Show>
     </Show>

@@ -280,7 +280,7 @@ at run time, no `apt` at run time.
   llama.cpp and LM Studio reuse their prompt cache instead of reprocessing the whole history. If
   summarizing is still due in trim mode, the summary is written without a model call. The gateway
   writes the choice to `OPENCODE_CONTEXT_TRIM_FILE`.
-- **Savings and optional compactor** are configured per endpoint. See [the setup guide and benchmark](../../docs/efficiency.md). Patch 0012 exercises the savings levels in the OpenCode test suite.
+- **Savings and optional compactor** are configured per endpoint. See [the setup guide and benchmark](../../docs/efficiency.md). Patch 0012 exercises the savings levels in the OpenCode test suite. Patch 0013 associates a pre/post-trim estimate with the message array using a WeakMap. The gateway consumes the internal header before forwarding the request.
 - **Input token efficiency mode** (a switch on each endpoint in Settings → Model endpoints; off by
   default). For APIs that bill input tokens, with no prompt caching, and give output away. Every
   step of an agent loop (each read, command or edit) sends the whole conversation again and is

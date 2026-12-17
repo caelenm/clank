@@ -267,8 +267,8 @@ export function contextTrimFile(compaction, endpoints = [], reader) {
   const efficient = inMode.map(({ providerID }) => providerID)
   const profiles = Object.fromEntries(endpoints.filter(({ providerID, endpoint }) => local.includes(providerID) && ["light", "balanced", "fast"].includes(endpoint.localProfile))
     .map(({ providerID, endpoint }) => [providerID, endpoint.localProfile]))
-  const savings = Object.fromEntries(inMode.filter(({ endpoint }) => ["high", "max"].includes(endpoint.savingsMode))
-    .map(({ providerID, endpoint }) => [providerID, endpoint.savingsMode]))
+  const savings = Object.fromEntries(inMode.filter(({ endpoint }) => endpoint.retained || ["high", "max"].includes(endpoint.savingsMode))
+    .map(({ providerID, endpoint }) => [providerID, endpoint.retained ?? endpoint.savingsMode]))
   const replay = Object.fromEntries(
     inMode.flatMap(({ providerID, endpoint }) =>
       Object.entries(endpoint.replay ?? {})

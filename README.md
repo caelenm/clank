@@ -36,7 +36,7 @@ Linux.
 
 Start with a connection preset in **Settings → Model endpoints** or enter an OpenAI-compatible URL.
 Use a local context profile to limit the working window. For APIs that bill by input, try
-[the three savings levels](docs/efficiency.md). A second model is optional. Clank asks for explicit
+[the context retention slider](docs/efficiency.md). A second model is optional. Clank asks for explicit
 approval before sending code or task excerpts to an optional compactor.
 
 ## Why clank
@@ -80,11 +80,11 @@ The desktop installers set up Docker if needed and add clank to your apps. On a 
 [windows/](windows/README.md), [mac/](mac/README.md), [linux/](linux/README.md) and
 [docker/](docker/README.md).
 
-### Local voice
+### Optional components
 
-Fresh desktop and Docker installs skip the speech image. Upgrades from earlier versions keep it enabled.
-To install it, change `COMPOSE_PROFILES=core` to `COMPOSE_PROFILES=voice` in Clank's `.env`,
-restart through the launcher, then download a model under **Settings → Voice**.
+Starting with the 0.4.34 development build, new desktop and Docker installations start with a smaller server. Upgrades keep existing components. Use **Settings → Packs** to schedule LaTeX or **Settings → Voice** to schedule local speech. Restart through the launcher or run the Docker host launcher again, then choose a speech model. Office, Chromium, Java and Android remain separate packs.
+
+For manual configuration, set `CLANK_SERVER_IMAGE=server` for LaTeX or `COMPOSE_PROFILES=voice` for speech in Clank's `.env`.
 Keep this file private because it also contains credentials.
 
 | Platform | Settings file |
@@ -94,7 +94,7 @@ Keep this file private because it also contains credentials.
 | Linux | `~/.local/share/clank/.env` or `$XDG_DATA_HOME/clank/.env` |
 | Docker | `docker/.env` beside the launcher |
 
-Umbrel still includes the speech service.
+Umbrel includes both components. See [backup and recovery](docs/recovery.md) before upgrading.
 
 Desktop and Docker host installs try the prebuilt images three times. For a deliberate source
 build, set `CLANK_BUILD_FROM_SOURCE=1` in the launcher environment. Umbrel builds its own images.

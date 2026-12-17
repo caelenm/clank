@@ -675,6 +675,12 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
   // Before 0.4.21 there was no `chosen`: a saved SearXNG was the user's pick, the built-in maybe not.
   if (raw.search && raw.search.chosen === undefined) state.search.chosen = raw.search.provider === "searxng"
   state.compaction = { ...defaults().compaction, ...state.compaction }
+  for (const endpoint of [state.endpoint, ...(state.endpoints ?? [])]) {
+    if (!endpoint?.baseURL || endpoint.retained !== undefined) continue
+    endpoint.retained = 50
+    endpoint.efficiency = endpointHosting(endpoint) === "remote"
+    endpoint.helperApproval = ""
+  }
   state.usage = { ...defaults().usage, ...state.usage }
   state.ui = { ...defaults().ui, ...state.ui }
   state.ciWatch = { ...(state.ciWatch ?? {}) }
@@ -763,6 +769,9 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
       baseURL: endpoint.baseURL,
       hosting: endpointHosting(endpoint),
       efficiency: Boolean(endpoint.efficiency),
+      retained: endpoint.retained,
+      remoteSince: endpoint.remoteSince,
+      deviceGroup: endpoint.deviceGroup ?? "",
       localProfile: endpoint.localProfile ?? "auto",
       savingsMode: endpoint.savingsMode ?? "background",
       helperMaxOutput: endpoint.helperMaxOutput === 0 ? 0 : endpoint.helperMaxOutput === 64 ? 64 : 128,
@@ -786,11 +795,13 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
     const p = state.personalization
     const providers = allEndpoints().map(({ providerID, endpoint, keyFile }) => ({ providerID, endpoint, keyFile }))
     const merged = rememberRule(mergeProviders(current, providers, state.defaultModel, state.smallModel, sandboxUrl), p.useMemories && p.agentMemories)
-    const reader = readerModel(state.compaction, allEndpoints(), sandboxUrl)
+    const unified = providers.some(p => p.endpoint?.retained !== undefined)
+    const policy = unified ? { ...state.compaction, strategy: "trim", reader: "", model: "", promptBudget: 0 } : state.compaction
+    const reader = readerModel(policy, allEndpoints(), sandboxUrl)
     const withFeatures = featureConfig(merged, {
       subagents: state.subagents,
       search: state.search,
-      compaction: state.compaction,
+      compaction: policy,
       endpoint: state.endpoint,
       providerID: PROVIDER_ID,
       refs: allRefs(),
@@ -798,7 +809,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
     })
     writeFileAtomic(opencodeFile, JSON.stringify(withFeatures, null, 2) + "\n")
     writeFileAtomic(subagentsFile, subagentLimitFile(state.subagents, Boolean(reader)))
-    writeFileAtomic(contextFile, contextTrimFile(state.compaction, allEndpoints(), reader))
+    writeFileAtomic(contextFile, contextTrimFile(policy, allEndpoints(), reader))
   }
 
   return {
@@ -1092,7 +1103,9 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
         const hosting = raw.hosting === "self" || raw.hosting === "remote" ? raw.hosting : current.hosting
         const href = url ? url.href.replace(/\/+$/, "") : ""
         // Input token efficiency mode, and what the endpoint took in place of earlier reasoning (asked again when its URL changes).
-        const efficiency = raw.efficiency !== undefined ? Boolean(raw.efficiency) : Boolean(current.efficiency)
+        const retained = raw.retained ?? current.retained
+        if (retained !== undefined && (!Number.isInteger(retained) || retained < 10 || retained > 100)) throw new UserError("Context retained must be 10–100%")
+        const efficiency = retained !== undefined ? endpointHosting({ baseURL: href, hosting }) === "remote" : raw.efficiency !== undefined ? Boolean(raw.efficiency) : Boolean(current.efficiency)
         // Per model; a model that is gone takes its answer with it.
         const ids = new Set(models.map((m) => m.id))
         const kept = current.baseURL === href ? Object.entries(current.replay ?? {}).filter(([model, r]) => ids.has(model) && REPLAY_MODES.includes(r?.mode)) : []
@@ -1103,6 +1116,11 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
           baseURL: href,
           ...(hosting ? { hosting } : {}),
           ...(efficiency ? { efficiency } : {}),
+          ...(retained !== undefined ? { retained } : {}),
+          ...(endpointHosting({ baseURL: href, hosting }) === "remote" ? {
+            remoteSince: current.baseURL === href && endpointHosting(current) === "remote" && current.remoteSince ? current.remoteSince : Date.now(),
+          } : {}),
+          deviceGroup: String(raw.deviceGroup ?? current.deviceGroup ?? "").trim().slice(0, 64),
           localProfile: ["auto", "light", "balanced", "fast"].includes(raw.localProfile) ? raw.localProfile : current.localProfile ?? "auto",
           savingsMode: ["high", "max", "background"].includes(raw.savingsMode) ? raw.savingsMode : current.savingsMode ?? "background",
           helperMaxOutput: (raw.helperMaxOutput ?? current.helperMaxOutput) === 0 ? 0 : (raw.helperMaxOutput ?? current.helperMaxOutput) === 64 ? 64 : 128,

@@ -4,6 +4,7 @@ import { gateway, opencode } from "../lib/api"
 import { costLine, formatCost, formatTokens, lastResponse, slug, sourceLabel } from "../lib/format"
 import { exportMarkdown } from "../lib/export"
 import { Icon } from "./icons"
+import { currentSources } from "../lib/instructions"
 import { redact } from "../lib/redact"
 import { confirm, Menu, Modal } from "./ui"
 import { openSettings } from "./settings"
@@ -54,6 +55,9 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
 
   const [showSources, setShowSources] = createSignal(false)
   const [sources] = createResource(() => showSources() && props.sessionID, gateway.instructions)
+  const activeSources = createMemo(() => showSources() && props.sessionID && !sources.error
+    ? currentSources(sources()?.paths ?? [], app.data.session.message.list(props.sessionID) ?? [])
+    : [])
   const injected = createMemo(() => {
     if (!showSources() || !props.sessionID) return []
     const paths = new Set<string>()
@@ -208,6 +212,7 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
     const target = users.at(-1)
     if (!target) return app.toast("Nothing to undo")
     try {
+      void gateway.cancelCompaction(props.sessionID).catch(() => {})
       await opencode.session.revert.stage({ sessionID: props.sessionID, messageID: target.id, files: true } as never)
       void app.data.session.sync(props.sessionID)
       setText(target.text ?? "")
@@ -228,6 +233,7 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
   }
   async function interrupt() {
     if (!props.sessionID) return
+    void gateway.cancelCompaction(props.sessionID).catch(() => {})
     await opencode.session.interrupt({ sessionID: props.sessionID } as never).catch((e: unknown) => app.toast(errorText(e), true))
   }
 
@@ -504,9 +510,9 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
           <div class="modal-body" style={{ "overflow-wrap": "anywhere" }}>
             <h3>Instruction sources</h3>
             <p>OpenCode loads global guidance first, then project files from the current directory up to the project root, then configured instructions. In each directory AGENTS.md takes precedence over CLAUDE.md.</p>
-            <h4>Last observed system prompt</h4>
+            <h4>Observed prompt and instruction updates</h4>
             <Show when={!sources.error} fallback={<p>Unable to check the gateway.</p>}>
-              <For each={sources()?.paths} fallback={<p>{sources.loading ? "Checking…" : "No local file markers recorded."}</p>}>
+              <For each={activeSources()} fallback={<p>{sources.loading ? "Checking…" : "No local file markers recorded."}</p>}>
                 {path => <div><code>{path}</code></div>}
               </For>
             </Show>
@@ -560,7 +566,7 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
                       </dd>
                       <Show when={w().lastRemote?.savings}>{(s) => <>
                         <dt>Last remote call · estimated savings</dt>
-                        <dd>{formatTokens(s().avoided)} input after trimming · {s().wait} ms waiting {s().reason}</dd>
+                        <dd>{formatTokens(s().avoided)} total input avoided · {s().wait} ms waiting {s().reason}</dd>
                       </>}</Show>
                       <Show when={w().lastRemote?.breakdown}>
                         {(b) => (
@@ -578,8 +584,7 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
               </dl>
               <Show when={(week()?.share ?? 0) >= 0.8}>
                 <div class="notice err" style={{ "margin-top": "8px", "font-size": "12.5px" }}>
-                  Most of this week's input allowance is used. Turn on input token efficiency mode for the endpoint in Settings → Model endpoints, or lower its
-                  input per request or per prompt under Compaction.
+                  Most of this week's input allowance is used. Lower the retained context for your remote model in Settings → Model endpoints.
                 </div>
               </Show>
             </div>

@@ -23,3 +23,10 @@ export function guessHosting(url: string): "self" | "remote" {
 
 /** A colored marker for <option> text, where CSS can't style part of the label. */
 export const hostingMark = (hosting?: "self" | "remote") => (hosting === "remote" ? "🟡" : "🟢")
+export const presets = [
+  ["Ollama", "http://host.docker.internal:11434/v1"],
+  ["LM Studio", "http://host.docker.internal:1234/v1"],
+  ["llama.cpp", "http://host.docker.internal:8080/v1"],
+  ["vLLM", "http://host.docker.internal:8000/v1"],
+  ["OpenRouter", "https://openrouter.ai/api/v1"],
+]

@@ -56,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [egress, gateway, speech, server]
+        target: [egress, gateway, speech, server, server-core]
         arch: [amd64, arm64]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -96,13 +96,14 @@ jobs:
           set -euo pipefail
           export DOCKER_CONFIG="$(mktemp -d)"
           owner="${GITHUB_REPOSITORY_OWNER,,}"
-          for target in gateway server egress speech; do
+          for target in gateway server server-core egress speech; do
             image="ghcr.io/$owner/clank-$target"
             candidate="$image:$GITHUB_SHA-$ARCH"
             docker pull "$candidate"
             test "$(docker image inspect --format '{{.Architecture}}' "$candidate")" = "$ARCH"
             case "$target" in
               gateway) smoke="node --check /app/gateway.mjs" ;;
+              server-core) smoke="test -x /usr/local/bin/clank-server && ! command -v pdflatex" ;;
               server) smoke="test -x /usr/local/bin/clank-server" ;;
               egress) smoke="test -x /usr/local/bin/clank-egress" ;;
               speech) smoke="test -x /opt/speech/venv/bin/python" ;;
@@ -113,7 +114,7 @@ jobs:
             docker buildx imagetools inspect "$image@$digest" --raw | jq -e --arg image "$image" --arg arch "$ARCH" --arg digest "$digest" \
               '{image:$image, architecture:$arch, digest:$digest, compressedLayerBytes:([.layers[].size] | add)}' > "$target.json"
           done
-          jq -s --arg version "$VERSION" --arg commit "$GITHUB_SHA" '{version:$version, commit:$commit, images:.}' gateway.json server.json egress.json speech.json > "release-$VERSION-$ARCH.json"
+          jq -s --arg version "$VERSION" --arg commit "$GITHUB_SHA" '{version:$version, commit:$commit, images:.}' gateway.json server.json server-core.json egress.json speech.json > "release-$VERSION-$ARCH.json"
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ needs.version.outputs.version }}-${{ matrix.arch }}
@@ -127,7 +128,7 @@ jobs:
       packages: write
     strategy:
       matrix:
-        target: [egress, gateway, speech, server]
+        target: [egress, gateway, speech, server, server-core]
     steps:
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3

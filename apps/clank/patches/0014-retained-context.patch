@@ -1,0 +1,32 @@
+diff --git a/packages/core/src/session/context-trim.ts b/packages/core/src/session/context-trim.ts
+--- a/packages/core/src/session/context-trim.ts
++++ b/packages/core/src/session/context-trim.ts
+@@ -185,6 +185,11 @@
+     const cap = profile === "light" ? 16384 : profile === "balanced" ? 32768 : profile === "fast" ? 131072 : 0
+     return cap && window > 0 ? Math.min(window, cap) : window
+   }
++  const percent = s.savings?.[providerID]
++  if (typeof percent === "number" && percent >= 10 && percent <= 100) {
++    const available = window > 0 ? window : 24000
++    return Math.min(available, Math.max(MIN_BUDGET, Math.floor(available * percent / 100)))
++  }
+   const budget = budgetFor(providerID, s)
+   if (!budget) return window
+   return window > 0 ? Math.min(window, budget) : budget
+diff --git a/packages/core/test/clank-retained.test.ts b/packages/core/test/clank-retained.test.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/core/test/clank-retained.test.ts
+@@ -0,0 +1,12 @@
++import { expect, test } from "bun:test"
++import { ContextTrim } from "../src/session/context-trim"
++
++test("remote slider respects model limits, local cache and unlimited prompts", () => {
++  const s = { strategy: "trim" as const, budget: 24000, local: ["local"], efficient: ["paid"], savings: { paid: 25, local: 10 } }
++  expect(ContextTrim.windowFor("paid", 128000, s)).toBe(32000)
++  expect(ContextTrim.windowFor("paid", 4096, s)).toBe(4096)
++  expect(ContextTrim.windowFor("paid", 0, s)).toBe(8000)
++  expect(ContextTrim.windowFor("local", 128000, s)).toBe(128000)
++  expect(ContextTrim.modeFor("local", s)).toBe(ContextTrim.BATCH)
++  expect(ContextTrim.promptLimitFor("paid", s)).toBe(0)
++})

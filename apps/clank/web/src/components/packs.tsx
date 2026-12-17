@@ -84,6 +84,14 @@ function PackCard(props: { pack: Pack; busy: boolean; onInstall: (keep: boolean)
 }
 
 export function PacksPage() {
+  const [documents, {refetch: refreshDocuments}] = createResource(gateway.documents)
+  async function installDocuments() {
+    if (!await confirm({title:"Install LaTeX?", body:"On the next launch Clank will download a larger server image with TeX Live and latexmk.", ok:"Schedule install"})) return
+    try {
+      await gateway.installDocuments()
+      await refreshDocuments()
+    } catch (e) { app.toast(errorText(e), true) }
+  }
   const [data, setData] = createSignal<Packs>()
   const [error, setError] = createSignal<string>()
   let timer: ReturnType<typeof setInterval> | undefined
@@ -117,6 +125,11 @@ export function PacksPage() {
   return (
     <>
       <h3>Packs</h3>
+      <Show when={!documents.error && documents()?.installed === false}>
+        <Show when={!documents()?.pending} fallback={<p>LaTeX installation scheduled. Restart Clank through its launcher.</p>}>
+          <button class="btn small" onClick={installDocuments}>Install LaTeX on next launch</button>
+        </Show>
+      </Show>
       <p class="lede">
         Toolchains the agent can use, installed into <span class="mono">/opt/packages</span> without rebuilding clank. Downloads are checked against pinned checksums,
         and a pack's hosts are opened only while it installs. The agent can run <span class="mono">clank-pack</span> too.
