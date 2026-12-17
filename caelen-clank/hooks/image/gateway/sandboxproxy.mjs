@@ -174,6 +174,8 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, s
             if (r.endpoint.efficiency && Number.isSafeInteger(trimmed) && trimmed > 0 && trimmed <= 10000000) {
               savings.trimmed = trimmed
               savings.avoided += trimmed
+            }
+            if (savings.avoided > 0) {
               const model = r.endpoint.models?.find(m => m.id === payload.model)
               if (endpointHosting(r.endpoint) !== "self" && model?.ratesSource === "endpoint" && Number.isFinite(model.rates?.input))
                 savings.estimatedUSD = savings.avoided * model.rates.input / 1e6

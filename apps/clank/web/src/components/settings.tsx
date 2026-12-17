@@ -386,10 +386,10 @@ function EndpointPage() {
               </Show>
               <Show when={e.hosting === "remote"}>
                 <div class="field">
-                  <label>Context retained · {e.retained}%</label>
-                  <input type="range" min="10" max="100" step="5" value={e.retained} aria-label="Context retained" onInput={ev => setForm("endpoints", i(), "retained", Number(ev.currentTarget.value))} />
-                  <span class="hint">Lower values save input. Higher values keep more history. This target never stops a task.</span>
-                  <For each={e.models.filter(m => m.context)}>{m => <span class="hint">{m.name || m.id} · up to {formatTokens(Math.min(m.context!, Math.max(8000, Math.floor(m.context! * e.retained / 100))))} tokens</span>}</For>
+                  <label>Request target · {e.retained === 100 ? "Full window" : `${e.retained}%`}</label>
+                  <input type="range" min="10" max="100" step="5" value={e.retained} aria-label="Request target" onInput={ev => setForm("endpoints", i(), "retained", Number(ev.currentTarget.value))} />
+                  <span class="hint">Each step resends history. Percentages use up to 64k tokens as the base (8k minimum target where supported). At 100% the full model window is available. Required content can exceed the target.</span>
+                  <For each={e.models.filter(m => m.id)}>{m => <span class="hint">{m.name || m.id} · target {formatTokens(Math.min(m.context || 24000, Math.max(8000, Math.floor(Math.min(m.context || 24000, e.retained < 100 ? 64000 : Infinity) * e.retained / 100))))} tokens</span>}</For>
                   <label>Summarizer</label>
                   <select value={e.compactor} onChange={(ev) => setForm("endpoints", i(), { compactor: ev.currentTarget.value, helperApproval: "", helperPricing: "metadata" })}>
                     <option value="">Trim only</option>
@@ -1171,11 +1171,11 @@ function TokenAllowance() {
                 <Show when={row.session}><span class="hint">Session {row.session}</span></Show>
                 <Show when={row.elapsed > 0}><span class="hint">{(1000 * row.output / row.elapsed).toFixed(1)} output tok/s including processing
                   {row.timed && row.firstToken !== undefined ? " · " + Math.round(row.firstToken / row.timed) + " ms to first token" : row.firstByte !== undefined ? " · " + Math.round(row.firstByte / row.requests) + " ms to first byte" : ""}</span></Show>
-                <span class="hint">{formatTokens(row.input)} in · {formatTokens(row.output)} out · {row.requests} calls
+                <span class="hint">{formatTokens(row.input)} in · {formatTokens(row.output)} out · {row.requests} calls · {formatTokens(Math.round(row.input / Math.max(1, row.requests)))} input per call
                   {row.estimatedUSD !== undefined ? " · estimated input savings $" + row.estimatedUSD.toFixed(5) : ""}
                   {row.cost !== undefined ? " · reported $" + row.cost.toFixed(5) : ""}
                   {row.role === "compactor" ? " · " + row.elapsed + " ms running · " + row.queue + " ms queued" :
-                    " · estimated " + formatTokens(row.avoided) + " input saved (" + Math.round(100 * row.avoided / Math.max(1, row.input + row.avoided)) + "%) · " + formatTokens(row.trimmed ?? 0) + " by OpenCode · " + formatTokens(row.avoided - (row.trimmed ?? 0)) + " by gateway · " + row.wait + " ms waiting"}
+                    " · estimated " + formatTokens(row.avoided) + " input saved (" + Math.round(100 * row.avoided / Math.max(1, row.input + row.avoided)) + "%) · " + formatTokens(row.trimmed ?? 0) + " by OpenCode · " + formatTokens(row.avoided - (row.trimmed ?? 0)) + " by gateway · " + row.wait + " ms waiting" + (row.reason ? " · Last summary status · " + row.reason : "")}
                 </span>
               </div>}</For>
               <span class="hint">All remote input including helpers · {formatTokens(t().remoteInputIncludingHelpers ?? t().week.input)}. Compactor usage is separate from the primary remote allowance. {t().lastRemote?.savings?.reason}</span>

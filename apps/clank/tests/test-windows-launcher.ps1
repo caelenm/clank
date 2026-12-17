@@ -22,7 +22,7 @@ function Invoke-Docker {
   }
   return @{ Code=0; Out=($name + "@sha256:" + $script:digest) }
 }
-$Version = "0.4.34"
+$Version = "0.4.35"
 $script:digest = "a" * 64
 $settings = @{CLANK_SERVER_IMAGE="server-core"; COMPOSE_PROFILES="core"}
 if (-not (Test-ReleaseImages $settings)) { throw "Fresh image verification failed" }

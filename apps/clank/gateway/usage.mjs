@@ -154,6 +154,8 @@ export function createUsage({ stateDir, now = () => Date.now(), log = console })
         row.avoided += savings?.avoided ?? 0
         row.trimmed = (row.trimmed ?? 0) + (savings?.trimmed ?? 0)
         row.wait += savings?.wait ?? 0
+        if (savings?.reason) row.reason = savings.reason
+        else if (savings?.checkpoints) delete row.reason
         if (savings?.estimatedUSD !== undefined) row.estimatedUSD = (row.estimatedUSD ?? 0) + savings.estimatedUSD
         row.elapsed += elapsed
         row.queue += queue
@@ -206,7 +208,10 @@ export function createUsage({ stateDir, now = () => Date.now(), log = console })
         const key = JSON.stringify([row.providerID, row.model, row.role, row.session])
         const total = calls.get(key)
         if (!total) calls.set(key, { ...row })
-        else for (const [k, v] of Object.entries(row)) if (typeof v === "number") total[k] = (total[k] ?? 0) + v
+        else {
+          total.reason = row.reason
+          for (const [k, v] of Object.entries(row)) if (typeof v === "number") total[k] = (total[k] ?? 0) + v
+        }
       }
       // Where this week's input went, over the requests that were split up.
       const split = data.days.filter((d) => d.day >= start && d.breakdown)

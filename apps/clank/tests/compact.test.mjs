@@ -440,6 +440,9 @@ test("retained context batches older steps only under pressure and fails closed"
   assert.equal(sent.length, 0)
   f.source.hosting = "remote"
   f.approve()
+  const initial = await f.prepare(f.source, structuredClone(b))
+  assert.equal(initial.wait, 0)
+  await new Promise(resolve => setImmediate(resolve))
   for (let n=0; n<2; n++) {
     const req = structuredClone(b)
     const result = await f.prepare(f.source, req)
@@ -451,4 +454,25 @@ test("retained context batches older steps only under pressure and fails closed"
   assert.equal(sent.length, 1)
   assert.match(sent[0], /second step/)
   assert.doesNotMatch(sent[0], /broken|latest/)
+})
+
+test("25% of a million-token model starts near 16k and avoids retrying truncated notes", async () => {
+  const sent = []
+  const f = fixture(async (_, options) => {
+    sent.push(JSON.parse(options.body))
+    return Response.json({ choices: [{ finish_reason: "length", message: { content: "" } }] })
+  })
+  f.source.retained = 25
+  f.source.models = [{ id: "main", context: 1000000 }]
+  const body = f.body()
+  body.messages[0].content = "x".repeat(44000)
+  const first = await f.prepare(f.source, structuredClone(body))
+  assert.equal(first.wait, 0)
+  await new Promise(resolve => setImmediate(resolve))
+  const second = await f.prepare(f.source, body)
+  assert.equal(second.reason, "truncated summary")
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].max_tokens, 512)
+  assert.equal(sent[0].reasoning.enabled, false)
+  assert.equal(second.avoided, 0)
 })

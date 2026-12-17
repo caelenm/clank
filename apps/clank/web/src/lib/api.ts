@@ -132,7 +132,7 @@ export type InputBreakdown = { fixed: number; conversation: number; reasoning: n
 export type TokenRequest = { at: number; providerID: string; model?: string; local: boolean; input: number; output: number; cached: number; savings?: { avoided: number; wait: number; reason?: string }; breakdown?: InputBreakdown }
 export type TokenSummary = {
   remoteInputIncludingHelpers?: number
-  calls?: { providerID: string; session?: string; firstByte?: number; trimmed?: number; firstToken?: number; timed?: number; estimatedUSD?: number; model?: string; role: string; input: number; output: number; requests: number; avoided: number; wait: number; elapsed: number; queue: number; cost?: number }[]
+  calls?: { providerID: string; session?: string; firstByte?: number; trimmed?: number; reason?: string; firstToken?: number; timed?: number; estimatedUSD?: number; model?: string; role: string; input: number; output: number; requests: number; avoided: number; wait: number; elapsed: number; queue: number; cost?: number }[]
   today: TokenTotals
   week: TokenTotals & { since: string; breakdown?: InputBreakdown }
   weeklyCap: number
