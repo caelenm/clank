@@ -3,7 +3,7 @@
 Open **Settings → Model endpoints** and choose the endpoint that runs your task.
 
 - **Self-hosted** models always trim in batches to keep the prompt prefix stable. The local profile limits the working window. No summarizer runs for local requests.
-- **Remote** models default to **Trim only**. Use **Context retained** to target 10–100% of the model window (default 50%). Clank uses 24,000 tokens for unknown windows and a minimum target of 8,000 where supported. Protected instructions and tool definitions can exceed this target. Lowering the slider cannot eliminate fixed overhead.
+- **Remote** models default to **Trim only**. Use **Request target** to set the working window. From 10–95%, the percentage applies to the smaller of 64,000 tokens and the model window. At 25% a million-token model targets 16,000 tokens per call. The default is 50%. Choose 100% to use the full window. Clank uses 24,000 tokens for unknown windows and a minimum target of 8,000 where supported. Protected instructions and tool definitions can exceed this target. Lowering the slider cannot eliminate fixed overhead.
 
 The slider controls individual requests. Clank no longer pauses a task after 300,000 cumulative input tokens. Long runs can cost more. Check **Settings → Usage** for primary and helper calls.
 
@@ -13,9 +13,13 @@ The slider controls individual requests. Clank no longer pauses a task after 300
 2. On the primary remote endpoint choose **Trim + summarize** and review the destination. Approval allows task excerpts, earlier replies and tool results, potentially including private code. Masking cannot identify every secret.
 3. Save and start a new remote session. Upgrading clears old approvals. A remote helper requires verifiable history on the same remote endpoint. Mixed, forked, incognito and unverifiable sessions fall back to trimming. Offline mode blocks remote helpers.
 
-Near 80% of the target the gateway can submit one batch of up to four older results from one task. It skips diagnostic output and keeps the latest tool result. It waits up to three seconds and can reuse late summaries. At 16 tokens per second a 128-token summary takes about eight seconds plus prompt processing. Local helpers yield to primary work on the same device group.
+Near 80% of the target the gateway can submit one batch of up to four older results from one task. It skips diagnostic output and keeps the latest tool result. Summaries run in the background and become available on subsequent requests. Clank skips rejected batches for five minutes. At 16 tokens per second a 128-token summary takes about eight seconds plus prompt processing. Local helpers yield to primary work on the same device group.
 
 Only outgoing requests change. Original history remains available through `context_recall`. The gateway keeps up to 256 notes in memory and can store notes with hashed keys for verified regular sessions in `summary-cache.json` for 24 hours. Notes may outlive a deleted conversation.
+
+## Large-window regression test
+
+Patch 0014 replays 71 synthetic coding steps with 7,700 fixed tokens on a one-million-token model at 25%. Estimated total input fell from 8,436,853 to 897,231 tokens. The test checks tool pairing and the latest result at every step. It does not measure live invoices, answer quality or helper performance.
 
 ## Historical replay benchmark for the previous savings modes
 
