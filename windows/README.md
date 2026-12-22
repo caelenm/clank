@@ -40,6 +40,8 @@ Like a desktop app:
   that expires after a minute. The cookie is kept in clank's own browser profile
   (`%LOCALAPPDATA%\Clank\Window`), not in your everyday browser. Pages on other sites can't use it
   either (SameSite=Strict, Origin and Host checks). `clank.ps1 signout-all` signs every window out.
+  **Settings → Sign-in** can add a username and password, for signing in from another browser on
+  this PC. It's off until you set it, and `signout-all` keeps it.
 - **Everything is controlled from clank's window.** The launcher only starts and stops the
   containers. It has no way to send the agent a prompt or change a setting.
 - **The agent sees only the folders you share.** Settings → Folders → *Add folder* opens Windows'

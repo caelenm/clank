@@ -52,7 +52,8 @@ folder only replaces what Linux does differently:
 ## Security
 
 As on a Mac (see [mac/README.md](../mac/README.md#security)): clank listens on `127.0.0.1` only,
-every request needs the sign-in cookie that only clank's window has, the agent sees only the
+every request needs the sign-in cookie that only clank's window has (or a browser you signed in with
+the username and password from **Settings → Sign-in**, off until you set them), the agent sees only the
 folders you share, and model keys and git tokens stay with the gateway. On Linux:
 
 - **The folder helper** listens on clank's own Docker network (`clank0`, an address like

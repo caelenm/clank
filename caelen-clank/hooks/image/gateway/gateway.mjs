@@ -36,7 +36,8 @@ import { createMemories } from "./memories.mjs"
 import { sq } from "./server-api.mjs"
 import { installKillSwitch } from "./killswitch.mjs"
 import { createIncognito, isIncognito } from "./incognito.mjs"
-import { createLocalAuth, hostAllowed, parseAllowedHosts, LOCKED_HTML, PAIR_HTML, PAIR_JS } from "./localauth.mjs"
+import { createLocalAuth, hostAllowed, overHttps, parseAllowedHosts, PASSWORD_SESSION_TTL_MS, LOCKED_HTML, PAIR_HTML, PAIR_JS } from "./localauth.mjs"
+import { createLogin, LOGIN_HTML, LOGIN_JS } from "./login.mjs"
 import { createFolders } from "./folders.mjs"
 import { checkpointWriter } from "./checkpoints.mjs"
 import { instructionIndex } from "./efficiency.mjs"
@@ -72,6 +73,7 @@ const log = {
 if (!PASSWORD) log.warn("OPENCODE_SERVER_PASSWORD is empty; the server will refuse the gateway")
 if (LOCAL && !ALLOWED_HOSTS.length) log.warn("CLANK_AUTH=local without CLANK_ALLOWED_HOSTS: every request will be refused")
 const localAuth = LOCAL ? createLocalAuth({ stateDir: env.CLANK_STATE_DIR ?? "/state", log }) : undefined
+const login = LOCAL ? createLogin({ stateDir: env.CLANK_STATE_DIR ?? "/state", log }) : undefined
 const folders = createFolders({ url: LOCAL ? HOST_URL : "", token: env.CLANK_HOST_TOKEN ?? "", hostOS: HOST_OS, log })
 
 const settings = createSettings({
@@ -265,6 +267,24 @@ async function readJson(req) {
   } catch {
     throw new UserError("Body is not JSON")
   }
+}
+
+/** A sign-in request's body: small, and always an object, because anyone who can reach clank can send one. */
+async function authBody(req) {
+  try {
+    const body = JSON.parse((await readBody(req, 4096)).toString("utf8"))
+    return body && typeof body === "object" ? body : {}
+  } catch {
+    return {}
+  }
+}
+
+/** Local mode: responses and sockets in progress with the headers they came with, so ending a session ends them too. */
+const openStreams = new Set()
+function trackStream(headers, stream) {
+  const entry = { headers, stream }
+  openStreams.add(entry)
+  stream.on("close", () => openStreams.delete(entry))
 }
 
 function publicSettings() {
@@ -1185,6 +1205,30 @@ route("DELETE", /^\/clank\/api\/folders\/([\w.-]{1,64})$/, (req, m) => folders.r
 route("GET", /^\/clank\/api\/resources$/, () => folders.resources())
 route("PUT", /^\/clank\/api\/resources$/, async (req) => folders.setResources(await readJson(req)))
 
+// Settings → Sign-in: the username and password (login.mjs). Umbrel has its own login in front.
+const loginState = (req) => ({ enabled: login.enabled(), username: login.username(), needsCurrent: login.enabled() && !localAuth.freshlyPaired(req.headers) })
+const needLogin = () => {
+  if (!LOCAL) throw new UserError("Umbrel's own login protects clank here", 404)
+}
+/** After a change, whoever signed in with the old password is out, open streams included. */
+const endOtherSessions = (req) => {
+  localAuth.revokeOthers(req.headers)
+  for (const s of openStreams) if (!localAuth.authenticated(s.headers)) s.stream.destroy()
+}
+route("GET", /^\/clank\/api\/login$/, (req) => (needLogin(), loginState(req)))
+route("PUT", /^\/clank\/api\/login$/, async (req) => {
+  needLogin()
+  const replaced = await login.set(await authBody(req), { trusted: localAuth.freshlyPaired(req.headers) })
+  if (replaced) endOtherSessions(req)
+  return loginState(req)
+})
+route("DELETE", /^\/clank\/api\/login$/, async (req) => {
+  needLogin()
+  await login.remove(await authBody(req), { trusted: localAuth.freshlyPaired(req.headers) })
+  endOtherSessions(req)
+  return loginState(req)
+})
+
 route("GET", /^\/clank\/api\/health$/, () => ({ ok: true, sandbox: guard.cidrs() }))
 
 
@@ -1445,8 +1489,8 @@ async function refusal(req) {
 
 /**
  * Local mode's sign-in. Returns true when it has answered the request itself. Public: the web UI's
- * files and the pairing page. Everything else needs a session; a page load without one gets
- * LOCKED_HTML, anything else 401.
+ * files, the pairing page and the password sign-in. Everything else needs a session; a page load
+ * without one gets the sign-in form (LOCKED_HTML when no password is set), anything else 401.
  */
 async function localGate(req, res, url) {
   if (!hostAllowed(req.headers, ALLOWED_HOSTS)) {
@@ -1459,34 +1503,56 @@ async function localGate(req, res, url) {
   if (url.pathname === "/clank/pair.js" && req.method === "GET") return send(res, 200, PAIR_JS, { "content-type": "text/javascript; charset=utf-8", "x-content-type-options": "nosniff" }), true
   if (url.pathname === "/clank/auth/pair" && req.method === "POST") {
     if (!originAllowed(req.headers) || !writeAllowed(req.headers, req.method)) return send(res, 403, "cross-origin request refused"), true
-    let body = {}
-    try {
-      body = await readJson(req)
-    } catch {}
-    const value = localAuth.pair(body.token)
+    const value = localAuth.pair((await authBody(req)).token)
     if (!value) return send(res, 401, { error: "This link has expired. Open the clank app again to sign in." }), true
     log.info("paired a window")
-    return send(res, 200, { ok: true }, { "set-cookie": localAuth.cookie(value) }), true
+    return send(res, 200, { ok: true }, { "set-cookie": localAuth.cookie(value, { secure: overHttps(req.headers) }) }), true
+  }
+  if (url.pathname === "/clank/login.js" && req.method === "GET") return send(res, 200, LOGIN_JS, { "content-type": "text/javascript; charset=utf-8", "x-content-type-options": "nosniff" }), true
+  if (url.pathname === "/clank/auth/login" && req.method === "POST") {
+    if (!originAllowed(req.headers) || !writeAllowed(req.headers, req.method)) return send(res, 403, "cross-origin request refused"), true
+    if (!login.enabled()) return send(res, 404, { error: "Password sign-in isn't set up. Open the clank app or a sign-in link." }), true
+    try {
+      await login.verify(await authBody(req), normalizeAddress(req.socket.remoteAddress))
+    } catch (e) {
+      if (!(e instanceof UserError)) return send(res, 500, { error: "Could not check the password." }), true
+      return send(res, e.status, { error: e.message }, e.retryAfter ? { "retry-after": String(e.retryAfter) } : {}), true
+    }
+    // Always a new session; one this browser already had is over.
+    localAuth.revoke(req.headers)
+    const value = localAuth.startPasswordSession()
+    log.info("signed a browser in with the password")
+    return send(res, 200, { ok: true }, { "set-cookie": localAuth.cookie(value, { secure: overHttps(req.headers), ttl: PASSWORD_SESSION_TTL_MS }) }), true
   }
   if (url.pathname === "/clank/auth/logout" && req.method === "POST") {
     if (!originAllowed(req.headers) || !writeAllowed(req.headers, req.method)) return send(res, 403, "cross-origin request refused"), true
     localAuth.revoke(req.headers)
     return send(res, 200, { ok: true }, { "set-cookie": localAuth.clearCookie() }), true
   }
-  if (localAuth.authenticated(req.headers)) return false
+  if (localAuth.authenticated(req.headers)) return trackStream(req.headers, res), false
   const protectedPath =
     url.pathname.startsWith("/clank/") || url.pathname === "/api" || url.pathname.startsWith("/api/") || url.pathname === "/openapi.json" || url.pathname === "/display" || url.pathname.startsWith("/display/")
-  if (protectedPath) return send(res, 401, { error: "Not signed in. Open the clank app again to sign in." }), true
+  if (protectedPath) return send(res, 401, { error: login.enabled() ? "Not signed in. Reload the page to sign in." : "Not signed in. Open the clank app again to sign in." }), true
   // A page load (not a file): the SPA would only fail without a session.
   const isPage = req.headers["sec-fetch-mode"] === "navigate" || (!path.extname(url.pathname) && String(req.headers.accept ?? "").includes("text/html"))
-  if (isPage && (req.method === "GET" || req.method === "HEAD")) return send(res, 200, LOCKED_HTML, { ...page, "content-type": "text/html; charset=utf-8" }), true
+  if (isPage && (req.method === "GET" || req.method === "HEAD")) return send(res, 200, login.enabled() ? LOGIN_HTML : LOCKED_HTML, { ...page, "content-type": "text/html; charset=utf-8" }), true
   return false
+}
+
+/** The request's URL, or undefined for one that doesn't parse ("//"): a throw here would end the gateway. */
+function parsePath(text) {
+  try {
+    return new URL(text ?? "/", "http://gateway")
+  } catch {
+    return undefined
+  }
 }
 
 const server = http.createServer(async (req, res) => {
   const refused = await refusal(req)
   if (refused) return send(res, ...refused)
-  const url = new URL(req.url ?? "/", "http://gateway")
+  const url = parsePath(req.url)
+  if (!url) return send(res, 400, "bad path")
   // The page an MCP server's sign-in sends the popup back to: it holds nothing, and completes only
   // a sign-in this window's session started (mcpoauth.mjs).
   if (url.pathname === "/clank/oauth/callback" && req.method === "GET")
@@ -1512,10 +1578,12 @@ const server = http.createServer(async (req, res) => {
   return serveStatic(req, res, url)
 })
 server.on("upgrade", async (req, socket, head) => {
-  const url = new URL(req.url ?? "/", "http://gateway")
+  const url = parsePath(req.url)
+  if (!url) return socket.destroy()
   if (await refusal(req)) return socket.destroy()
   // Local mode: sockets (the event stream's WebSocket, the display) need a session too.
   if (LOCAL && (!hostAllowed(req.headers, ALLOWED_HOSTS) || !localAuth.authenticated(req.headers))) return socket.destroy()
+  if (LOCAL) trackStream(req.headers, socket)
   // The display page runs sandboxed, so its socket comes with Origin "null"; it reaches only VNC.
   if (url.pathname.startsWith("/display/") && (req.headers.origin === "null" || originAllowed(req.headers))) return displayUpgrade(req, socket, head)
   if (!originAllowed(req.headers)) return socket.destroy()

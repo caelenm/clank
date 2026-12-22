@@ -44,7 +44,9 @@ Like a desktop app:
   profile (`~/Library/Application Support/Clank/Window`), so the cookie isn't in your everyday
   browser. Without one, the window is Safari, whose cookies macOS keeps from other apps. Pages on
   other sites can't use the cookie either (SameSite=Strict, Origin and Host checks).
-  `clank.sh signout-all` signs every window out.
+  `clank.sh signout-all` signs every window out. **Settings → Sign-in** can add a username and
+  password, for signing in from another browser on this Mac. It's off until you set it, and
+  `signout-all` keeps it.
 - **Everything is controlled from clank's window.** The launcher only starts and stops the
   containers. It has no way to send the agent a prompt or change a setting.
 - **The agent sees only the folders you share.** Settings → Folders → *Add folder* opens macOS's
