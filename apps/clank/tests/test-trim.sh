@@ -281,10 +281,11 @@ process.stdin.on("data", (d) => (s += d)).on("end", () => {
   const j = JSON.parse(s)
   const b = j.lastRemote?.breakdown
   if (!b) return console.log("none")
-  const sum = b.fixed + b.conversation + b.reasoning + b.toolResults
-  console.log(`${b.fixed} fixed, ${b.conversation} conversation, ${b.reasoning} reasoning, ${b.toolResults} tool results = ${sum} of ${j.lastRemote.input}`)
+  const fixed = b.system + b.tools + b.skills + b.mcp
+  const sum = fixed + b.conversation + b.reasoning + b.toolResults
+  console.log(`${b.fixed} fixed (${b.system} system, ${b.tools} tools, ${b.skills} skills, ${b.mcp} MCP), ${b.conversation} conversation, ${b.reasoning} reasoning, ${b.toolResults} tool results = ${sum} of ${j.lastRemote.input}`)
 })')
-echo "$split" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const m=/= (\d+) of (\d+)/.exec(s);process.exit(m&&m[1]===m[2]&&Number(m[1])>0?0:1)})' && pass "the tally split the last call's input (fixed, conversation, reasoning, tool results): $split" || fail "breakdown: $split"
+echo "$split" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const m=/= (\d+) of (\d+)/.exec(s);process.exit(m&&m[1]===m[2]&&Number(m[1])>0?0:1)})' && pass "the tally split the last call's input (system, tools, skills, MCP, conversation, reasoning, tool results): $split" || fail "breakdown: $split"
 echo "$tokens" | json 'j.week.breakdown ? "ok" : "none"' | grep -q ok && pass "and this week's" || fail "no weekly breakdown"
 api PUT /clank/api/compaction '{"reader":""}' >/dev/null
 

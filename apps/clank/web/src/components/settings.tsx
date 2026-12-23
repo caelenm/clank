@@ -2,6 +2,7 @@ import { createResource, createSignal, For, Match, onMount, Show, Switch as Swit
 import { createStore, produce } from "solid-js/store"
 import { app, errorText } from "../lib/state"
 import { gateway, opencode, type CiSupport, type Endpoint, type InputBreakdown, type Remote, type Replay } from "../lib/api"
+import { breakdownParts } from "../lib/breakdown"
 import { formatCost, formatTokens, relativeTime, repoName } from "../lib/format"
 import { Icon } from "./icons"
 import { confirm, Modal, Switch } from "./ui"
@@ -1087,31 +1088,24 @@ const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Frida
  * Input tokens on remote endpoints this week, against an allowance the user types in (an API plan
  * with a weekly input cap). Counted by the gateway from the usage each model call reports.
  */
-/** The parts of an input breakdown, in the order they are drawn. */
-const BREAKDOWN_PARTS: { key: keyof InputBreakdown; label: string; color: string; hint: string }[] = [
-  { key: "fixed", label: "Fixed text", color: "var(--text-muted)", hint: "System prompt and tool schemas, sent with every step" },
-  { key: "conversation", label: "Conversation", color: "var(--clank-blue)", hint: "Your messages and the agent's own words and tool calls" },
-  { key: "reasoning", label: "Earlier reasoning", color: "var(--remote)", hint: "Reasoning from earlier steps sent back" },
-  { key: "toolResults", label: "Tool results", color: "var(--accent)", hint: "What file reads, searches and commands returned" },
-]
-
 /** Where input tokens went, as one stacked bar and a legend. */
 function BreakdownBar(props: { title: string; b: InputBreakdown }) {
-  const total = () => BREAKDOWN_PARTS.reduce((n, p) => n + (props.b[p.key] ?? 0), 0) || 1
+  const parts = () => breakdownParts(props.b)
+  const total = () => parts().reduce((n, p) => n + p.tokens, 0) || 1
   return (
     <div style={{ margin: "10px 0 0" }}>
       <div class="muted" style={{ "font-size": "12.5px", "margin-bottom": "4px" }}>{props.title}: where the input went</div>
       <div style={{ display: "flex", height: "10px", "border-radius": "4px", overflow: "hidden", background: "var(--divider)" }}>
-        <For each={BREAKDOWN_PARTS}>
-          {(p) => <div title={`${p.label}: ${formatTokens(props.b[p.key] ?? 0)}`} style={{ width: `${((props.b[p.key] ?? 0) / total()) * 100}%`, background: p.color }} />}
+        <For each={parts()}>
+          {(p) => <div title={`${p.label}: ${formatTokens(p.tokens)}`} style={{ width: `${(p.tokens / total()) * 100}%`, background: p.color }} />}
         </For>
       </div>
       <div class="row" style={{ gap: "12px", "flex-wrap": "wrap", "font-size": "12.5px", "margin-top": "4px" }}>
-        <For each={BREAKDOWN_PARTS}>
+        <For each={parts()}>
           {(p) => (
             <span title={p.hint}>
               <span aria-hidden="true" style={{ display: "inline-block", width: "8px", height: "8px", "border-radius": "2px", background: p.color, "margin-right": "4px" }} />
-              {p.label} {formatTokens(props.b[p.key] ?? 0)} ({Math.round(((props.b[p.key] ?? 0) / total()) * 100)}%)
+              {p.label} {formatTokens(p.tokens)} ({Math.round((p.tokens / total()) * 100)}%)
             </span>
           )}
         </For>
@@ -1180,10 +1174,10 @@ function TokenAllowance() {
               </div>}</For>
               <span class="hint">All remote input including helpers · {formatTokens(t().remoteInputIncludingHelpers ?? t().week.input)}. Compactor usage is separate from the primary remote allowance. {t().lastRemote?.savings?.reason}</span>
             </Show>
-            <Show when={t().lastRemote?.breakdown}>
-              {(b) => <BreakdownBar title={`Last call (${t().lastRemote!.model ?? t().lastRemote!.providerID})`} b={b()} />}
+            <Show when={t().lastAgent?.breakdown}>
+              {(b) => <BreakdownBar title={`Last agent step (${t().lastAgent!.model ?? t().lastAgent!.providerID}${t().lastAgent!.local ? ", self-hosted" : ""})`} b={b()} />}
             </Show>
-            <Show when={t().week.breakdown}>{(b) => <BreakdownBar title="This week" b={b()} />}</Show>
+            <Show when={t().week.breakdown}>{(b) => <BreakdownBar title="This week, remote" b={b()} />}</Show>
             <table class="tbl" style={{ margin: "10px 0 0" }}>
               <tbody>
                 <For each={[...t().days].reverse().slice(0, 7)}>

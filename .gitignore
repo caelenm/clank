@@ -11,3 +11,6 @@ __pycache__/
 apps/clank/web/node_modules/
 apps/clank/web/dist/
 apps/clank/tests/.appdata/
+
+# Eval runs (apps/clank/dev/eval)
+.eval/

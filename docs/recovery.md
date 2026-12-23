@@ -26,3 +26,15 @@ python3 docker/clank-backup.py restore "/private/Clank backup"
 5. Start Clank and check sessions, endpoint access, repositories and files. Reconfigure host folders and host-specific addresses. Host launcher files, shared folders, the host model server and external repositories outside Clank volumes are excluded. Retain the old installation until verified.
 
 If the copy stops midway, keep the source and choose another empty destination. The utility never deletes existing data or cleans up partial restores.
+
+## After a crash or restart
+
+When the server starts again it goes on with every turn that was cut off, as long as the turn began less than a day ago. An older turn is ended instead, and continues when you send a message. A turn is resumed at most 10 times.
+
+If the server died while the agent was editing files, Clank finishes the edit from a record it saved before writing. It only does so for a file that still holds what the edit started from, or a cut-off copy of the result. A file that anything else changed in the meantime is left alone. The agent is told which files were saved, deleted or left alone, and rewinding past that turn also undoes them. Rewind needs the folder to be a Git repository, as always.
+
+Shell commands are never run again by Clank. The agent is told that the command was interrupted and decides what to do.
+
+The record holds the new contents of the files being edited. It is kept in the server's data directory, readable only by the server's user, and is deleted when the step ends. Edits of more than 32 MB in one call are not recorded.
+
+Only one server may use a data directory. Compose stops the old container before it starts a new one, so an update is safe. Do not start a second server on the same volumes.
