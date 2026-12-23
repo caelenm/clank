@@ -33,6 +33,25 @@ Then add a model in **Settings → Model endpoints**. If Ollama runs on the same
 With an NVIDIA GPU and the NVIDIA Container Toolkit, `clank.sh` adds `docker-compose.gpu.yml` so
 the agent's container and local speech get the GPU.
 
+## Sign in with a username and password
+
+Once a link has signed you in, **Settings → Sign-in** can set a username and password. Every other
+browser then gets a sign-in form at clank's address. It's off until you set it, and links keep
+working.
+
+- Only a salted scrypt hash is stored, in the gateway's volume, which the agent can't read.
+- Wrong guesses are slowed down, up to a few minutes between tries. A link still signs you in
+  meanwhile.
+- A password sign-in lasts 30 days. Changing the password or turning it off signs out every other
+  browser.
+- **Forgot it?** Run `./clank.sh pair` and open the link. For 10 minutes, that browser can set a new
+  password without the old one.
+- `./clank.sh pair --reset` signs out every browser but keeps the password. If someone else may know
+  it, change it too.
+
+Over plain `http://`, others on the network can read a password as you type it. Use HTTPS or a VPN
+(below), and don't reuse a password from somewhere else.
+
 ## Commands
 
 | Command | What it does |
@@ -77,6 +96,6 @@ Run `./clank.sh` after editing it.
 
 - There's no folder picker: **Settings → Folders** is off, since there's no desktop to choose
   folders on. Clone repos into clank or upload files instead.
-- Sign-in is a link you open, not a window the app opens for you.
+- Sign-in is a link you open (or a username and password), not a window the app opens for you.
 - `docker-compose.yml` and `VERSION` are generated from `apps/clank/desktop/docker-compose.yml` by
   `apps/clank/dev/sync-store.sh`. Edit the template, not these files.

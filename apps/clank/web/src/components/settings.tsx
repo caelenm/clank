@@ -13,10 +13,11 @@ import { PersonalizationPage } from "./personalization"
 import { AgentsPage, SearchPage } from "./agents"
 import { PluginsPage } from "./plugins"
 import { FoldersPage } from "./folders"
+import { SignInPage } from "./signin"
 import type { EgressMode } from "../lib/api"
 import { guessHosting, hostingMark, presets } from "../lib/hosting"
 
-type Page = "folders" | "endpoint" | "git" | "personalization" | "agents" | "plugins" | "search" | "internet" | "permissions" | "usage" | "voice" | "tools" | "packs" | "doctor"
+type Page = "folders" | "endpoint" | "git" | "personalization" | "agents" | "plugins" | "search" | "internet" | "permissions" | "usage" | "voice" | "tools" | "packs" | "signin" | "doctor"
 const [page, setPage] = createSignal<Page>()
 export const openSettings = (p: Page) => {
   setPage(p)
@@ -38,6 +39,8 @@ const PAGES: { id: Page; label: string; icon: string }[] = [
   { id: "voice", label: "Voice", icon: "mic" },
   { id: "tools", label: "Tools", icon: "plug" },
   { id: "packs", label: "Packs", icon: "package" },
+  // Not on Umbrel, which has its own login.
+  { id: "signin", label: "Sign-in", icon: "lock" },
   { id: "doctor", label: "Doctor", icon: "pulse" },
 ]
 
@@ -48,7 +51,7 @@ export function SettingsHost() {
         <Modal label="Settings" onClose={() => setPage(undefined)}>
           <nav class="modal-nav">
             <h2>Settings</h2>
-            <For each={PAGES.filter((x) => x.id !== "folders" || app.settings()?.folders)}>
+            <For each={PAGES.filter((x) => (x.id !== "folders" || app.settings()?.folders) && (x.id !== "signin" || app.settings()?.desktop))}>
               {(x) => (
                 <button class={`sb-item ${p() === x.id ? "primary" : ""}`} style={{ "font-size": "14px" }} onClick={() => setPage(x.id)}>
                   <Icon name={x.icon} size={16} /> {x.label}
@@ -74,6 +77,7 @@ export function SettingsHost() {
               <Match when={p() === "personalization"}><PersonalizationPage /></Match>
               <Match when={p() === "tools"}><ToolsPage /></Match>
               <Match when={p() === "packs"}><PacksPage /></Match>
+              <Match when={p() === "signin"}><SignInPage /></Match>
               <Match when={p() === "doctor"}><DoctorPage open={(x) => setPage(x as Page)} /></Match>
             </SwitchCase>
           </div>

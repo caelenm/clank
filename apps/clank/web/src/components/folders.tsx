@@ -20,14 +20,13 @@ async function waitAndReload() {
 }
 
 const HOSTS = {
-  windows: { system: "Windows", computer: "PC", reopen: "from the Start menu" },
-  mac: { system: "macOS", computer: "Mac", reopen: "from Applications" },
+  windows: { system: "Windows", computer: "PC" },
+  mac: { system: "macOS", computer: "Mac" },
   // The helper opens the desktop's own folder chooser (zenity, kdialog or yad).
-  linux: { system: "Your desktop", computer: "computer", reopen: "from your app menu" },
+  linux: { system: "Your desktop", computer: "computer" },
 }
 const host = () => HOSTS[app.settings()?.hostOS ?? "windows"] ?? HOSTS.windows
 const system = () => host().system
-const reopen = () => host().reopen
 
 export function FoldersPage() {
   const [list, { refetch }] = createResource(() => gateway.folders())
@@ -117,9 +116,6 @@ export function FoldersPage() {
         </button>
         <button class="btn" disabled={Boolean(busy())} onClick={() => void add("ro")}>Add read-only folder</button>
       </div>
-      <h3 style={{ "margin-top": "28px" }}>This window</h3>
-      <p class="lede">Signed in because it was opened {reopen()}. Signing out locks it until you open clank again.</p>
-      <button class="btn small" onClick={() => void gateway.signOut().then(() => location.reload())}>Sign out</button>
     </>
   )
 }

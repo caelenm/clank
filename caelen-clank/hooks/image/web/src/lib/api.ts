@@ -341,6 +341,8 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 }
 
 export type Resources = { mem: string; cpus: string; pids: string; max: { memGB?: number; cpus?: number } }
+/** needsCurrent: changing it asks for the current password (not right after a one-time link). */
+export type LoginState = { enabled: boolean; username: string; needsCurrent: boolean }
 export type Folder = { name: string; path: string; mode: "ro" | "rw"; mount: string }
 
 export const gateway = {
@@ -351,7 +353,11 @@ export const gateway = {
   removeFolder: (name: string) => call<{ restarting: boolean }>("DELETE", `/folders/${encodeURIComponent(name)}`),
   resources: () => call<Resources>("GET", "/resources"),
   setResources: (r: { mem: string; cpus: string; pids: string }) => call<Resources & { restarting: boolean }>("PUT", "/resources", r),
-  /** The Windows and Mac apps: ends this window's session (it needs opening from the app again). */
+  /** Settings → Sign-in: the username and password (not on Umbrel). */
+  login: () => call<LoginState>("GET", "/login"),
+  setLogin: (l: { username: string; password: string; current: string }) => call<LoginState>("PUT", "/login", l),
+  removeLogin: (l: { current: string }) => call<LoginState>("DELETE", "/login", l),
+  /** Not on Umbrel: ends this browser's session. */
   signOut: () => fetch("/clank/auth/logout", { method: "POST", headers: WRITE_HEADERS, credentials: "same-origin" }),
   setInternet: (on: boolean) => call<Settings>("PUT", "/internet", { on }),
   setEgress: (mode: EgressMode) => call<Settings>("PUT", "/egress", { mode }),

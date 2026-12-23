@@ -6,13 +6,16 @@
 // - Only the Host names in CLANK_ALLOWED_HOSTS are served (localhost:8517 and the like). Docker
 //   publishes the port on 127.0.0.1 only, and checking Host also stops DNS rebinding: a page on
 //   evil.example whose name later resolves to 127.0.0.1 still sends Host: evil.example.
-// - Every API, Settings route and socket needs a session cookie. A browser gets one only by
+// - Every API, Settings route and socket needs a session cookie. A browser gets one by
 //   pairing: the launcher asks the gateway (docker exec ... pair) for a one-time token, then opens
 //   clank's window at /clank/pair#<token>. The token is in the fragment, so it never shows up in a
 //   request line or a log. It works once and expires after a minute.
-// - The cookie is HttpOnly and SameSite=Strict, so no other site's page can send it.
+// - Or by username and password, once that's set up in Settings → Sign-in (login.mjs).
+// - The cookie is HttpOnly and SameSite=Strict, so no other site's page can send it, and Secure
+//   when the browser came over HTTPS.
 // - The web UI itself (HTML, scripts, icons, manifest) is public: it's the same for everyone and
-//   holds no data. Without a session, a page load gets a short "open the clank app again" page.
+//   holds no data. Without a session, a page load gets the sign-in form when a password is set, or
+//   else a short "open the clank app again" page.
 //
 // Tokens and sessions are kept only as SHA-256 hashes, in the gateway's state folder, which no
 // other container mounts.
@@ -23,6 +26,10 @@ import path from "node:path"
 export const COOKIE = "clank_session"
 export const PAIR_TTL_MS = 60_000
 export const SESSION_TTL_MS = 400 * 24 * 3600_000
+/** A password sign-in lasts less long: it's easy to repeat, and may be on a borrowed computer. */
+export const PASSWORD_SESSION_TTL_MS = 30 * 24 * 3600_000
+/** How long a session opened with a one-time link may reset the password without knowing it. */
+export const FRESH_PAIR_MS = 10 * 60_000
 export const MAX_SESSIONS = 10
 
 const sha256 = (s) => crypto.createHash("sha256").update(String(s)).digest("hex")
@@ -82,6 +89,19 @@ export function createLocalAuth({ stateDir, now = () => Date.now(), log = consol
     return sessions.filter((s) => s && typeof s.hash === "string" && s.expires > now())
   }
 
+  const ofRequest = (headers) => {
+    const value = parseCookies(headers.cookie)[COOKIE]
+    if (!value || value.length > 200) return undefined
+    const hash = sha256(value)
+    return live().find((s) => equalHex(s.hash, hash))
+  }
+  const start = (via, ttl) => {
+    const value = token()
+    sessions = [...live(), { hash: sha256(value), created: now(), expires: now() + ttl, via }].slice(-MAX_SESSIONS)
+    write(sessionsFile, sessions)
+    return value
+  }
+
   return {
     /** A new one-time pairing token (the launcher's `pair` command). Replaces any unused one. */
     issuePairing() {
@@ -105,18 +125,19 @@ export function createLocalAuth({ stateDir, now = () => Date.now(), log = consol
         log.warn?.("pairing refused: wrong or expired token")
         return undefined
       }
-      const value = token()
-      sessions = [...live(), { hash: sha256(value), created: now(), expires: now() + SESSION_TTL_MS }].slice(-MAX_SESSIONS)
-      write(sessionsFile, sessions)
-      return value
+      return start("pair", SESSION_TTL_MS)
     },
 
+    /** A session for a password login.mjs has checked. Returns the cookie's value. */
+    startPasswordSession: () => start("password", PASSWORD_SESSION_TTL_MS),
+
     /** True when the request carries a live session cookie. */
-    authenticated(headers) {
-      const value = parseCookies(headers.cookie)[COOKIE]
-      if (!value || value.length > 200) return false
-      const hash = sha256(value)
-      return live().some((s) => equalHex(s.hash, hash))
+    authenticated: (headers) => Boolean(ofRequest(headers)),
+
+    /** True when the request's session was opened with a one-time link in the last few minutes. */
+    freshlyPaired(headers) {
+      const s = ofRequest(headers)
+      return s?.via === "pair" && now() - s.created < FRESH_PAIR_MS
     },
 
     /** Ends the session the request carries (Sign out). */
@@ -128,18 +149,28 @@ export function createLocalAuth({ stateDir, now = () => Date.now(), log = consol
       write(sessionsFile, sessions)
     },
 
+    /** Ends every session but the request's own (the password changed). */
+    revokeOthers(headers) {
+      const own = ofRequest(headers)
+      sessions = own ? [own] : []
+      write(sessionsFile, sessions)
+    },
+
     /** Ends every session (the launcher's `pair --reset`). */
     revokeAll() {
       sessions = []
       write(sessionsFile, sessions)
     },
 
-    cookie(value) {
-      return `${COOKIE}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`
+    cookie(value, { secure = false, ttl = SESSION_TTL_MS } = {}) {
+      return `${COOKIE}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.floor(ttl / 1000)}${secure ? "; Secure" : ""}`
     },
     clearCookie: () => `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`,
   }
 }
+
+/** The browser reached clank over HTTPS (a reverse proxy in front): its own Origin says so. */
+export const overHttps = (headers) => String(headers.origin ?? "").toLowerCase().startsWith("https://")
 
 /** The page /clank/pair serves: its script (pair.js, below) posts the fragment's token. */
 export const PAIR_HTML = `<!doctype html>
