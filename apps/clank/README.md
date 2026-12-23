@@ -96,6 +96,11 @@ browser ─▶ Umbrel app proxy (login) ─▶ gateway:8080 ─▶ server:4096 (
 
 ## The sandbox
 
+The container is clank's one isolation backend, on every platform. There is no per-command sandbox
+and no second runner: what the agent runs is held by the container, its internal network and the
+egress proxy below, and permission rules decide what asks first. Network access and package installs
+are opt-in, in Settings → Internet & sandbox: Off (the default), Registries only, or On.
+
 - Every clank container runs as uid 1000 from its first process (gateway and egress too), with
   `cap_drop: [ALL]`, `no-new-privileges`, a read-only root, and nothing added back. No `su`,
   `sudo` or `gosu`; the server image has no setuid or setgid file (the build fails if one is
