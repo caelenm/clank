@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { app, CHATS, errorText, surfaceOf, WORKSPACE } from "../lib/state"
 import { gateway, opencode } from "../lib/api"
+import { breakdownLine } from "../lib/breakdown"
 import { costLine, formatCost, formatTokens, lastResponse, slug, sourceLabel } from "../lib/format"
 import { exportMarkdown } from "../lib/export"
 import { Icon } from "./icons"
@@ -568,12 +569,12 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
                         <dt>Last remote call · estimated savings</dt>
                         <dd>{formatTokens(s().avoided)} total input avoided · {s().wait} ms waiting {s().reason}</dd>
                       </>}</Show>
-                      <Show when={w().lastRemote?.breakdown}>
+                      <Show when={w().lastAgent?.breakdown}>
                         {(b) => (
                           <>
-                            <dt>Last call's input</dt>
-                            <dd title="System prompt and tools · conversation · earlier reasoning · tool results">
-                              {formatTokens(b().fixed)} fixed · {formatTokens(b().conversation)} talk · {formatTokens(b().reasoning)} reasoning · {formatTokens(b().toolResults)} tools
+                            <dt>Last step's input</dt>
+                            <dd title="Tools, skills and MCP are what describes them to the model. Messages are the conversation, earlier reasoning and tool results.">
+                              {breakdownLine(b())}
                             </dd>
                           </>
                         )}

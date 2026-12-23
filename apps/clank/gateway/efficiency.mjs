@@ -7,8 +7,8 @@
 //   thinking mode, for one, has every earlier step's `reasoning_content` sent back with tools in
 //   use, and answers 400 without it; whether it takes an empty field or a short placeholder isn't
 //   documented, so the endpoint is asked.
-// - `inputBreakdown`: where a request's input tokens went (fixed text, conversation, replayed
-//   reasoning, tool results), for Settings → Usage.
+// - `inputBreakdown`: where a request's input tokens went (fixed text, by system prompt, tools,
+//   skills and MCP, then conversation, replayed reasoning, tool results), for Settings → Usage.
 import { redact } from "./redact.mjs"
 import { Transform } from "node:stream"
 
@@ -84,32 +84,85 @@ const textOf = (content) => (typeof content === "string" ? content : Array.isArr
 const contentBytes = (content) => (typeof content === "string" ? bytes(content) : Array.isArray(content) ? bytes(content) : 0)
 
 export const BREAKDOWN_KEYS = ["fixed", "conversation", "reasoning", "toolResults"]
+/** What `fixed` is made of; the four add up to it. Records from before 0.4.36 don't have them. */
+export const FIXED_KEYS = ["system", "tools", "skills", "mcp"]
+
+/** An MCP server's id as opencode names its tools: `<server>_<tool>`, or `tools.<server>` in Code Mode. */
+const namespace = (server) => String(server).replace(/[^a-zA-Z0-9_-]/g, "_")
+/** clank's own server: its tools are clank's, not something the user added. */
+const OWN_SERVER = "clank"
+const SKILLS = /(?:^Skills provide specialized instructions[^]*?)?^<available_skills>$[^]*?^<\/available_skills>$/gm
+const MCP_NOTES = /^<mcp_instructions>$[^]*?^<\/mcp_instructions>$/gm
+/** Code Mode's list of the tools behind `execute`: a heading, then each server's line and its tools. */
+const CATALOG = /^# Code Mode$[^]*?^## Code Mode tools[^\n]*\n(?:\n|- .*\n?| {2}.*\n?)*/gm
+
+/** Splits a system text's bytes into system, tools, skills and mcp. `servers`: MCP namespaces, extended here. */
+function splitSystem(text, servers, b) {
+  let rest = bytes(text)
+  const take = (key, part) => {
+    b[key] += bytes(part)
+    rest -= bytes(part)
+  }
+  for (const [part] of text.matchAll(SKILLS)) take("skills", part)
+  for (const [part] of text.matchAll(MCP_NOTES)) {
+    for (const [, name] of part.matchAll(/^ {2}<server name="([^"]+)">$/gm)) servers.add(namespace(name))
+    take("mcp", part)
+  }
+  for (const [part] of text.matchAll(CATALOG)) {
+    let mcp = ""
+    let inside = false
+    for (const line of part.split(/(?<=\n)/)) {
+      const head = /^- (\S+) \(\d+ tools?[,)]/.exec(line)
+      if (head) inside = head[1] !== OWN_SERVER && servers.has(head[1])
+      if (inside) mcp += line
+    }
+    take("mcp", mcp)
+    b.tools += bytes(part) - bytes(mcp)
+    rest -= bytes(part) - bytes(mcp)
+  }
+  b.system += rest
+}
 
 /**
  * Where an OpenAI-compatible chat request's input went, in tokens:
- * - fixed: the system prompt and the tool schemas, the same on every step;
+ * - fixed: the system prompt and the tool schemas, the same on every step. Also split into
+ *   system (instructions), tools (built-in and clank's own), skills (the list of them) and mcp
+ *   (servers' tools and notes). `servers` are the ids of the MCP servers clank manages; a server
+ *   only a repo configures is recognized when it sends notes, and counted under tools otherwise;
  * - conversation: the user's messages and the agent's own words and tool calls;
  * - reasoning: earlier steps' reasoning sent back;
  * - toolResults: what tools returned.
  * Estimated from the request's bytes, then scaled so the parts add up to `total` (the endpoint's
  * own count) when it is known. Undefined for a body that isn't a chat request.
  */
-export function inputBreakdown(body, total = 0) {
+export function inputBreakdown(body, total = 0, servers = []) {
   if (!body || !Array.isArray(body.messages)) return undefined
-  const b = { fixed: bytes(body.tools ?? undefined), conversation: 0, reasoning: 0, toolResults: 0 }
+  const b = { system: 0, tools: 0, skills: 0, mcp: 0, conversation: 0, reasoning: 0, toolResults: 0 }
+  const known = new Set(servers.map(namespace))
   for (const m of body.messages) {
     if (!m || typeof m !== "object") continue
-    if (m.role === "system" || m.role === "developer") b.fixed += contentBytes(m.content)
-    else if (m.role === "tool") b.toolResults += contentBytes(m.content)
+    if (m.role === "system" || m.role === "developer") {
+      const text = textOf(m.content)
+      splitSystem(text, known, b)
+      b.system += contentBytes(m.content) - bytes(text)
+    } else if (m.role === "tool") b.toolResults += contentBytes(m.content)
     else if (m.role === "assistant") {
       b.conversation += bytes(textOf(m.content)) + bytes(m.tool_calls)
       b.reasoning += bytes(m.reasoning_content) + bytes(m.reasoning) + bytes(m.reasoning_details)
     } else b.conversation += contentBytes(m.content)
   }
-  const sum = BREAKDOWN_KEYS.reduce((n, k) => n + b[k], 0)
+  known.delete(OWN_SERVER)
+  const prefixes = [...known].map((server) => `${server}_`)
+  for (const tool of Array.isArray(body.tools) ? body.tools : []) {
+    const name = String(tool?.function?.name ?? "")
+    b[prefixes.some((p) => name.startsWith(p)) ? "mcp" : "tools"] += bytes(tool)
+  }
+  const parts = Object.keys(b)
+  const sum = parts.reduce((n, k) => n + b[k], 0)
   const scale = total > 0 && sum > 0 ? total / sum : 1 / BYTES_PER_TOKEN
-  const out = {}
-  for (const k of BREAKDOWN_KEYS) out[k] = Math.round(b[k] * scale)
+  const out = { fixed: 0 }
+  for (const k of parts) out[k] = Math.round(b[k] * scale)
+  out.fixed = FIXED_KEYS.reduce((n, k) => n + out[k], 0)
   // Rounding: the parts add up to the total exactly.
   if (total > 0 && sum > 0) out.conversation += total - BREAKDOWN_KEYS.reduce((n, k) => n + out[k], 0)
   return out

@@ -213,7 +213,7 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, s
       const counted = meter(kind, (u, model) => {
         const request = u && copy ? copy.body() : undefined
         if (llm && session) instructions?.observe(session, request)
-        usage.record({ providerID: r.endpoint.providerID, model, local, usage: u, ...(session && { session, elapsed: Date.now() - started, firstByte, firstToken }), ...(savings && { savings }), breakdown: request ? inputBreakdown(request, u.input) : undefined })
+        usage.record({ providerID: r.endpoint.providerID, model, local, usage: u, ...(session && { session, elapsed: Date.now() - started, firstByte, firstToken }), ...(savings && { savings }), breakdown: request ? inputBreakdown(request, u.input, mcp?.ids?.() ?? []) : undefined })
       }, () => { firstToken = Date.now() - started })
       counted.once("data", () => { firstByte = Date.now() - started })
       return body.pipe(counted).on("error", () => res.destroy()).pipe(res)
