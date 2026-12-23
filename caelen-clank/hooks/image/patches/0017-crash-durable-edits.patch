@@ -1,0 +1,1139 @@
+diff --git a/packages/core/src/file-write.ts b/packages/core/src/file-write.ts
+old mode 100644
+new mode 100755
+index 2e743b1..4199056
+--- a/packages/core/src/file-write.ts
++++ b/packages/core/src/file-write.ts
+@@ -9,6 +9,7 @@ import { FileAccess } from "./file-access.js"
+ import { FileMutation } from "./file-mutation.js"
+ import { Formatter } from "./formatter.js"
+ import { Permission } from "./permission.js"
++import { EditJournal } from "./session/edit-journal.js"
+ import type { SessionErrors } from "./session/error.js"
+ import { fileDiff } from "./tool/plugin/file-diff.js"
+ 
+@@ -38,6 +39,8 @@ export interface Interface {
+   readonly commit: (
+     target: FileAccess.Target,
+     content: string,
++    /** clank (patches/0017): the call the write is for, which journals it. */
++    context?: FileAccess.Invocation,
+   ) => Effect.Effect<Written, Environment.NotFound | Environment.WrongKind | Environment.Failed>
+   /** Resolve, approve, write and format a whole file. */
+   readonly write: (
+@@ -58,6 +61,7 @@ const layer = Layer.effect(
+     const fileMutation = yield* FileMutation.Service
+     const formatter = yield* Formatter.Service
+     const permission = yield* Permission.Service
++    const journal = yield* EditJournal.Service
+ 
+     const target = Effect.fn("FileWrite.target")(function* (file: string, context: FileAccess.Invocation) {
+       const target = yield* access.resolve({ path: file, kind: "file" })
+@@ -79,7 +83,17 @@ const layer = Layer.effect(
+       })
+     })
+ 
+-    const commit = Effect.fn("FileWrite.commit")(function* (target: FileAccess.Target, content: string) {
++    const commit = Effect.fn("FileWrite.commit")(function* (
++      target: FileAccess.Target,
++      content: string,
++      context?: FileAccess.Invocation,
++    ) {
++      if (context && EditJournal.state.enabled) {
++        // The same bytes writeTextPreservingBom writes.
++        const next = Bom.split(content)
++        const bom = next.bom || Boolean((yield* FileMutation.readOptionalText(target.environment.files, target.absolute))?.bom)
++        yield* journal.record(context, [{ target, content: new TextEncoder().encode(Bom.join(next.text, bom)) }])
++      }
+       const written = yield* fileMutation.writeTextPreservingBom({ target, content })
+       if (!(yield* formatter.file(target))) return written
+       return {
+@@ -96,7 +110,7 @@ const layer = Layer.effect(
+         context,
+         fileDiff(resolved.resource, current?.text ?? "", Bom.split(input.content).text, current ? "modified" : "added"),
+       )
+-      return yield* commit(resolved, input.content)
++      return yield* commit(resolved, input.content, context)
+     })
+ 
+     return Service.of({ target, authorize, commit, write })
+@@ -106,5 +120,5 @@ const layer = Layer.effect(
+ export const node = makeLocationNode({
+   service: Service,
+   layer,
+-  deps: [FileAccess.node, FileMutation.node, Formatter.node, Permission.node],
++  deps: [FileAccess.node, FileMutation.node, Formatter.node, Permission.node, EditJournal.node],
+ })
+diff --git a/packages/core/src/instance.ts b/packages/core/src/instance.ts
+old mode 100644
+new mode 100755
+index 384d223..846ef73
+--- a/packages/core/src/instance.ts
++++ b/packages/core/src/instance.ts
+@@ -12,6 +12,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
+ import { Node } from "@opencode/util/effect/app-node"
+ import { FileMutation } from "./file-mutation.js"
+ import { FileWrite } from "./file-write.js"
++import { EditJournal } from "./session/edit-journal.js"
+ import { Environment } from "./environment/index.js"
+ import { Formatter } from "./formatter.js"
+ import { FileSystem } from "./filesystem.js"
+@@ -94,6 +95,7 @@ const nodes = [
+   FileAccess.node,
+   FileMutation.node,
+   FileWrite.node,
++  EditJournal.node,
+   Formatter.node,
+   Mcp.node,
+   Permission.node,
+diff --git a/packages/core/src/plugin/internal.ts b/packages/core/src/plugin/internal.ts
+old mode 100644
+new mode 100755
+index 5b5c970..5b29152
+--- a/packages/core/src/plugin/internal.ts
++++ b/packages/core/src/plugin/internal.ts
+@@ -45,6 +45,7 @@ import { Environment } from "../environment/index.js"
+ import { FileAccess } from "../file-access.js"
+ import { FileMutation } from "../file-mutation.js"
+ import { FileWrite } from "../file-write.js"
++import { EditJournal } from "../session/edit-journal.js"
+ import { Flag } from "../flag.js"
+ import { Formatter } from "../formatter.js"
+ import { Generate } from "../generate.js"
+@@ -149,6 +150,7 @@ const services = [
+   FileAccess.Service,
+   FileMutation.Service,
+   FileWrite.Service,
++  EditJournal.Service,
+   Flag.Service,
+   Formatter.Service,
+   Generate.Service,
+@@ -213,6 +215,7 @@ export const requirements = LayerNode.group([
+   FileAccess.node,
+   FileMutation.node,
+   FileWrite.node,
++  EditJournal.node,
+   Flag.node,
+   Formatter.node,
+   Generate.node,
+diff --git a/packages/core/src/session/edit-journal.ts b/packages/core/src/session/edit-journal.ts
+new file mode 100755
+index 0000000..32ecdee
+--- /dev/null
++++ b/packages/core/src/session/edit-journal.ts
+@@ -0,0 +1,245 @@
++export * as EditJournal from "./edit-journal.js"
++
++/**
++ * clank (patches/0017): makes file edits survive a server that dies while writing them. Once an edit is allowed and
++ * before its first byte is written, `edit`, `write` and `patch` record what each file held and will hold. The step's
++ * end removes the record. A record found when the session goes on belongs to a call that was cut off: each file is
++ * finished if it is still what the edit started from (or a cut-off copy of the result), and left alone otherwise.
++ *
++ * The files are in the server's data directory, which the agent's own commands can write to as well. So a record only
++ * counts for paths the interrupted call itself named, resolved again, and only for the call it was written for. The
++ * contents are the user's files: they are readable by the server's user only and are deleted with the step.
++ *
++ * On when the server was started with OPENCODE_RESUME_ON_BOOT=1 (server/entrypoint.sh), as resuming is.
++ */
++
++import crypto from "crypto"
++import fs from "fs/promises"
++import path from "path"
++import { makeLocationNode } from "@opencode/util/effect/app-node"
++import { Global } from "@opencode/util/global"
++import { Patch } from "@opencode/util/patch"
++import { Context, Effect, Layer, Option, Result, Schema } from "effect"
++import { FileAccess } from "../file-access.js"
++import { FileMutation } from "../file-mutation.js"
++
++// Read once and taken out of the environment: a second server the agent starts must not resume this one's turns.
++const flag = process.env.OPENCODE_RESUME_ON_BOOT === "1"
++delete process.env.OPENCODE_RESUME_ON_BOOT
++/** Whether this server resumes cut-off turns and journals edits. Tests set it. */
++export const state = { enabled: flag }
++
++export const DIRECTORY = "clank-edits"
++/** Files bigger than this in one call aren't journaled: the edit goes ahead, without a record. */
++const MAX_BYTES = 32 * 1024 * 1024
++const TOOLS = new Set(["edit", "write", "patch"])
++
++export interface Change {
++  readonly target: Pick<FileAccess.Target, "absolute" | "resource" | "environment">
++  /** What the file will hold; null when it is removed. */
++  readonly content: Uint8Array | null
++  /** What it holds in between, when one call changes it more than once. */
++  readonly via?: ReadonlyArray<Uint8Array>
++}
++
++const Entry = Schema.Struct({
++  version: Schema.Literal(1),
++  sessionID: Schema.String,
++  messageID: Schema.String,
++  callID: Schema.String,
++  files: Schema.Array(
++    Schema.Struct({
++      key: Schema.String,
++      resource: Schema.String,
++      /** Whether the file existed. "other": something that isn't a regular file, which is never replayed. */
++      before: Schema.Literals(["file", "none", "other"]),
++      /** Hashes of what it held before and in between. */
++      known: Schema.Array(Schema.String),
++      /** base64; null when the file is removed. */
++      content: Schema.NullOr(Schema.String),
++    }),
++  ),
++})
++type Entry = typeof Entry.Type
++const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Entry))
++
++export interface Interface {
++  /** Records an allowed edit before it is written. Never fails: without a record the edit is as durable as before. */
++  readonly record: (context: FileAccess.Invocation, changes: ReadonlyArray<Change>) => Effect.Effect<void>
++  /** Finishes a cut-off call's files and says what happened to each. Undefined when the call has no record. */
++  readonly settle: (call: {
++    readonly sessionID: string
++    readonly messageID: string
++    readonly callID: string
++    readonly tool: string
++    readonly input: unknown
++  }) => Effect.Effect<string | undefined>
++  /** Drops a session's records, once its calls are settled. */
++  readonly clear: (sessionID: string) => Effect.Effect<void>
++}
++
++export class Service extends Context.Service<Service, Interface>()("@opencode/EditJournal") {}
++
++/** The journal, or one that does nothing where a part of the server runs without it, as upstream's tests do. */
++export const optional = Effect.map(Effect.serviceOption(Service), (found) =>
++  Option.getOrElse(found, () =>
++    Service.of({ record: () => Effect.void, settle: () => Effect.succeed(undefined), clear: () => Effect.void }),
++  ),
++)
++
++const sha = (bytes: Uint8Array | string) => crypto.createHash("sha256").update(bytes).digest("hex")
++
++/** Written to a new file, flushed, then renamed, so a record is whole or absent. */
++async function store(file: string, text: string) {
++  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
++  const temporary = `${file}.${process.pid}.tmp`
++  const handle = await fs.open(temporary, "w", 0o600)
++  try {
++    await handle.writeFile(text)
++    await handle.sync()
++  } finally {
++    await handle.close()
++  }
++  await fs.rename(temporary, file)
++  const directory = await fs.open(path.dirname(file), "r").catch(() => undefined)
++  // Not every filesystem can flush a directory; the rename itself is done.
++  await directory?.sync().catch(() => undefined)
++  await directory?.close()
++}
++
++/** The paths a call named, as the tool reads them. */
++function named(tool: string, input: unknown): string[] {
++  const args = (input ?? {}) as { path?: unknown; patchText?: unknown }
++  if (tool !== "patch") return typeof args.path === "string" ? [args.path] : []
++  if (typeof args.patchText !== "string") return []
++  const parsed = Patch.parse(args.patchText)
++  if (!Result.isSuccess(parsed)) return []
++  return parsed.success.flatMap((hunk) => [
++    hunk.path,
++    ...(hunk.type === "update" && hunk.movePath ? [hunk.movePath] : []),
++  ])
++}
++
++const startsWith = (bytes: Uint8Array, prefix: Uint8Array) =>
++  prefix.length < bytes.length && Buffer.compare(bytes.subarray(0, prefix.length), prefix) === 0
++
++const layer = Layer.effect(
++  Service,
++  Effect.gen(function* () {
++    const root = path.join(Global.Path.data, DIRECTORY)
++    const access = yield* FileAccess.Service
++    const mutation = yield* FileMutation.Service
++    const folder = (sessionID: string) => path.join(root, sha(sessionID).slice(0, 32))
++    const fileOf = (sessionID: string, callID: string) => path.join(folder(sessionID), `${sha(callID).slice(0, 32)}.json`)
++
++    /** What is at a path now: its bytes, "none", or "other" for a folder, a link or a device. */
++    const current = Effect.fnUntraced(function* (target: Change["target"]) {
++      const info = yield* target.environment.files
++        .stat(target.absolute)
++        .pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
++      if (!info) return "none" as const
++      if (info.type !== "file") return "other" as const
++      return (yield* target.environment.files.read(target.absolute)).bytes
++    })
++
++    const record = Effect.fn("EditJournal.record")(function* (
++      context: FileAccess.Invocation,
++      changes: ReadonlyArray<Change>,
++    ) {
++      if (!state.enabled) return
++      yield* Effect.gen(function* () {
++        if (changes.reduce((n, change) => n + (change.content?.length ?? 0), 0) > MAX_BYTES) return
++        const files = yield* Effect.forEach(changes, (change) =>
++          Effect.gen(function* () {
++            const before = yield* current(change.target)
++            return {
++              key: FileAccess.key(change.target),
++              resource: change.target.resource,
++              before: typeof before === "string" ? before : ("file" as const),
++              known: [...(typeof before === "string" ? [] : [sha(before)]), ...(change.via ?? []).map(sha)],
++              content: change.content === null ? null : Buffer.from(change.content).toString("base64"),
++            }
++          }),
++        )
++        const entry: Entry = {
++          version: 1,
++          sessionID: context.sessionID,
++          messageID: context.messageID,
++          callID: context.id,
++          files,
++        }
++        yield* Effect.tryPromise(() => store(fileOf(context.sessionID, context.id), JSON.stringify(entry)))
++      }).pipe(Effect.catch((error) => Effect.logWarning("failed to journal an edit", { sessionID: context.sessionID, error })))
++    })
++
++    const finish = Effect.fnUntraced(function* (file: Entry["files"][number], target: Change["target"]) {
++      if (file.before === "other") return "left alone: it isn't a regular file"
++      const now = yield* current(target)
++      if (now === "other") return "left alone: it isn't a regular file any more"
++      const known = now !== "none" && file.known.includes(sha(now))
++      if (file.content === null) {
++        if (now === "none") return "deleted"
++        if (!known) return "left alone: it was changed since, so it was not deleted"
++        yield* target.environment.files.remove(target.absolute)
++        return "deleted"
++      }
++      const content = new Uint8Array(Buffer.from(file.content, "base64"))
++      if (now === "none") {
++        if (file.before === "file") return "left alone: it was removed since"
++      } else {
++        if (sha(now) === sha(content)) return "saved"
++        if (!known && !startsWith(content, now)) return "left alone: it was changed since, so read it before editing it again"
++      }
++      yield* target.environment.files.write(target.absolute, content)
++      return "saved"
++    })
++
++    const settle: Interface["settle"] = Effect.fn("EditJournal.settle")(function* (call) {
++      if (!state.enabled || !TOOLS.has(call.tool)) return undefined
++      const text = yield* Effect.promise(() =>
++        fs.readFile(fileOf(call.sessionID, call.callID), "utf8").catch(() => undefined),
++      )
++      if (text === undefined) return undefined
++      const entry = Option.getOrUndefined(decode(text))
++      if (!entry || entry.sessionID !== call.sessionID || entry.messageID !== call.messageID || entry.callID !== call.callID)
++        return undefined
++      const targets = new Map<string, FileAccess.Target>()
++      for (const name of named(call.tool, call.input)) {
++        const target = yield* access.resolve({ path: name, kind: "file" }).pipe(Effect.option)
++        if (Option.isSome(target)) targets.set(FileAccess.key(target.value), target.value)
++      }
++      const lines: string[] = []
++      // Files before removals, so a cut-off move never leaves neither copy.
++      for (const file of [...entry.files].sort((a, b) => Number(a.content === null) - Number(b.content === null))) {
++        const target = targets.get(file.key)
++        // On a filesystem that ignores case, a rename that only changes case has one file under both names.
++        const recased =
++          file.content === null &&
++          entry.files.some((other) => other.content !== null && other.key.toLowerCase() === file.key.toLowerCase())
++        const outcome = !target
++          ? "left alone: the call didn't name it"
++          : recased
++            ? "left alone: check whether its old name is still there"
++            : yield* finish(file, target).pipe(
++                mutation.withLock([target]),
++                Effect.catch(() => Effect.succeed("left alone: it couldn't be read or written")),
++              )
++        lines.push(`- ${target?.resource ?? file.resource}: ${outcome}`)
++      }
++      return lines.join("\n")
++    })
++
++    const clear: Interface["clear"] = (sessionID) =>
++      state.enabled
++        ? Effect.promise(() => fs.rm(folder(sessionID), { recursive: true, force: true }).catch(() => undefined))
++        : Effect.void
++
++    return Service.of({ record, settle, clear })
++  }),
++)
++
++export const node = makeLocationNode({
++  service: Service,
++  layer,
++  deps: [FileAccess.node, FileMutation.node],
++})
+diff --git a/packages/core/src/session/execution/restart.ts b/packages/core/src/session/execution/restart.ts
+old mode 100644
+new mode 100755
+index 556d175..84761fe
+--- a/packages/core/src/session/execution/restart.ts
++++ b/packages/core/src/session/execution/restart.ts
+@@ -1,6 +1,6 @@
+ export * as SessionRestart from "./restart.js"
+ 
+-import { Cause, Context, Effect, Layer, Option, Schema } from "effect"
++import { Cause, Clock, Context, DateTime, Effect, Layer, Option, Schema } from "effect"
+ import { isReadonlyArrayNonEmpty } from "effect/Array"
+ import { makeGlobalNode } from "@opencode/util/effect/app-node"
+ import { Shell as ShellSchema } from "@opencode/schema/shell"
+@@ -26,6 +26,7 @@ import { ImageNotice } from "../../image/notice.js"
+ import { ShellResult } from "../../shell/result.js"
+ import { SubagentCompletion } from "../subagent-completion.js"
+ import { SubagentJob } from "../subagent-job.js"
++import { RESUME_MAX_AGE } from "./resume-age.js"
+ 
+ const CONTINUE_AFTER_SERVER_RESTART =
+   "The server restarted while you were working. Continue from where you left off without repeating completed work."
+@@ -35,7 +36,14 @@ const RESUME_EXHAUSTED = {
+   message: "Execution was interrupted repeatedly and will not be resumed automatically.",
+ } as const
+ 
++const TOO_OLD = {
++  type: "aborted",
++  message: "The server stopped during this turn, which started more than a day ago, so it was not resumed. Send a message to go on.",
++} as const
++
+ export interface Options {
++  /** clank (patches/0017): how long ago, in milliseconds, a cut-off turn may have started and still be resumed. */
++  readonly maxAge?: number
+   /**
+    * Times a single turn may be resumed before it is terminalized instead.
+    * The counter is durable and only a terminal event resets it, so a turn
+@@ -98,7 +106,26 @@ export const layer = (options?: Options) =>
+         if (owner && !owner.revert) yield* execution.wake(sessionID)
+       })
+ 
++      // clank (patches/0017): cut-off turns that are too old to resume. Each sweep fills it.
++      const maxAge = options?.maxAge ?? RESUME_MAX_AGE
++      const tooOld = new Set<SessionSchema.ID>()
++      const idleSince = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
++        const session = yield* store.get(sessionID)
++        return (
++          session !== undefined &&
++          (yield* Clock.currentTimeMillis) - DateTime.toEpochMillis(session.time.updated) > maxAge
++        )
++      })
++
+       const prepareResume = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
++        if (tooOld.has(sessionID)) {
++          yield* bus.publish(
++            SessionEvent.Execution.Failed,
++            { sessionID, error: TOO_OLD },
++            { commit: () => store.release(sessionID) },
++          )
++          return false
++        }
+         // Durable before the resume runs, so a crash inside the resumed turn is
+         // counted by the next sweep and the budget cannot be dodged.
+         const attempts = yield* store.countResume(sessionID)
+@@ -410,7 +437,7 @@ export const layer = (options?: Options) =>
+         if (!(yield* prepareResume(recovery.childSessionID))) {
+           yield* deliverSubagentSafe(notices, background.notificationID, recovery, {
+             status: "error",
+-            error: RESUME_EXHAUSTED.message,
++            error: (tooOld.has(recovery.childSessionID) ? TOO_OLD : RESUME_EXHAUSTED).message,
+           })
+           return false
+         }
+@@ -436,6 +463,19 @@ export const layer = (options?: Options) =>
+             ),
+           )
+           yield* store.releaseOrphanedChildClaims()
++          // clank (patches/0017): an old session hears how its background work ended when it is next used. Waking it now
++          // would send a request nobody is waiting for.
++          tooOld.clear()
++          for (const sessionID of yield* store.listStale((yield* Clock.currentTimeMillis) - maxAge))
++            if (!active.has(sessionID)) tooOld.add(sessionID)
++          for (const sessionID of children)
++            if (!active.has(sessionID) && (yield* idleSince(sessionID))) tooOld.add(sessionID)
++          const quiet = new Set(tooOld)
++          for (const { recovery } of pending) {
++            const owner = recovery.kind === "subagent" ? recovery.parentSessionID : recovery.sessionID
++            const fresh = recovery.kind === "subagent" && children.has(recovery.childSessionID) && !tooOld.has(recovery.childSessionID)
++            if (!fresh && !active.has(owner) && (yield* idleSince(owner))) quiet.add(owner)
++          }
+           // Job.cancel persists the cancellation before interrupting the execution. A crash
+           // in between leaves its claim behind. Settlement writes an error to the
+           // outbox atomically with release; such an older report can coexist with a new claim.
+@@ -464,7 +504,7 @@ export const layer = (options?: Options) =>
+             synthetic: (input) =>
+               sessions.synthetic({ ...input, resume: false }).pipe(
+                 Effect.tap(() => {
+-                  if (suspended.has(input.sessionID)) return Effect.void
++                  if (suspended.has(input.sessionID) || quiet.has(input.sessionID)) return Effect.void
+                   if (!state.defer) return wake(input.sessionID)
+                   wakes.add(input.sessionID)
+                   return Effect.void
+diff --git a/packages/core/src/session/execution/resume-age.ts b/packages/core/src/session/execution/resume-age.ts
+new file mode 100755
+index 0000000..b9216bb
+--- /dev/null
++++ b/packages/core/src/session/execution/resume-age.ts
+@@ -0,0 +1,5 @@
++/**
++ * clank (patches/0017): a turn cut off longer ago than this is not resumed when the server starts. Its user has moved
++ * on, and the first start with resuming on would otherwise bring back every turn that was ever cut off.
++ */
++export const RESUME_MAX_AGE = 24 * 60 * 60 * 1000
+diff --git a/packages/core/src/session/runner/llm.ts b/packages/core/src/session/runner/llm.ts
+old mode 100644
+new mode 100755
+index 0fdf8f5..157c06d
+--- a/packages/core/src/session/runner/llm.ts
++++ b/packages/core/src/session/runner/llm.ts
+@@ -2,7 +2,7 @@ export * as SessionRunnerLLM from "./llm.js"
+ 
+ import { Message } from "@opencode/ai/effect"
+ import { and, desc, eq, inArray, sql } from "drizzle-orm"
+-import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
++import { Cause, Clock, DateTime, Effect, Exit, FiberMap, Layer } from "effect"
+ import { Database } from "../../database/database.js"
+ import { Bus } from "../../bus.js"
+ import { LocationLifecycle } from "../../location-lifecycle.js"
+@@ -24,6 +24,8 @@ import { SessionTitle } from "../title.js"
+ import { toSessionError } from "../to-session-error.js"
+ import { DrainResult, Service, type Interface } from "./index.js"
+ import { Snapshot } from "../../snapshot.js"
++import { EditJournal } from "../edit-journal.js"
++import { RESUME_MAX_AGE } from "../execution/resume-age.js"
+ import { makeLocationNode } from "@opencode/util/effect/app-node"
+ import { llmClient } from "../../effect/app-node-platform.js"
+ import { StepFailedError } from "../error.js"
+@@ -57,6 +59,8 @@ const layer = Layer.effect(
+     const jobs = yield* Job.Service
+     const title = yield* SessionTitle.Service
+     const steps = yield* SessionStep.make
++    const journal = yield* EditJournal.Service
++    const snapshots = yield* Snapshot.Service
+     const pty = yield* PersistentPty.Service
+     // Title generation starts once input is visible and must not delay model execution.
+     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
+@@ -448,19 +452,60 @@ const layer = Layer.effect(
+           const metadata = tool.state.status === "running" ? tool.state.metadata : undefined
+           const childID =
+             tool.name === "subagent" && typeof metadata?.sessionID === "string" ? metadata.sessionID : undefined
++          // clank (patches/0017): an edit the server died in is finished, or left alone and reported.
++          const files =
++            tool.state.status === "running"
++              ? yield* journal.settle({
++                  sessionID,
++                  messageID: message.id,
++                  callID: tool.id,
++                  tool: tool.name,
++                  input: tool.state.input,
++                })
++              : undefined
+           yield* bus.publish(SessionEvent.Tool.Failed, {
+             sessionID,
+             assistantMessageID: message.id,
+             id: tool.id,
+             error: {
+               type: "aborted",
+-              message: `Tool execution interrupted: ${tool.name}${childID ? ` (sessionID: ${childID})` : ""}`,
++              message: `Tool execution interrupted: ${tool.name}${childID ? ` (sessionID: ${childID})` : ""}${
++                files
++                  ? `. The server stopped while it was changing files. They are now:\n${files}\nDon't repeat the changes that are saved.`
++                  : ""
++              }`,
+             },
+             ...(metadata && Object.keys(metadata).length > 0 ? { metadata } : {}),
+             executed: tool.executed === true,
+           })
+         }
++        if (EditJournal.state.enabled) yield* endStaleStep(sessionID, message)
+       }
++      yield* journal.clear(sessionID)
++    })
++
++    /**
++     * clank (patches/0017): a step the server died in never recorded which files it changed, so rewinding past it left
++     * them. End it as an interrupted step with the files that differ from its start. Not for a step from long ago: what
++     * changed since then is mostly not its doing.
++     */
++    const endStaleStep = Effect.fn("SessionRunner.endStaleStep")(function* (
++      sessionID: SessionSchema.ID,
++      message: SessionMessage.Assistant,
++    ) {
++      const recent = (yield* Clock.currentTimeMillis) - DateTime.toEpochMillis(message.time.created) < RESUME_MAX_AGE
++      const start = recent ? message.snapshot?.start : undefined
++      const snapshot = start ? yield* snapshots.capture() : undefined
++      const files =
++        start && snapshot
++          ? yield* snapshots.files({ from: start, to: snapshot }).pipe(Effect.orElseSucceed(() => undefined))
++          : undefined
++      yield* bus.publish(SessionEvent.Step.Failed, {
++        sessionID,
++        assistantMessageID: message.id,
++        error: { type: "aborted", message: "Step interrupted" },
++        ...(files ? { snapshot, files } : {}),
++      })
+     })
+ 
+     return Service.of({
+@@ -485,6 +530,7 @@ export const node = makeLocationNode({
+     Job.node,
+     SessionTitle.node,
+     Snapshot.node,
++    EditJournal.node,
+     PersistentPty.node,
+     ToolOutput.node,
+     Database.node,
+diff --git a/packages/core/src/session/runner/step.ts b/packages/core/src/session/runner/step.ts
+old mode 100644
+new mode 100755
+index 59d4af3..a63ce7d
+--- a/packages/core/src/session/runner/step.ts
++++ b/packages/core/src/session/runner/step.ts
+@@ -13,6 +13,7 @@ import { SessionError } from "@opencode/schema/session-error"
+ import { Bus } from "../../bus.js"
+ import { Permission } from "../../permission.js"
+ import { Snapshot } from "../../snapshot.js"
++import { EditJournal } from "../edit-journal.js"
+ import { Tool } from "../../tool.js"
+ import { ToolOutput } from "../../tool-output.js"
+ import { ContextTrim } from "../context-trim.js"
+@@ -74,6 +75,7 @@ export const make = Effect.gen(function* () {
+   const bus = yield* Bus.Service
+   const llm = yield* LLMClient.Service
+   const snapshots = yield* Snapshot.Service
++  const journal = yield* EditJournal.optional
+   const toolOutput = yield* ToolOutput.Service
+ 
+   /**
+@@ -349,6 +351,8 @@ export const make = Effect.gen(function* () {
+               snapshot,
+               files,
+             })
++          // clank (patches/0017): every call's result is recorded, so nothing is left to repair.
++          yield* journal.clear(input.sessionID)
+         }
+ 
+         if (llmError && retry?.retry && tools.declines.length === 0 && !tools.interrupted)
+diff --git a/packages/core/src/session/store.ts b/packages/core/src/session/store.ts
+old mode 100644
+new mode 100755
+index e50a223..0e18695
+--- a/packages/core/src/session/store.ts
++++ b/packages/core/src/session/store.ts
+@@ -92,6 +92,8 @@ export interface Interface {
+    * Release abandoned claims when the child's parent was deleted.
+    */
+   readonly releaseOrphanedChildClaims: () => Effect.Effect<void>
++  /** clank (patches/0017): Sessions whose turn started before `time`, in epoch milliseconds. */
++  readonly listStale: (time: number) => Effect.Effect<ReadonlyArray<Session.ID>>
+   /**
+    * Durably counts one more resume of an orphaned claim, returning the new
+    * total — or undefined when the Session no longer exists.
+@@ -253,6 +255,17 @@ const layer = Layer.effect(
+             Effect.map((rows) => rows.map((row) => row.sessionID)),
+           )
+       }),
++      listStale: Effect.fn("SessionStore.listStale")((time: number) =>
++        db
++          .select({ sessionID: SessionTable.id })
++          .from(SessionTable)
++          .where(lt(SessionTable.time_suspended, time))
++          .all()
++          .pipe(
++            Effect.orDie,
++            Effect.map((rows) => rows.map((row) => row.sessionID)),
++          ),
++      ),
+       claim: Effect.fn("SessionStore.claim")(function* (sessionID) {
+         // The null guard makes re-claiming a still-claimed Session a zero-row
+         // no-op (a resumed turn re-claims through the same started hook).
+diff --git a/packages/core/src/tool/plugin/edit.ts b/packages/core/src/tool/plugin/edit.ts
+old mode 100644
+new mode 100755
+index 1523916..2a1e4a7
+--- a/packages/core/src/tool/plugin/edit.ts
++++ b/packages/core/src/tool/plugin/edit.ts
+@@ -355,7 +355,7 @@ export const Plugin = {
+                     : `No changes to apply: the edit leaves ${input.path} unchanged. Line endings follow the file; to change them, write \\r explicitly in oldString or newString.`,
+                 })
+               }
+-              const result = yield* fileWrite.commit(target, replaced)
++              const result = yield* fileWrite.commit(target, replaced, context)
+               const formatted =
+                 result.formatted ?? (yield* FileMutation.readText(target.environment.files, target.absolute)).text
+               return {
+diff --git a/packages/core/src/tool/plugin/patch.ts b/packages/core/src/tool/plugin/patch.ts
+old mode 100644
+new mode 100755
+index 9aff3a2..0068887
+--- a/packages/core/src/tool/plugin/patch.ts
++++ b/packages/core/src/tool/plugin/patch.ts
+@@ -15,6 +15,7 @@ import { FileMutation } from "../../file-mutation.js"
+ import { FileAccess } from "../../file-access.js"
+ import { Patch } from "@opencode/util/patch"
+ import { Permission } from "../../permission.js"
++import { EditJournal } from "../../session/edit-journal.js"
+ import DESCRIPTION from "../patch.txt"
+ import GRAMMAR from "../patch-grammar.txt"
+ import { fileDiff } from "./file-diff.js"
+@@ -56,6 +57,7 @@ export const Plugin = {
+     const fileMutation = yield* FileMutation.Service
+     const formatter = yield* Formatter.Service
+     const permission = yield* Permission.Service
++    const journal = yield* EditJournal.optional
+     const config = yield* Config.Service
+     const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload())
+     const flags = yield* Flag.Service
+@@ -216,6 +218,23 @@ export const Plugin = {
+                 ...Permission.invocation(context),
+               })
+ 
++              // clank (patches/0017): every file's end state, and what a file changed twice holds in between.
++              const bytes = (text: string) => new TextEncoder().encode(text)
++              yield* journal.record(
++                context,
++                [...updates].map(([file, update]) => ({
++                  target: update.target,
++                  content: update.content === null ? null : bytes(update.content),
++                  via: prepared.flatMap((change) =>
++                    change.type !== "delete" &&
++                    change.content !== update.content &&
++                    FileAccess.key((change.type === "update" && change.moveTarget) || change.target) === file
++                      ? [bytes(change.content)]
++                      : [],
++                  ),
++                })),
++              )
++
+               yield* Effect.forEach(
+                 prepared,
+                 (change) =>
+diff --git a/packages/core/test/clank-edit-journal.test.ts b/packages/core/test/clank-edit-journal.test.ts
+new file mode 100755
+index 0000000..ffecbe9
+--- /dev/null
++++ b/packages/core/test/clank-edit-journal.test.ts
+@@ -0,0 +1,170 @@
++// clank (patches/0017): finishing edits a dead server left half done (session/edit-journal.ts).
++import { afterAll, beforeAll, describe, expect } from "bun:test"
++import fs from "fs"
++import path from "path"
++import { Effect, Layer } from "effect"
++import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
++import { Watcher } from "@opencode/core/filesystem/watcher"
++import { LocationServiceMap } from "@opencode/core/location-service-map"
++import { FileAccess } from "@opencode/core/file-access"
++import { AbsolutePath } from "@opencode/core/schema"
++import { EditJournal } from "@opencode/core/session/edit-journal"
++import { LayerNode } from "@opencode/util/effect/layer-node"
++import { Global } from "@opencode/util/global"
++import { tempGlobalLayer } from "./fixture/global"
++import { offlineModels } from "./fixture/models"
++import { tmpdirScoped } from "./fixture/tmpdir"
++import { testEffect } from "./lib/effect"
++
++const it = testEffect(
++  Layer.merge(
++    tempGlobalLayer,
++    AppNodeBuilder.build(LayerNode.group([LocationServiceMap.node]), [
++      Global.node.replace(tempGlobalLayer),
++      offlineModels,
++      Watcher.node.replace(Watcher.configured({ enabled: false })),
++    ]),
++  ),
++)
++beforeAll(() => void (EditJournal.state.enabled = true))
++afterAll(() => void (EditJournal.state.enabled = false))
++
++const bytes = (text: string) => new TextEncoder().encode(text)
++const call = { sessionID: "ses_journal", messageID: "msg_journal", callID: "call/../1" }
++const invocation = { sessionID: call.sessionID, messageID: call.messageID, id: call.callID, agent: "build" } as never
++
++const world = Effect.gen(function* () {
++  const dir = (yield* tmpdirScoped()).path
++  const services = yield* LocationServiceMap.Service.use((map) =>
++    Effect.succeed(map.get({ directory: AbsolutePath.make(dir) } as never)),
++  )
++  const file = (name: string) => path.join(dir, name)
++  return {
++    file,
++    write: (name: string, text: string) => fs.writeFileSync(file(name), text),
++    read: (name: string) => (fs.existsSync(file(name)) ? fs.readFileSync(file(name), "utf8") : undefined),
++    record: (changes: Record<string, string | null>, via: Record<string, string[]> = {}) =>
++      Effect.gen(function* () {
++        const access = yield* FileAccess.Service
++        const journal = yield* EditJournal.Service
++        const list = yield* Effect.forEach(Object.entries(changes), ([name, content]) =>
++          Effect.map(access.resolve({ path: name, kind: "file" }), (target) => ({
++            target,
++            content: content === null ? null : bytes(content),
++            via: (via[name] ?? []).map(bytes),
++          })),
++        )
++        yield* journal.record(invocation, list)
++      }).pipe(Effect.provide(services)),
++    settle: (tool: string, input: unknown, other: Partial<typeof call> = {}) =>
++      EditJournal.Service.use((journal) => journal.settle({ ...call, ...other, tool, input })).pipe(
++        Effect.provide(services),
++      ),
++    clear: EditJournal.Service.use((journal) => journal.clear(call.sessionID)).pipe(Effect.provide(services)),
++  }
++})
++const patch = (...names: string[]) => ({
++  patchText: `*** Begin Patch\n${names.map((name) => `*** Add File: ${name}\n+x\n`).join("")}*** End Patch`,
++})
++
++describe("edit journal", () => {
++  it.live("finishes files the edit had not reached or had cut off, and keeps those it had saved", () =>
++    Effect.gen(function* () {
++      const w = yield* world
++      w.write("untouched", "old")
++      w.write("cut", "old cut")
++      w.write("done", "old done")
++      w.write("removed", "bye")
++      yield* w.record({ untouched: "new", cut: "new content", done: "new done", fresh: "hello", removed: null })
++      w.write("cut", "new co")
++      w.write("done", "new done")
++      const said = yield* w.settle("patch", patch("untouched", "cut", "done", "fresh", "removed"))
++      expect([w.read("untouched"), w.read("cut"), w.read("done"), w.read("fresh"), w.read("removed")]).toEqual([
++        "new", "new content", "new done", "hello", undefined,
++      ])
++      expect(said).toBe("- untouched: saved\n- cut: saved\n- done: saved\n- fresh: saved\n- removed: deleted")
++    }),
++  )
++
++  it.live("leaves a file alone that something else changed or removed since", () =>
++    Effect.gen(function* () {
++      const w = yield* world
++      w.write("edited", "old")
++      w.write("lost", "old")
++      w.write("kept", "old")
++      yield* w.record({ edited: "new", lost: "new", kept: null })
++      w.write("edited", "the user's text")
++      fs.rmSync(w.file("lost"))
++      w.write("kept", "still needed")
++      const said = yield* w.settle("patch", patch("edited", "lost", "kept"))
++      expect([w.read("edited"), w.read("lost"), w.read("kept")]).toEqual(["the user's text", undefined, "still needed"])
++      expect(said).toContain("- edited: left alone: it was changed since")
++      expect(said).toContain("- lost: left alone: it was removed since")
++      expect(said).toContain("- kept: left alone: it was changed since, so it was not deleted")
++    }),
++  )
++
++  it.live("knows what a file holds between two changes of one patch", () =>
++    Effect.gen(function* () {
++      const w = yield* world
++      w.write("twice", "one")
++      yield* w.record({ twice: "three" }, { twice: ["two"] })
++      w.write("twice", "two")
++      expect(yield* w.settle("patch", patch("twice"))).toBe("- twice: saved")
++      expect(w.read("twice")).toBe("three")
++    }),
++  )
++
++  it.live("only writes paths the call itself named, for that call", () =>
++    Effect.gen(function* () {
++      const w = yield* world
++      w.write("a", "old")
++      w.write("b", "old")
++      yield* w.record({ a: "new", b: "planted" })
++      expect(yield* w.settle("write", { path: "a" }, { messageID: "msg_other" })).toBeUndefined()
++      expect(yield* w.settle("write", { path: "a" }, { callID: "call_other" })).toBeUndefined()
++      expect(yield* w.settle("shell", { path: "a" })).toBeUndefined()
++      expect(w.read("a")).toBe("old")
++      expect(yield* w.settle("write", { path: "a" })).toBe(`- a: saved\n- b: left alone: the call didn't name it`)
++      expect([w.read("a"), w.read("b")]).toEqual(["new", "old"])
++    }),
++  )
++
++  it.live("doesn't replay onto a link, or a rename that only changes case", () =>
++    Effect.gen(function* () {
++      const w = yield* world
++      w.write("target", "old")
++      fs.symlinkSync(w.file("target"), w.file("link"))
++      yield* w.record({ link: "new" })
++      expect(yield* w.settle("write", { path: "link" })).toContain("link: left alone")
++      expect(w.read("target")).toBe("old")
++      w.write("Name", "text")
++      yield* w.record({ Name: null, name: "text" })
++      expect(yield* w.settle("patch", patch("Name", "name"))).toContain("Name: left alone: check whether")
++      expect(w.read("Name")).toBe("text")
++    }),
++  )
++
++  it.live("a cleared, broken or switched-off journal changes nothing", () =>
++    Effect.gen(function* () {
++      const w = yield* world
++      w.write("a", "old")
++      yield* w.record({ a: "new" })
++      yield* w.clear
++      expect(yield* w.settle("write", { path: "a" })).toBeUndefined()
++      yield* w.record({ a: "new" })
++      const root = path.join(Global.Path.data, EditJournal.DIRECTORY)
++      const file = path.join(root, String(fs.readdirSync(root, { recursive: true }).find((f) => String(f).endsWith(".json"))))
++      expect(fs.statSync(file).mode & 0o077).toBe(0)
++      fs.writeFileSync(file, fs.readFileSync(file, "utf8").slice(0, -5))
++      expect(yield* w.settle("write", { path: "a" })).toBeUndefined()
++      EditJournal.state.enabled = false
++      yield* w.clear
++      expect(fs.existsSync(file)).toBe(true)
++      EditJournal.state.enabled = true
++      yield* w.clear
++      expect(fs.existsSync(file)).toBe(false)
++      expect(w.read("a")).toBe("old")
++    }),
++  )
++})
+diff --git a/packages/core/test/clank-resume.test.ts b/packages/core/test/clank-resume.test.ts
+new file mode 100755
+index 0000000..4bea583
+--- /dev/null
++++ b/packages/core/test/clank-resume.test.ts
+@@ -0,0 +1,223 @@
++// clank (patches/0017): which cut-off turns the restart sweep resumes. The harness is session-execution.test.ts's.
++import type { FileSystem } from "@opencode/core/filesystem"
++import { describe, expect } from "bun:test"
++import { Database } from "@opencode/core/database/database"
++import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
++import { LayerNode } from "@opencode/util/effect/layer-node"
++import { Bus } from "@opencode/core/bus"
++import { Instance } from "@opencode/core/instance/service"
++import { Job } from "@opencode/core/job"
++import { JobTable } from "@opencode/core/job/sql"
++import { KV } from "@opencode/core/kv"
++import { LocationServiceMap } from "@opencode/core/location-service-map"
++import type { LocationServices } from "@opencode/core/location-services"
++import { Project } from "@opencode/core/project"
++import { ProjectTable } from "@opencode/core/project/sql"
++import { AbsolutePath } from "@opencode/core/schema"
++import { Session } from "@opencode/core/session"
++import { SessionExecution } from "@opencode/core/session/execution"
++import { SessionRestart } from "@opencode/core/session/execution/restart"
++import { SessionInbox } from "@opencode/core/session/inbox"
++import { SessionMessage } from "@opencode/core/session/message"
++import { SessionRunner } from "@opencode/core/session/runner/index"
++import { SessionTable } from "@opencode/core/session/sql"
++import { SessionStore } from "@opencode/core/session/store"
++import { Shell } from "@opencode/core/shell"
++import { Context, Deferred, Effect, Layer, LayerMap, Scope } from "effect"
++import { testEffect } from "./lib/effect"
++
++const it = testEffect(
++  AppNodeBuilder.build(
++    LayerNode.group([Database.node, Bus.node, SessionStore.node, SessionInbox.node, Job.node, KV.node, Session.node]),
++  ),
++)
++
++describe("resuming turns after a restart", () => {
++  const day = 24 * 60 * 60 * 1000
++
++  it.live("resumes a turn cut off recently and ends one from days ago", () =>
++    Effect.gen(function* () {
++      const database = yield* Database.Service
++      const recent = Session.ID.make("ses_age_recent")
++      const old = Session.ID.make("ses_age_old")
++      yield* seedSessions(database, [recent], { time_suspended: Date.now() - day / 2 })
++      yield* seedSessions(database, [old], { time_suspended: Date.now() - 2 * day })
++      const drained: Session.ID[] = []
++      const resumed = yield* Deferred.make<void>()
++      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), ({ sessionID }) =>
++        Effect.sync(() => void drained.push(sessionID)).pipe(Effect.andThen(Deferred.succeed(resumed, undefined))),
++      )
++      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
++      yield* Deferred.await(resumed)
++      yield* Effect.forEach([recent, old], Context.get(context, SessionExecution.Service).awaitIdle)
++      expect(drained).toEqual([recent])
++      expect(yield* claims(database)).toEqual({ [recent]: false, [old]: false })
++    }),
++  )
++
++  for (const age of [0, 2 * day])
++    it.live(`a background subagent's report ${age ? "waits for the next message in an old session" : "wakes its parent"}`, () =>
++      Effect.gen(function* () {
++        const database = yield* Database.Service
++        const parent = Session.ID.make(`ses_report_parent_${age}`)
++        const child = Session.ID.make(`ses_report_child_${age}`)
++        const updated = Date.now() - age
++        yield* seedSessions(database, [parent], { time_updated: updated })
++        yield* seedSessions(database, [child], { parent_id: parent, time_updated: updated })
++        yield* database.db
++          .insert(JobTable)
++          .values({
++            notification_id: SessionMessage.ID.create(),
++            id: child,
++            session_id: parent,
++            child_session_id: child,
++            kind: "subagent",
++            title: "Inspection",
++            status: "cancelled",
++            recovery: {
++              kind: "subagent",
++              parentSessionID: parent,
++              childSessionID: child,
++              agent: "general",
++              description: "Inspection",
++            },
++          })
++          .run()
++          .pipe(Effect.orDie)
++        const scope = yield* Scope.fork(yield* Effect.scope)
++        const jobs = yield* Job.make.pipe(Scope.provide(scope))
++        const drained: Session.ID[] = []
++        const context = yield* buildExecution(
++          scope,
++          ({ sessionID }) => Effect.sync(() => void drained.push(sessionID)),
++          undefined,
++          jobs,
++        )
++        yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
++        yield* Context.get(context, SessionExecution.Service).awaitIdle(parent)
++        expect(drained).toEqual(age ? [] : [parent])
++        expect(yield* SessionInbox.list(database.db, parent)).toMatchObject([
++          { payload: { text: expect.stringContaining("Subagent cancelled") } },
++        ])
++        expect(yield* jobs.pendingBackground).toEqual([])
++      }),
++    )
++})
++
++function seedSessions(
++  database: Database.Service["Service"],
++  sessionIDs: ReadonlyArray<Session.ID>,
++  values: Partial<Pick<typeof SessionTable.$inferInsert, "time_suspended" | "time_updated" | "parent_id">> = {},
++) {
++  return Effect.gen(function* () {
++    yield* database.db
++      .insert(ProjectTable)
++      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
++      .onConflictDoNothing()
++      .run()
++      .pipe(Effect.orDie)
++    yield* database.db
++      .insert(SessionTable)
++      .values(
++        sessionIDs.map((id) => ({
++          id,
++          project_id: Project.ID.global,
++          slug: id,
++          directory: "/project",
++          title: id,
++          version: "test",
++          ...values,
++        })),
++      )
++      .run()
++      .pipe(Effect.orDie)
++  })
++}
++
++function claims(database: Database.Service["Service"]) {
++  return database.db
++    .select({ id: SessionTable.id, claimed: SessionTable.time_suspended })
++    .from(SessionTable)
++    .all()
++    .pipe(
++      Effect.orDie,
++      Effect.map((rows) => Object.fromEntries(rows.map((row) => [row.id, row.claimed !== null]))),
++    )
++}
++
++function buildExecution(
++  scope: Scope.Closeable,
++  drain: (input: Parameters<SessionRunner.Interface["drain"]>[0]) => Effect.Effect<void, SessionRunner.RunError>,
++  options?: SessionRestart.Options,
++  overrideJobs?: Job.Interface,
++  shell?: Shell.Interface,
++  // Extra Location services, such as those a recovered video job continues with.
++  extra?: Layer.Layer<never>,
++) {
++  return Effect.gen(function* () {
++    const database = yield* Database.Service
++    const bus = yield* Bus.Service
++    const store = yield* SessionStore.Service
++    const jobs = overrideJobs ?? (yield* Job.Service)
++    const sessions = yield* Session.Service
++    const inbox = yield* SessionInbox.Service
++    const sessionLayer = Layer.effect(
++      Session.Service,
++      Effect.gen(function* () {
++        const execution = yield* SessionExecution.Service
++        return Session.Service.of({
++          ...sessions,
++          synthetic: (input) =>
++            sessions
++              .synthetic({ ...input, resume: false })
++              .pipe(Effect.tap(() => (input.resume === false ? Effect.void : execution.wake(input.sessionID)))),
++        })
++      }),
++    )
++    const runner = Layer.succeed(
++      SessionRunner.Service,
++      SessionRunner.Service.of({
++        drain: (input) => drain(input).pipe(Effect.as(SessionRunner.DrainResult.Complete())),
++      }),
++    )
++    const locations = Layer.effect(
++      LocationServiceMap.Service,
++      LayerMap.make(
++        () =>
++          // The local execution test only needs the Session runner (and the Shell, if given) from the Location graph.
++          // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
++          Layer.mergeAll(
++            runner,
++            shell ? Layer.succeed(Shell.Service, shell) : Layer.empty,
++            extra ?? Layer.empty,
++          ) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>,
++      ),
++    )
++    return yield* Layer.buildWithScope(
++      SessionRestart.layer(options).pipe(
++        Layer.provideMerge(sessionLayer),
++        Layer.provideMerge(Layer.fresh(SessionExecution.layer)),
++        Layer.provide(Layer.succeed(Database.Service, database)),
++        Layer.provide(Layer.succeed(Bus.Service, bus)),
++        Layer.provide(Layer.succeed(SessionStore.Service, store)),
++        Layer.provide(Layer.succeed(Job.Service, jobs)),
++        Layer.provide(
++          Layer.succeed(
++            Shell.Daemon,
++            Shell.Daemon.of({
++              at: () => Effect.die("the harness has no daemon registry"),
++              watch: (effect) => effect.pipe(Effect.ignore, Effect.forkIn(scope), Effect.asVoid),
++              handoffPrepared: () => false,
++            }),
++          ),
++        ),
++        Layer.provide(Layer.succeed(SessionInbox.Service, inbox)),
++        // Do not reuse the outer harness's selector with its already-captured Location map.
++        Layer.provide(
++          AppNodeBuilder.build(Instance.node, [LocationServiceMap.node.replace(locations)]).pipe(Layer.fresh),
++        ),
++      ),
++      scope,
++    )
++  })
++}
+diff --git a/packages/server/src/process.ts b/packages/server/src/process.ts
+old mode 100644
+new mode 100755
+index 3ad0272..b959e1e
+--- a/packages/server/src/process.ts
++++ b/packages/server/src/process.ts
+@@ -2,6 +2,7 @@ export * as ServerProcess from "./process"
+ 
+ import { NodeHttpServer } from "@effect/platform-node"
+ import { Bus } from "@opencode/core/bus"
++import { EditJournal } from "@opencode/core/session/edit-journal"
+ import { SessionRestart } from "@opencode/core/session/execution/restart"
+ import { Automation } from "@opencode/core/automation"
+ import { SessionSearchBuild } from "@opencode/core/session/search-build"
+@@ -124,7 +125,8 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
+       ).pipe(Layer.provideMerge(NodeHttpServer.layerHttpServices)),
+       applicationScope,
+     )
+-    if (lifecycle) {
++    // clank (patches/0017): its container runs plain `opencode serve`, the only server on its database.
++    if (lifecycle || EditJournal.state.enabled) {
+       yield* installRestartContinuity(Context.get(context, SessionRestart.Service)).pipe(
+         Effect.provideService(Scope.Scope, applicationScope),
+       )
