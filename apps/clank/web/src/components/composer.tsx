@@ -296,17 +296,19 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
   }
   onCleanup(() => recording()?.stop())
 
-  // Plugins → a skill in the sidebar puts /name into the box.
+  // Plugins → a skill in the sidebar puts /name into the box; the Preview tab adds output and screenshots.
   void refreshSkills()
   createEffect(
     on(
       composerInsert,
       (v) => {
         if (!v || !textarea) return
-        setText(v.text)
-        textarea.value = v.text
+        const next = v.append ? [text().trimEnd(), v.text].filter(Boolean).join("\n\n") : v.text
+        setText(next)
+        textarea.value = next
         textarea.focus()
-        textarea.setSelectionRange(v.text.length, v.text.length)
+        textarea.setSelectionRange(next.length, next.length)
+        if (v.files) void addFiles(v.files)
         resize()
       },
       { defer: true },

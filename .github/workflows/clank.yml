@@ -61,7 +61,7 @@ jobs:
       - name: Gateway
         run: |
           docker run --rm -v "$PWD/apps/clank:/w" -w /w node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 \
-            node --test tests/gateway.test.mjs tests/storage.test.mjs tests/kiwix.test.mjs tests/outline.test.mjs tests/usage.test.mjs tests/compact.test.mjs tests/efficiency.test.mjs tests/eval.test.mjs tests/browser-view.test.mjs tests/pwa.test.mjs tests/redact.test.mjs tests/localauth.test.mjs tests/sandboxproxy.test.mjs tests/mcp-isolation.test.mjs tests/mcp-oauth.test.mjs tests/import.test.mjs
+            node --test tests/gateway.test.mjs tests/storage.test.mjs tests/kiwix.test.mjs tests/outline.test.mjs tests/usage.test.mjs tests/compact.test.mjs tests/efficiency.test.mjs tests/eval.test.mjs tests/browser-view.test.mjs tests/pwa.test.mjs tests/redact.test.mjs tests/localauth.test.mjs tests/sandboxproxy.test.mjs tests/mcp-isolation.test.mjs tests/mcp-oauth.test.mjs tests/import.test.mjs tests/htmlbundle.test.mjs tests/preview.test.mjs
       - name: Installer behavior without a registry
         run: bash apps/clank/tests/test-installer.sh
       - name: Windows launcher digest and rollback fixture
@@ -144,6 +144,8 @@ jobs:
         run: apps/clank/tests/test-crash.sh
       - name: Official packs (Java, Chromium, Android SDK), installed for real
         run: apps/clank/tests/test-official-packs.sh
+      - name: App preview (needs the Chromium pack from the step before)
+        run: apps/clank/tests/test-preview.sh
       - name: Display panel (skips unless the server image was built with GUI_TEST=true)
         run: apps/clank/tests/test-display.sh
       - name: Local speech (built-in speech-to-text and text-to-speech)

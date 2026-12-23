@@ -204,15 +204,20 @@ COPY server/opencode.default.json /opt/clank/opencode.default.json
 # System-level opencode config (read before the user's, not writable by the agent): the
 # clank MCP server (share_file, env_status, pack and egress requests, the offline library) and
 # clank's instructions.
+# What makes a shared web page self-contained; the gateway uses the same (imported as ../gateway, as in the repository).
+COPY gateway/htmlbundle.mjs /opt/gateway/
 COPY server/clank-mcp.mjs server/proxied.mjs server/kiwix.mjs server/outline.mjs server/clank-mcp-host.mjs /opt/clank/
 # Packs: clank-pack and the manifests it may install (Settings → Packs).
 COPY server/clank-pack.mjs /opt/clank/clank-pack.mjs
+# The Preview tab: dev servers for the project, and the agent's optional tool for them.
+COPY server/clank-preview.mjs server/clank-preview-mcp.mjs server/clank-browser-relay.mjs /opt/clank/
 COPY packs/ /opt/clank/packs/
 COPY server/etc-opencode/ /etc/opencode/
 # The user exists from the first process on. No sudo/su/gosu, and no setuid or setgid file anywhere.
 RUN chmod 0755 /usr/local/bin/opencode /usr/local/bin/clank-server /usr/local/bin/clank-selfcheck /usr/local/bin/clank-display /usr/local/bin/clank-browser \
     && printf '#!/bin/sh\nexec /usr/local/bin/node /opt/clank/clank-pack.mjs "$@"\n' > /usr/local/bin/clank-pack && chmod 0755 /usr/local/bin/clank-pack \
-    && chmod -R a+rX /etc/opencode /opt/clank/clank-mcp.mjs /opt/clank/proxied.mjs /opt/clank/kiwix.mjs /opt/clank/outline.mjs /opt/clank/clank-mcp-host.mjs /opt/clank/clank-pack.mjs /opt/clank/packs \
+    && printf '#!/bin/sh\nexec /usr/local/bin/node /opt/clank/clank-preview.mjs "$@"\n' > /usr/local/bin/clank-preview && chmod 0755 /usr/local/bin/clank-preview \
+    && chmod -R a+rX /etc/opencode /opt/gateway /opt/clank/clank-mcp.mjs /opt/clank/proxied.mjs /opt/clank/kiwix.mjs /opt/clank/outline.mjs /opt/clank/clank-mcp-host.mjs /opt/clank/clank-pack.mjs /opt/clank/clank-preview.mjs /opt/clank/clank-preview-mcp.mjs /opt/clank/clank-browser-relay.mjs /opt/clank/packs \
     && (userdel -r ubuntu 2>/dev/null || true) \
     && groupadd -g 1000 oc && useradd -u 1000 -g 1000 -d /home/oc -s /bin/bash -M oc \
     && mkdir -p /workspace /config /home/oc /opt/packages \

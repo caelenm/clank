@@ -14,16 +14,17 @@ import { createNetGuard, normalizeAddress, originAllowed, writeAllowed } from ".
 import { createSettings, isLocalHost, UserError, parseUrl, allowlist, endpointRequest, savedEndpoint, PROVIDER_ID, REGISTRIES, SEARXNG_CANDIDATES } from "./settings.mjs"
 import { createServerApi, createGit } from "./server-api.mjs"
 import { createCiWatch } from "./ciwatch.mjs"
-import { createBrowserView } from "./browser.mjs"
+import { addressUrl, createBrowserView } from "./browser.mjs"
 import { createSkills } from "./skills.mjs"
 import { compactionModel } from "./features.mjs"
 import { probeReasoning } from "./efficiency.mjs"
 import { modelInfo } from "./modelinfo.mjs"
 import { testRemote, listRepos, ownerRepo } from "./remotes.mjs"
 import { autoAllowedFor, createAutoApprover, createAutoModes } from "./autoapprove.mjs"
-import { createChangedFiles, listShared, serveFile, writeZip, zipEntries } from "./files.mjs"
+import { createChangedFiles, createPageViewer, listShared, serveFile, writeZip, zipEntries } from "./files.mjs"
 import { createSpeechClient, createSpeechModels } from "./speech.mjs"
 import { createPacks } from "./packs.mjs"
+import { createPreview } from "./preview.mjs"
 import { createStorage } from "./storage.mjs"
 import { runDoctor } from "./doctor.mjs"
 import { createMcp, MCP_CATALOG } from "./mcp.mjs"
@@ -1173,12 +1174,30 @@ route("PUT", /^\/clank\/api\/config\/opencode$/, async (req) => {
 
 route("GET", /^\/clank\/api\/usage$/, () => usage())
 
+const pageViewer = createPageViewer({ workspace: WORKSPACE })
 const listChanged = createChangedFiles({ request: serverApi.request, workspace: WORKSPACE })
 route("GET", /^\/clank\/api\/files$/, async (req, m, url) =>
   url.searchParams.get("kind") === "changed" ? { files: await listChanged() } : { files: listShared(WORKSPACE) },
 )
 
 route("GET", /^\/clank\/api\/browser$/, () => browserView.status())
+route("POST", /^\/clank\/api\/browser\/input$/, async (req) => browserView.input(await readJson(req)))
+route("POST", /^\/clank\/api\/browser\/close$/, async (req) => browserView.close((await readJson(req)).target))
+route("POST", /^\/clank\/api\/browser\/open$/, async (req) => preview.open({ url: addressUrl((await readJson(req)).url) }))
+// The side panel's Preview tab: the project's dev server, shown in that browser.
+const preview = createPreview({
+  shell: serverApi.shell,
+  workspace: WORKSPACE,
+  packs,
+  registries: () => [...REGISTRIES, ...settings.packRegistries()],
+  agentTool: () => Boolean(settings.get().mcp?.preview?.catalog === "preview" && settings.get().mcp.preview.enabled),
+})
+route("GET", /^\/clank\/api\/preview$/, (req, m, url) => preview.status(url.searchParams.get("dir")))
+route("GET", /^\/clank\/api\/preview\/logs$/, (req, m, url) => preview.logs(url.searchParams.get("id")))
+route("POST", /^\/clank\/api\/preview\/setup$/, async (req) => preview.setup((await readJson(req)).needs))
+route("POST", /^\/clank\/api\/preview\/install$/, async (req) => preview.install(await readJson(req)))
+route("POST", /^\/clank\/api\/preview\/start$/, async (req) => preview.start(await readJson(req)))
+route("POST", /^\/clank\/api\/preview\/stop$/, async (req) => preview.stop(await readJson(req)))
 route("GET", /^\/clank\/api\/display$/, async () => ({ running: await displayUp() }))
 
 // Settings → Folders (the Windows and Mac apps): the folders on the computer the agent may use.
@@ -1202,8 +1221,16 @@ async function handleClank(req, res, url) {
       return send(res, error instanceof UserError ? error.status : 500, { error: error.message })
     }
   }
-  // The side panel's live view of the agent's browser (server-sent events).
-  if (url.pathname === "/clank/api/browser/stream" && req.method === "GET") return browserView.stream(req, res)
+  // A web page the agent made, running: a frame page, then once the page inside it.
+  if ((url.pathname === "/clank/api/files/view" || url.pathname === "/clank/api/files/run") && req.method === "GET") {
+    try {
+      return await pageViewer[url.pathname.endsWith("view") ? "view" : "run"](req, res, url)
+    } catch (error) {
+      return send(res, error instanceof UserError ? error.status : 500, { error: error.message })
+    }
+  }
+  // The side panel's live view of the shared browser (server-sent events).
+  if (url.pathname === "/clank/api/browser/stream" && req.method === "GET") return browserView.stream(req, res, { target: url.searchParams.get("target") ?? undefined })
   // Several files as one zip: a form POST (paths as JSON), so the browser downloads it natively.
   if (url.pathname === "/clank/api/files/zip" && req.method === "POST") {
     let entries

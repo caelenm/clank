@@ -1,8 +1,27 @@
 [
   {
+    "id": "preview",
+    "title": "App preview",
+    "description": "Let the agent start your project's dev server and see, click and check it in the same browser you see in the side panel's Preview tab. Part of clank: nothing to download but the Chromium pack.",
+    "type": "local",
+    "command": [
+      "node",
+      "/opt/clank/clank-preview-mcp.mjs"
+    ],
+    "environment": {},
+    "secrets": [],
+    "packs": [
+      "chromium"
+    ],
+    "egress": [],
+    "agents": [
+      "build"
+    ]
+  },
+  {
     "id": "playwright",
     "title": "Playwright browser",
-    "description": "Drive a headless Chromium: open pages, click, fill forms, take screenshots. For testing web apps the agent builds. You can watch it in the side panel's Browser tab.",
+    "description": "Drive a headless Chromium: open pages, click, fill forms, take screenshots. For testing web apps the agent builds. You can watch it in the side panel's Preview tab.",
     "type": "local",
     "command": [
       "clank-browser",

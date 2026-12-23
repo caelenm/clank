@@ -41,7 +41,7 @@ function fromCall(tool: string, input: any, state: any, base: { id: string; time
     if (!mine.length && p) return [{ kind: "file", ...base, action: name === "write" ? "write" : "edit", path: absolute(p, dir) }]
     return mine.map((d, i) => ({ kind: "file" as const, ...base, id: `${base.id}:${i}`, action: name === "write" ? ("write" as const) : ("edit" as const), path: absolute(d.file, dir), diff: d }))
   }
-  if (/^playwright_browser_/.test(name) || /^browser_/.test(name)) return [{ kind: "browser", ...base, action: name.replace(/^playwright_/, "").replace(/^browser_/, "").replace(/_/g, " "), url: str(input?.url) || undefined }]
+  if (/^(playwright_browser|browser|preview)_/.test(name)) return [{ kind: "browser", ...base, action: name.replace(/^(playwright_browser|browser|preview)_/, "").replace(/_/g, " "), url: str(input?.url) || undefined }]
   return []
 }
 

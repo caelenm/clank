@@ -20,7 +20,7 @@ test("activities: commands, files and browser steps, inside Code Mode too, in ti
             input: {},
             content: [],
             metadata: {
-              toolCalls: [{ tool: "edit", status: "completed", input: { path: "src/b.ts" } }, { tool: "playwright_browser_navigate", status: "completed", input: { url: "http://localhost:3000" } }],
+              toolCalls: [{ tool: "edit", status: "completed", input: { path: "src/b.ts" } }, { tool: "playwright_browser_navigate", status: "completed", input: { url: "http://localhost:3000" } }, { tool: "preview_screenshot", status: "completed", input: {} }],
               files: [{ file: "src/b.ts", patch: "@@", additions: 1, deletions: 0, status: "modified" }, { file: "README.md", patch: "@@", additions: 2, deletions: 0, status: "modified" }],
             },
           },
@@ -30,11 +30,12 @@ test("activities: commands, files and browser steps, inside Code Mode too, in ti
     },
   ]
   const acts = activities(messages, "/workspace/me/app")
-  expect(acts.map((a) => a.kind)).toEqual(["shell", "shell", "file", "file", "browser", "file"])
+  expect(acts.map((a) => a.kind)).toEqual(["shell", "shell", "file", "file", "browser", "browser", "file"])
   expect((acts[1] as any).output).toBe("ok 1")
   expect((acts[2] as any).path).toBe("/workspace/me/app/src/a.ts")
   expect((acts[3] as any).diff.file).toBe("src/b.ts")
   expect((acts[4] as any).url).toBe("http://localhost:3000")
   expect((acts[4] as any).action).toBe("navigate")
-  expect((acts[5] as any).path).toBe("/workspace/me/app/README.md")
+  expect((acts[5] as any).action).toBe("screenshot")
+  expect((acts[6] as any).path).toBe("/workspace/me/app/README.md")
 })
