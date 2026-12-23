@@ -289,6 +289,8 @@ export function createMcp({ settings, configDir, stateDir = "", sandboxUrl = "",
     server(id) {
       return entries().find((x) => x.id === id)
     },
+    /** The ids of the servers that are on: opencode names their tools after them (efficiency.mjs inputBreakdown). */
+    ids: () => Object.values(settings.get().mcp ?? {}).filter((e) => e.enabled).map((e) => e.id),
     /** For sandboxproxy.mjs: where /mcp/<id>/ goes and the headers it adds there. */
     remote(id) {
       const e = entries().find((x) => x.id === id && x.type === "remote" && x.enabled)
