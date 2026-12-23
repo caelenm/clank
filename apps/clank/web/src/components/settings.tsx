@@ -1,7 +1,7 @@
 import { createResource, createSignal, For, Match, onMount, Show, Switch as SwitchCase } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import { app, errorText } from "../lib/state"
-import { gateway, opencode, type CiSupport, type Endpoint, type InputBreakdown, type Remote, type Replay } from "../lib/api"
+import { gateway, opencode, type CiSupport, type ContextSettings, type Endpoint, type InputBreakdown, type Remote, type Replay } from "../lib/api"
 import { breakdownParts } from "../lib/breakdown"
 import { formatCost, formatTokens, relativeTime, repoName } from "../lib/format"
 import { Icon } from "./icons"
@@ -98,6 +98,9 @@ const replayLabel = (r: Replay) =>
       ? "sent back as one short line"
       : `sent back in full (${r.reason})`
 
+/** A new endpoint's context settings (gateway/context.mjs defaultContext). */
+const contextFor = (hosting: "self" | "remote"): ContextSettings => ({ mode: hosting === "self" ? "trim" : "summarize", limit: 64000, summarizer: "", summarizerURL: "" })
+
 function EndpointPage() {
   const initial = app.settings()!
   const modes = ["build", "plan", "auto"] as const
@@ -111,12 +114,7 @@ function EndpointPage() {
       hosting: (e.hosting ?? guessHosting(e.baseURL)) as "self" | "remote",
       // Chosen by hand: a new URL no longer changes it.
       hostingSet: true,
-      retained: e.retained ?? 50,
-      deviceGroup: e.deviceGroup ?? "",
-      localProfile: e.localProfile ?? "auto",
-      compactor: e.compactor ?? "",
-      helperApproval: e.helperApproval ?? "",
-      helperPricing: e.helperPricing ?? "metadata",
+      context: { ...(e.context ?? contextFor((e.hosting ?? guessHosting(e.baseURL)) as "self" | "remote")) },
       replay: e.replay,
       headers: Object.entries(e.headers).map(([k, v]) => ({ k, v })),
       models: e.models.map((m) => ({ ...m, modes: m.modes ?? [...modes], rates: m.rates ?? emptyRates() })),
@@ -129,6 +127,7 @@ function EndpointPage() {
     defaultModel: initial.defaultModel ?? "",
     chatModel: initial.chatModel ?? "",
     smallModel: initial.smallModel ?? "",
+    pauseAfter: initial.compaction?.pauseAfter ?? 100,
   })
   const [msg, setMsg] = createSignal<{ ok: boolean; text: string }>()
   const [busy, setBusy] = createSignal<string>()
@@ -143,37 +142,30 @@ function EndpointPage() {
     form.endpoints.flatMap((e) =>
       e.models
         .filter((m) => m.id)
-        .map((m) => ({ ref: `${e.providerID}/${m.id}`, label: `${e.name || "Endpoint"} · ${m.name || m.id}`, hosting: e.hosting,
-          eligible: e.hosting === "self" || (m.ratesSource === "endpoint" && !m.helperPriceUncertain &&
-            m.rates?.input === 0 && m.rates.output === 0 && Object.values(m.rates).every(rate => rate === 0) &&
-            (!/\/\/openrouter\.ai(?:[:/]|$)/i.test(e.baseURL) || m.id.endsWith(":free"))) })),
+        .map((m) => ({ ref: `${e.providerID}/${m.id}`, label: `${e.name || "Endpoint"} · ${m.name || m.id}`, hosting: e.hosting })),
     )
 
-  const destination = (i: number) => form.endpoints.find((d) => form.endpoints[i].compactor.startsWith(d.providerID + "/"))
-  const approval = (i: number) => {
-    const e = form.endpoints[i], d = destination(i)
-    if (!d || !e.baseURL || !d.baseURL) return ""
-    return JSON.stringify([e.baseURL.replace(/\/+$/, ""), e.hosting, d.baseURL.replace(/\/+$/, ""), d.hosting, e.compactor, e.helperPricing])
+  const target = (ref: string) => form.endpoints.find((d) => ref.startsWith(d.providerID + "/"))
+  const address = (url?: string) => (url ?? "").trim().replace(/\/+$/, "")
+  /** Whether this summarizer is someone else's service that the user hasn't said yes to at its present address. */
+  const needsYes = (i: number, ref = form.endpoints[i].context.summarizer) => {
+    const d = target(ref)
+    return Boolean(d) && d!.providerID !== form.endpoints[i].providerID && d!.hosting === "remote" && form.endpoints[i].context.summarizerURL !== address(d!.baseURL)
   }
-  /**
-   * Picking a summarizer turns it on. The gateway sends it nothing without an approval that names
-   * both endpoints (gateway/compact.mjs), so picking gives that, after a question when the work
-   * would go to someone else's service.
-   */
-  async function pickSummarizer(i: number, select?: HTMLSelectElement) {
+  /** Picks the model that writes this endpoint's summaries. It reads whole conversations, so another service needs a yes. */
+  async function pickSummarizer(i: number, ref: string, select?: HTMLSelectElement) {
     const e = form.endpoints[i]
-    const ref = select ? select.value : e.compactor
-    const d = form.endpoints.find((x) => ref.startsWith(x.providerID + "/"))
-    if (ref && d?.hosting !== "self" && !await confirm({
-      title: "Send work to " + (d?.name || "this service") + " to summarize?",
-      body: "Parts of your conversations with " + (e.name || "this endpoint") + ", including code and command output, will go to " + (d?.baseURL ?? "it") + " to be shortened. Its operator can see them.",
+    const d = target(ref)
+    const outside = Boolean(ref) && d?.providerID !== e.providerID && d?.hosting === "remote"
+    if (outside && !await confirm({
+      title: `Send conversations to ${d?.name || "this service"} to summarize?`,
+      body: `Whole conversations with ${e.name || "this endpoint"}${e.hosting === "self" ? ", which now stay on your own hardware" : ""}, including code and command output, will go to ${d?.baseURL ?? "it"} when they get long. Its operator can see them.`,
       ok: "Use it",
     })) {
-      if (select) select.value = e.compactor
+      if (select) select.value = e.context.summarizer
       return
     }
-    setForm("endpoints", i, { compactor: ref, helperPricing: "metadata" })
-    setForm("endpoints", i, "helperApproval", approval(i))
+    setForm("endpoints", i, "context", { summarizer: ref, summarizerURL: outside ? address(d?.baseURL) : "" })
   }
   function addEndpoint() {
     const used = new Set(form.endpoints.map((e) => e.id))
@@ -182,7 +174,7 @@ function EndpointPage() {
     while (used.has(id)) id = `endpoint-${++n}`
     setForm("endpoints", (es) => [
       ...es,
-      { id, providerID: `clank-${id}`, name: "", baseURL: "", hosting: "self" as const, hostingSet: false, retained: 50, deviceGroup: "", localProfile: "auto" as const, compactor: "", helperApproval: "", helperPricing: "metadata" as const, replay: undefined as Record<string, Replay> | undefined, headers: [], models: [], apiKey: "", clearKey: false, hasKey: false },
+      { id, providerID: `clank-${id}`, name: "", baseURL: "", hosting: "self" as const, hostingSet: false, context: contextFor("self"), replay: undefined as Record<string, Replay> | undefined, headers: [], models: [], apiKey: "", clearKey: false, hasKey: false },
     ])
   }
 
@@ -206,7 +198,6 @@ function EndpointPage() {
             if (x.tools !== undefined) m.tools = x.tools
             if (x.parallel !== undefined) m.parallel = x.parallel
             if (x.structured !== undefined) m.structured = x.structured
-            if (x.rates) m.helperPriceUncertain = !!x.helperPriceUncertain
             if (x.rates && x.ratesSource === "endpoint") (m.rates = { ...x.rates }), (m.ratesSource = "endpoint")
             if (!m.context && x.context) m.context = x.context
             if (!m.output && x.output) m.output = x.output
@@ -240,7 +231,7 @@ function EndpointPage() {
       if (index >= 0) setForm("endpoints", i, "models", index, "tools", r.ok)
       const replay = r.replay && "mode" in r.replay ? r.replay : undefined
       if (replay) setForm("endpoints", i, "replay", (old) => ({ ...(old ?? {}), [model]: replay }))
-      const replayText = !r.replay ? "" : replay ? `\nEfficiency mode: earlier reasoning ${replayLabel(replay)}.` : `\nEfficiency mode: couldn't check how it takes earlier reasoning (${(r.replay as { error: string }).error}).`
+      const replayText = !r.replay ? "" : replay ? `\nEarlier reasoning: ${replayLabel(replay)}.` : `\nCouldn't check how it takes earlier reasoning (${(r.replay as { error: string }).error}).`
       setMsg(
         r.ok
           ? { ok: true, text: `Tool calling works (${r.toolCall?.name}, ${r.ms} ms).${r.reportsCost ? " The endpoint reports the cost of each request; clank shows that." : " The endpoint doesn't report cost per request: clank uses the prices its /models list publishes, if any (none for local servers)."}${replayText}` }
@@ -278,13 +269,7 @@ function EndpointPage() {
           name: e.name,
           baseURL: e.baseURL,
           hosting: e.hosting,
-          retained: e.retained,
-          efficiency: e.hosting === "remote",
-          deviceGroup: e.deviceGroup,
-          localProfile: e.localProfile,
-          compactor: e.hosting === "remote" ? e.compactor : "",
-          helperApproval: e.helperApproval === approval(i) ? e.helperApproval : "",
-          helperPricing: e.helperPricing,
+          context: { mode: e.context.mode, limit: e.context.limit, summarizer: e.context.summarizer, summarizerURL: e.context.summarizerURL },
           headers: headers(i),
           // Only prices the endpoint published are kept; clank never asks for rates.
           models: e.models.map((m) => ({ ...m, rates: m.ratesSource === "endpoint" ? m.rates : undefined })),
@@ -294,7 +279,8 @@ function EndpointPage() {
         chatModel: form.chatModel,
         smallModel: form.smallModel,
       })
-      app.setSettings(next)
+      const settings = form.pauseAfter === (next.compaction?.pauseAfter ?? 100) ? next : await gateway.setCompaction({ pauseAfter: form.pauseAfter })
+      app.setSettings(settings)
       setForm({ endpoints: toForm(next.endpoints), defaultModel: next.defaultModel ?? "", chatModel: next.chatModel ?? "", smallModel: next.smallModel ?? "" })
       setMsg({ ok: true, text: next.endpoints.length ? "Saved. Every model list in clank now follows these endpoints." : "Saved. No endpoints are left: add one to chat or code." })
       app.refreshModels()
@@ -323,7 +309,7 @@ function EndpointPage() {
                 <div class="seg" role="radiogroup" aria-label="Where this endpoint runs" style={{ margin: 0 }}>
                   <For each={[{ id: "self", label: "Self-hosted" }, { id: "remote", label: "Remote" }] as const}>
                     {(h) => (
-                      <button role="radio" aria-checked={e.hosting === h.id} class={e.hosting === h.id ? `on ${h.id}` : ""} title={h.id === "self" ? "Runs on your own hardware (Ollama, llama.cpp): green, and reachable with the kill switch on" : "Someone else's service: yellow, and closed by the kill switch"} onClick={() => setForm("endpoints", i(), { hosting: h.id, hostingSet: true })}>
+                      <button role="radio" aria-checked={e.hosting === h.id} class={e.hosting === h.id ? `on ${h.id}` : ""} title={h.id === "self" ? "Runs on your own hardware (Ollama, llama.cpp): green, and reachable with the kill switch on" : "Someone else's service: yellow, and closed by the kill switch"} onClick={() => h.id !== e.hosting && setForm("endpoints", i(), { hosting: h.id, hostingSet: true, context: { ...e.context, mode: contextFor(h.id).mode } })}>
                         {h.label}
                       </button>
                     )}
@@ -340,7 +326,7 @@ function EndpointPage() {
                   <label>Connection preset</label>
                   <select onChange={(ev) => {
                     const preset = presets.find(([name]) => name === ev.currentTarget.value)
-                    if (preset) setForm("endpoints", i(), { name: preset[0], baseURL: preset[1], hosting: guessHosting(preset[1]), models: [], helperApproval: "" })
+                    if (preset) setForm("endpoints", i(), { name: preset[0], baseURL: preset[1], hosting: guessHosting(preset[1]), context: contextFor(guessHosting(preset[1])), models: [] })
                   }}>
                     <option value="">Custom OpenAI-compatible</option>
                     <For each={presets}>{([name]) => <option>{name}</option>}</For>
@@ -357,7 +343,7 @@ function EndpointPage() {
                   placeholder="http://umbrel.local:11434/v1"
                   onInput={(ev) => {
                     const baseURL = ev.currentTarget.value
-                    setForm("endpoints", i(), e.hostingSet ? { baseURL } : { baseURL, hosting: guessHosting(baseURL) })
+                    setForm("endpoints", i(), e.hostingSet ? { baseURL } : { baseURL, hosting: guessHosting(baseURL), context: contextFor(guessHosting(baseURL)) })
                   }}
                 />
               </div>
@@ -388,45 +374,36 @@ function EndpointPage() {
               <button class="btn small" style={{ "align-self": "flex-start" }} onClick={() => setForm("endpoints", i(), "headers", (hs) => [...hs, { k: "", v: "" }])}>Add header</button>
             </div>
             <div class="field">
-              <b>Context management</b>
-              <Show when={e.hosting === "self"}>
-                <span class="hint">Trim only. Older context is shortened locally. No summarizer receives this conversation.</span>
+              <b>Long conversations</b>
+              <div class="grid2">
                 <div class="field">
-                  <label>Inference device group</label>
-                  <input value={e.deviceGroup} maxLength={64} placeholder="Automatic by hostname" onInput={ev => setForm("endpoints", i(), "deviceGroup", ev.currentTarget.value)} />
-                  <span class="hint">Give servers sharing a GPU the same name. Clank pauses local helper work on this device during primary generation.</span>
-                  <label>Local context profile</label>
-                  <select value={e.localProfile} onChange={ev => setForm("endpoints", i(), "localProfile", ev.currentTarget.value as "auto" | "light" | "balanced" | "fast")}>
-                    <option value="auto">Automatic · model window</option>
-                    <option value="light">Lightweight · up to 16k</option>
-                    <option value="balanced">Balanced · up to 32k</option>
-                    <option value="fast">High throughput · up to 128k</option>
+                  <label for={`ctx-mode-${e.id}`}>When one reaches the limit</label>
+                  <select id={`ctx-mode-${e.id}`} value={e.context.mode} onChange={(ev) => setForm("endpoints", i(), "context", "mode", ev.currentTarget.value as ContextSettings["mode"])}>
+                    <option value="summarize">Summarize it</option>
+                    <option value="trim">Trim old tool output</option>
                   </select>
-                  <span class="hint">Caps the trimming window without increasing the model limit. Switching models may unload the current one from memory.</span>
                 </div>
+                <div class="field">
+                  <label for={`ctx-limit-${e.id}`}>Context limit (tokens)</label>
+                  <input id={`ctx-limit-${e.id}`} class="input" type="number" min="16000" max="1000000" step="1000" value={e.context.limit} onInput={(ev) => setForm("endpoints", i(), "context", "limit", num(ev.currentTarget.value))} />
+                </div>
+              </div>
+              <Show when={e.context.mode === "summarize"} fallback={<span class="hint">Old tool output is cut in place, without a model call. The agent forgets more than with a summary.</span>}>
+                <div class="field">
+                  <label for={`ctx-model-${e.id}`}>Summarize with</label>
+                  <select id={`ctx-model-${e.id}`} value={e.context.summarizer} onChange={(ev) => void pickSummarizer(i(), ev.currentTarget.value, ev.currentTarget)}>
+                    <option value="" selected={!e.context.summarizer}>The chat's own model</option>
+                    <Show when={e.context.summarizer && !allModels().some((m) => m.ref === e.context.summarizer)}><option selected disabled value={e.context.summarizer}>Not available any more</option></Show>
+                    <For each={allModels()}>{(m) => <option value={m.ref} selected={m.ref === e.context.summarizer}>{hostingMark(m.hosting)} {m.label}</option>}</For>
+                  </select>
+                  <span class="hint">It reads the whole conversation and writes a summary. The chat goes on from that, your own messages word for word, and the latest work.</span>
+                </div>
+                <Show when={needsYes(i())}>
+                  <div class="notice warn">{target(e.context.summarizer)?.name || "The summarizer"} is at a new address, so the chat's own model summarizes for now. <button class="linkish" onClick={() => void pickSummarizer(i(), e.context.summarizer)}>Use it at {target(e.context.summarizer)?.baseURL}</button></div>
+                </Show>
               </Show>
+              <span class="hint">Every step sends the conversation again: a lower limit costs less per step, a higher one forgets less. A model with a smaller window uses that instead.</span>
               <Show when={e.hosting === "remote"}>
-                <div class="field">
-                  <label>Request target · {e.retained === 100 ? "Full window" : `${e.retained}%`}</label>
-                  <input type="range" min="10" max="100" step="5" value={e.retained} aria-label="Request target" onInput={ev => setForm("endpoints", i(), "retained", Number(ev.currentTarget.value))} />
-                  <span class="hint">Each step resends history. Percentages use up to 64k tokens as the base (8k minimum target where supported). At 100% the full model window is available. Required content can exceed the target.</span>
-                  <For each={e.models.filter(m => m.id)}>{m => <span class="hint">{m.name || m.id} · target {formatTokens(Math.min(m.context || 24000, Math.max(8000, Math.floor(Math.min(m.context || 24000, e.retained < 100 ? 64000 : Infinity) * e.retained / 100))))} tokens</span>}</For>
-                  <label>Summarizer</label>
-                  <select value={e.compactor} onChange={(ev) => void pickSummarizer(i(), ev.currentTarget)}>
-                    <option value="">Trim only</option>
-                    <Show when={e.compactor && !allModels().some(m => m.ref === e.compactor && m.eligible)}><option selected disabled value={e.compactor}>Unavailable · trimming only</option></Show>
-                    <For each={allModels().filter(m => m.eligible)}>{(m) => <option value={m.ref} selected={m.ref === e.compactor}>Trim + summarize · {m.label}</option>}</For>
-                  </select>
-                  <span class="hint">Add a local model or refresh provider prices to list free summarizers. Older or mixed sessions use trimming when remote-only history cannot be verified.</span>
-                  <Show when={allModels().some(m => m.ref === e.compactor && m.eligible) && destination(i())}>{(dest) => <>
-                    <span class="hint">Only completed history near the target is summarized. Remote helpers cannot process local sessions. Destination · {dest().baseURL} ({dest().hosting}). Only self-hosted or zero-priced models qualify. Published positive or ambiguous rates disable the helper. On OpenRouter select a pinned :free model.</span>
-                    <Show when={approval(i()) && e.helperApproval === approval(i())} fallback={
-                      <div class="notice warn">Not summarizing: an address or setting changed since this was picked. <button class="linkish" disabled={!approval(i())} onClick={() => void pickSummarizer(i())}>Turn it back on</button></div>
-                    }>
-                      <span class="hint">It receives parts of this endpoint's conversations: task excerpts, earlier replies and tool output, including code. Choose Trim only to stop.</span>
-                    </Show>
-                  </>}</Show>
-                </div>
                 <div class="row" style={{ gap: "8px", "margin-top": "4px", "flex-wrap": "wrap" }}>
                   <span class="hint" style={{ margin: 0, "white-space": "pre-line" }}>
                     {e.replay && Object.keys(e.replay).length
@@ -538,6 +515,11 @@ function EndpointPage() {
             <option value="" selected={!form.smallModel}>Same as the session's model</option>
             <For each={allModels()}>{(m) => <option value={m.ref} selected={m.ref === form.smallModel}>{hostingMark(m.hosting)} {m.label}</option>}</For>
           </select>
+        </div>
+        <div class="field">
+          <label for="pause-after">Pause after this many steps</label>
+          <input id="pause-after" class="input" type="number" min="0" max="1000" step="10" value={form.pauseAfter} onInput={(ev) => setForm("pauseAfter", num(ev.currentTarget.value))} />
+          <span class="hint">When one message sets off this many steps, the agent stops, reports where it is and asks whether to go on. 0 never stops.</span>
         </div>
       </div>
       <Notice msg={msg()} />
@@ -1183,20 +1165,17 @@ function TokenAllowance() {
               {t().lastRemote ? ` · last call ${formatTokens(t().lastRemote!.input)} in` : ""}
             </div>
             <Show when={t().calls?.length}>
-              <h4>This week by endpoint and role</h4>
+              <h4>This week by endpoint</h4>
               <For each={t().calls}>{(row) => <div class="field">
-                <b>{row.model || "Unknown model"} · {row.providerID} · {row.role}</b>
+                <b>{row.model || "Unknown model"} · {row.providerID}</b>
                 <Show when={row.session}><span class="hint">Session {row.session}</span></Show>
                 <Show when={row.elapsed > 0}><span class="hint">{(1000 * row.output / row.elapsed).toFixed(1)} output tok/s including processing
                   {row.timed && row.firstToken !== undefined ? " · " + Math.round(row.firstToken / row.timed) + " ms to first token" : row.firstByte !== undefined ? " · " + Math.round(row.firstByte / row.requests) + " ms to first byte" : ""}</span></Show>
                 <span class="hint">{formatTokens(row.input)} in · {formatTokens(row.output)} out · {row.requests} calls · {formatTokens(Math.round(row.input / Math.max(1, row.requests)))} input per call
-                  {row.estimatedUSD !== undefined ? " · estimated input savings $" + row.estimatedUSD.toFixed(5) : ""}
+                  {row.cached ? " · " + Math.round((100 * row.cached) / Math.max(1, row.input)) + "% of it cached" : ""}
                   {row.cost !== undefined ? " · reported $" + row.cost.toFixed(5) : ""}
-                  {row.role === "compactor" ? " · " + row.elapsed + " ms running · " + row.queue + " ms queued" :
-                    " · estimated " + formatTokens(row.avoided) + " input saved (" + Math.round(100 * row.avoided / Math.max(1, row.input + row.avoided)) + "%) · " + formatTokens(row.trimmed ?? 0) + " by OpenCode · " + formatTokens(row.avoided - (row.trimmed ?? 0)) + " by gateway · " + row.wait + " ms waiting" + (row.reason ? " · Last summary status · " + row.reason : "")}
                 </span>
               </div>}</For>
-              <span class="hint">All remote input including helpers · {formatTokens(t().remoteInputIncludingHelpers ?? t().week.input)}. Compactor usage is separate from the primary remote allowance. {t().lastRemote?.savings?.reason}</span>
             </Show>
             <Show when={t().lastAgent?.breakdown}>
               {(b) => <BreakdownBar title={`Last agent step (${t().lastAgent!.model ?? t().lastAgent!.providerID}${t().lastAgent!.local ? ", self-hosted" : ""})`} b={b()} />}

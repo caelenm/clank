@@ -24,13 +24,12 @@ import http from "node:http"
 import { Readable } from "node:stream"
 import { normalizeAddress } from "./netguard.mjs"
 import { endpointHosting, parseUrl } from "./settings.mjs"
-import { createCompactor } from "./compact.mjs"
 import { meter } from "./usage.mjs"
 import { inputBreakdown, requestCopy } from "./efficiency.mjs"
 
 const HOP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authorization", "transfer-encoding", "upgrade", "te", "trailer", "host", "content-length"])
 // Never forwarded from the sandbox: credentials are the gateway's to add.
-const DROP = new Set([...HOP, "x-clank-trimmed-input", "authorization", "cookie", "x-api-key", "api-key"])
+const DROP = new Set([...HOP, "authorization", "cookie", "x-api-key", "api-key"])
 
 /** git's smart HTTP and Git LFS, relative to the remote's URL (owner/repo(.git)/...). */
 export function gitPathAllowed(rest, search) {
@@ -81,6 +80,7 @@ const METERED = /\/(chat\/completions|completions)$/
 
 // Keep schemas and permissions intact for tool-capable models. Only adjust
 // optional calls, never silently drop a required tool or break a tool pair.
+const small = (endpoint) => endpoint.context?.limit > 0 && endpoint.context.limit <= 16_384
 export function adaptLocalRequest(endpoint, payload) {
   if (endpointHosting(endpoint) !== "self" || !Array.isArray(payload?.messages) || !payload.tools?.length) return false
   const facts = endpoint.models?.find(m => m.id === payload.model)
@@ -92,7 +92,7 @@ export function adaptLocalRequest(endpoint, payload) {
     delete payload.parallel_tool_calls
     return true
   }
-  if (endpoint.localProfile !== "light" && !(facts?.context > 0 && facts.context < 8192)) return false
+  if (!small(endpoint) && !(facts?.context > 0 && facts.context < 8192)) return false
   payload.parallel_tool_calls = false
   const guidance = "Use one tool at a time. Outline files before reading targeted ranges. Make small changes, check each result and change approach after a failed call."
   const first = payload.messages[0]
@@ -102,8 +102,7 @@ export function adaptLocalRequest(endpoint, payload) {
 }
 
 /** `usage` (usage.mjs) records the input tokens each model call used. */
-export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, store, helper, instructions, checkpoints, fromServer, log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
-  const compactor = helper ?? createCompactor({ settings, usage, fetchImpl, store })
+export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, instructions, checkpoints, fromServer, log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
   const server = http.createServer(async (req, res) => {
     const fail = (status, message) => {
       if (!res.headersSent) res.writeHead(status, { "content-type": "text/plain; charset=utf-8" })
@@ -139,20 +138,19 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, s
 
     const controller = new AbortController()
     res.on("close", () => controller.abort())
-    let up, savings, started
+    let up, started
     const sid = req.headers["x-opencode-session-id"]
     const session = typeof sid === "string" && /^ses_[a-zA-Z0-9_-]{1,128}$/.test(sid) ? sid : undefined
     const llm = r.kind === "llm" && req.method === "POST" && /\/chat\/completions$/.test(r.target.pathname)
     if (llm && session && checkpoints) res.once("finish", () => checkpoints.schedule(session))
-    if (llm && endpointHosting(r.endpoint) === "self") res.once("close", compactor.primaryStarted(r.endpoint))
     const hasBody = req.method !== "GET" && req.method !== "HEAD"
     // A model call's request is copied as it goes, so its input can be split up (efficiency.mjs) once the usage is in.
     const copy = usage && r.kind === "llm" && hasBody && METERED.test(r.target.pathname) ? requestCopy() : undefined
     try {
       let input = req
-      const adapt = llm && endpointHosting(r.endpoint) === "self" && (r.endpoint.localProfile === "light" ||
+      const adapt = llm && endpointHosting(r.endpoint) === "self" && (small(r.endpoint) ||
         r.endpoint.models?.some(m => m.tools === false || (m.context > 0 && m.context < 8192)))
-      if (llm && !headers["content-encoding"] && (adapt || (r.endpoint.efficiency && (r.endpoint.compactor || r.endpoint.hosting !== "self")))) {
+      if (adapt && !headers["content-encoding"]) {
         const chunks = []
         let size = 0
         const iterator = req.iterator({ destroyOnReturn: false })
@@ -167,19 +165,7 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, s
           let raw = Buffer.concat(chunks)
           try {
             const payload = JSON.parse(raw.toString())
-            const changed = adapt && adaptLocalRequest(r.endpoint, payload)
-            savings = await compactor.prepare(r.endpoint, payload, controller.signal, session)
-            if (changed || savings.avoided) raw = Buffer.from(JSON.stringify(payload))
-            const trimmed = Number(req.headers["x-clank-trimmed-input"])
-            if (r.endpoint.efficiency && Number.isSafeInteger(trimmed) && trimmed > 0 && trimmed <= 10000000) {
-              savings.trimmed = trimmed
-              savings.avoided += trimmed
-            }
-            if (savings.avoided > 0) {
-              const model = r.endpoint.models?.find(m => m.id === payload.model)
-              if (endpointHosting(r.endpoint) !== "self" && model?.ratesSource === "endpoint" && Number.isFinite(model.rates?.input))
-                savings.estimatedUSD = savings.avoided * model.rates.input / 1e6
-            }
+            if (adaptLocalRequest(r.endpoint, payload)) raw = Buffer.from(JSON.stringify(payload))
           } catch { /* Invalid or unsupported requests pass through unchanged. */ }
           input = Readable.from([raw])
         }
@@ -213,7 +199,7 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, s
       const counted = meter(kind, (u, model) => {
         const request = u && copy ? copy.body() : undefined
         if (llm && session) instructions?.observe(session, request)
-        usage.record({ providerID: r.endpoint.providerID, model, local, usage: u, ...(session && { session, elapsed: Date.now() - started, firstByte, firstToken }), ...(savings && { savings }), breakdown: request ? inputBreakdown(request, u.input, mcp?.ids?.() ?? []) : undefined })
+        usage.record({ providerID: r.endpoint.providerID, model, local, usage: u, ...(session && { session, elapsed: Date.now() - started, firstByte, firstToken }), breakdown: request ? inputBreakdown(request, u.input, mcp?.ids?.() ?? []) : undefined })
       }, () => { firstToken = Date.now() - started })
       counted.once("data", () => { firstByte = Date.now() - started })
       return body.pipe(counted).on("error", () => res.destroy()).pipe(res)

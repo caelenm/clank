@@ -1,6 +1,5 @@
-// Input token efficiency mode (an opt-in per model endpoint), the gateway's side. The server side
-// is patches/0011: budgets, output caps, earlier steps' reasoning as one short line, the self-hosted
-// reader for big tool results, and step-saving instructions, for the endpoints in the mode.
+// What requests to remote endpoints cost in input, and what they can leave out. The server side is
+// patches/0008: earlier steps' reasoning as one short line, and step-saving instructions.
 //
 // Here:
 // - `probeReasoning`: what the endpoint accepts in place of earlier steps' reasoning. DeepSeek's
@@ -12,7 +11,7 @@
 import { redact } from "./redact.mjs"
 import { Transform } from "node:stream"
 
-/** What earlier steps' reasoning becomes under "placeholder" (patches/0011 Efficiency.PLACEHOLDER). */
+/** What earlier steps' reasoning becomes under "placeholder" (patches/0008 Efficiency.PLACEHOLDER). */
 export const PLACEHOLDER = "[earlier reasoning omitted]"
 export const REPLAY_MODES = ["empty", "placeholder", "full"]
 

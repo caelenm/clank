@@ -83,7 +83,7 @@ browser ─▶ Umbrel app proxy (login) ─▶ gateway:8080 ─▶ server:4096 (
 | Path | What |
 |---|---|
 | `Dockerfile` | One file, four targets. Clones `UPSTREAM`, checks the commit, applies `patches/`, adds `web/` as `packages/clank-web`, installs only the CLI and web workspaces with Bun |
-| `patches/` | The changes to opencode: `0001` cost source (see Cost), `0002` repo config only when trusted (see Tools), `0003` subagent limit, `0004` compaction target, `0005` image count (see Cowork), `0006` only the gateway may use the API (see The sandbox), `0007` context trimming (see Context strategy), `0008` input per request, `0009` input per prompt, `0010` fresh tool output and subagent reports sized to the budget, `0011` input token efficiency mode: the per-endpoint switch for 0008 to 0010, reasoning replay, the reader model, step-saving instructions (see Input token efficiency mode) |
+| `patches/` | The changes to opencode: `0001` cost source (see Cost), `0002` repo config only when trusted (see Tools), `0003` subagent limit, `0004` compaction target, `0005` image count (see Cowork), `0006` only the gateway may use the API (see The sandbox), `0007` context trimming, `0008` the context limit per endpoint: summarizing or trimming at it, the pause after many steps, fresh tool output sized to it and leaner requests to remote endpoints (see Long conversations), `0017` edits that survive a crash, `0018` skills and instruction files of other tools |
 | `web/` | The UI: Solid + Vite on upstream's generated client and Solid data layer (`@opencode/client`, `@opencode/client/solid`) |
 | `gateway/` | Node, no dependencies: proxy, static files, Settings routes, git through the server's shell API, Auto mode, sandbox detection |
 | `egress/` | Squid config and the entrypoint that reloads it when the rules change |
@@ -295,81 +295,45 @@ that), and starts it. Nothing starts by itself.
 - **Subagents** (Settings → Agents, off by default): opencode's General and Explore subagents,
   with their own model if you pick one, at most N at once per session (default 4, up to 8).
   `patches/0003` enforces the limit, read from `OPENCODE_SUBAGENT_LIMIT_FILE` on every call.
-- **Compaction** (Settings → Model endpoints → Compaction, on by default): before a turn, once the
-  conversation is 90% of the model's context (50–99% is yours to pick), opencode summarizes it and
-  keeps the latest messages word for word. What is left (summary and tail) stays under 25% of the
-  model's context, or 16k tokens when the endpoint doesn't report one (`patches/0004`,
-  `OPENCODE_COMPACTION_TARGET=25%`): long-context benchmarks (RULER, NoLiMa, Chroma's context-rot
-  study) find most models degrade long before their window is full, so each stretch of work starts
-  small. A model with no known window compacts at 32k instead of never. The system prompt and tool
-  definitions come on top and aren't compacted. The chat
-  keeps its full history, with a "Context compacted" line where it happened, and `/compact` does it
-  now. The summary model is automatic (the cheapest by input rate, skipping any window under 60k)
-  unless you pick one.
-- **Context strategy** (Settings → Model endpoints → Compaction): *Automatic* (the default) trims
-  self-hosted endpoints' conversations and summarizes remote ones', except remote endpoints in
-  input token efficiency mode, which are trimmed to the input per request (see below); *Trim* or
-  *Summarize* does one everywhere. Trimming (`patches/0007`, after
-  [hdoer/opencode-context-trimmer](https://github.com/hdoer/opencode-context-trimmer), MIT) makes
-  no model call. At 60% of the model's context it drops the oldest turns, shortens older ones to
-  what you asked and the final answer, and cuts long tool output from finished turns, back to about
-  35%. Your first message and short notes of dropped messages stay in, and `context_recall`
-  searches what was cut. Between trims the start of the prompt doesn't change, so Ollama,
-  llama.cpp and LM Studio reuse their prompt cache instead of reprocessing the whole history. If
-  summarizing is still due in trim mode, the summary is written without a model call. The gateway
-  writes the choice to `OPENCODE_CONTEXT_TRIM_FILE`.
-- **Savings and optional compactor** are configured per endpoint. See [the setup guide and benchmark](../../docs/efficiency.md). Patch 0012 exercises the savings levels in the OpenCode test suite. Patch 0013 associates a pre/post-trim estimate with the message array using a WeakMap. The gateway consumes the internal header before forwarding the request.
-- **Input token efficiency mode** (a switch on each endpoint in Settings → Model endpoints; off by
-  default). For APIs that bill input tokens, with no prompt caching, and give output away. Every
-  step of an agent loop (each read, command or edit) sends the whole conversation again and is
-  billed for all of it: a 40-step prompt on a 200k model that summarizes at 90% sends millions of
-  input tokens. The mode spends output (free) to save input. Turned off, an endpoint works as it
-  did before 0.4.31: regular compaction, no limits. Reasoning effort is never changed. In the mode
-  (`patches/0011`, with 0008 to 0010):
-  - *Input per request* (default 24,000 tokens, `patches/0008`): the trimmer runs on every request
-    and keeps it near the budget, not the model's window. Only the newest step keeps its tool
-    output whole; older steps keep what the model wrote about them (up to ~400 tokens each, since
-    output is what's cheap) and become stubs that `context_recall` can open again. The estimate
-    (3.5 bytes a token) is corrected per session by the `prompt_tokens` the endpoint reports.
-  - *Input per prompt* (default 300,000 tokens, `patches/0009`): once the steps since your message
-    have used that much (as the endpoint reported it), the next step goes out with tools off, and
-    the model says what's done, what's left and its next step, then stops: reply *continue* to go
-    on.
-  - Earlier steps' reasoning goes back as one short line, or not at all, instead of in full. A
-    thinking model's reasoning is output, but DeepSeek, for one, has every earlier step's reasoning
-    sent back while tools are in use, where it is input; the newest step keeps its own. What each
-    model takes (left out, one line, or only the original) isn't documented, so the gateway asks it
-    on explicit Test or Check replay actions (`gateway/efficiency.mjs`): one real
-    tool call, then the same step sent back with its reasoning replaced. A model not asked yet gets
-    its reasoning back in full.
-  - Fresh tool output is sized to the budget (`patches/0010`): a whole-file `read` of a file too
-    big for it returns its outline (`server/outline.mjs`: ctags, or a regex fallback) and line
-    count instead of its first 2,000 lines; reads page at about 8% of the budget, grep returns 40
-    matches with long lines cut, glob 60 paths, and other output (shell keeps the end) is cut to
-    about 10% with the whole of it saved to a file the model can page through.
-  - *Reader model* (Compaction, a model of a self-hosted endpoint): command, search and other tool
-    output over about 1,000 tokens is read by it first, with the task and the call, and it keeps
-    the lines that matter (errors, failing tests, the matches that answer the question) under a
-    one-line summary; the whole output stays in a file. Without a reader, or when it fails, the
-    output is cut to size as above. The explore subagent runs on the reader too, and may run even
-    with subagents off, so a wide search of the code costs no paid input.
-  - The model is told to take fewer, bigger steps: think first, batch reads, searches and commands
-    into one step or one `execute` script that prints only what it needs, write every file of a
-    change in one step, and note what it learned since old output is removed.
+- **Long conversations** (Settings → Model endpoints, per endpoint; see
+  [the guide](../../docs/efficiency.md)): at the endpoint's context limit (64,000 tokens by default,
+  or the model's window when that is smaller) the conversation is summarized (default for remote
+  endpoints) or trimmed (default for self-hosted ones). `gateway/context.mjs` holds the settings and
+  writes them to `OPENCODE_CONTEXT_TRIM_FILE`; the server does the work.
+  - *Summarize* is opencode's own compaction, started at the limit (`patches/0008`). The summarizer,
+    the chat's own model unless you pick another, gets the whole conversation. What goes on is the
+    summary, your messages word for word and the latest ~12,000 tokens of work. A summarizer that
+    fails or can't be used is replaced by the chat's own model, and that by a list written without a
+    model, so a summary never stops the work. The chat keeps its full history.
+  - *Trim* (`patches/0007`, after
+    [hdoer/opencode-context-trimmer](https://github.com/hdoer/opencode-context-trimmer), MIT) makes
+    no model call. It drops the oldest turns, shortens older ones to what you asked and the final
+    answer, and cuts long tool output from finished steps, in one big cut. Between trims the start
+    of the prompt doesn't change, so Ollama, llama.cpp, LM Studio and remote prompt caches are
+    reused. `context_recall` searches what was cut.
+  - *Pause*: after 100 steps on one message (yours to change, 0 for never) the next step goes out with
+    tools off, and the model says what works, what's left and its next step. Continue goes on.
+- **Requests to remote endpoints** (`patches/0008`) leave out what a coding step rarely needs:
+  - Earlier steps' reasoning goes back as one short line, or not at all, where the model takes that;
+    the newest step keeps its own. What each model takes isn't documented, so the gateway asks it
+    on explicit Test or Check replay actions (`gateway/efficiency.mjs`): one real tool call, then
+    the same step sent back with its reasoning replaced. A model not asked yet gets its reasoning
+    back in full.
+  - Fresh tool output is sized to the context limit: a whole-file `read` of a file too big for it
+    returns its outline (`server/outline.mjs`: ctags, or a regex fallback) and line count instead of
+    its first 2,000 lines; reads page at about 8% of the limit, grep returns 40 matches with long
+    lines cut, glob 60 paths, and other output (shell keeps the end) is cut to about 10% with the
+    whole of it saved to a file the model can page through.
+  - The model is told to take fewer, fuller steps, to note what it learned since old output is
+    removed, and to change its approach when a problem survives three attempts.
   - A subagent's report to its parent is capped at about 1,500 tokens (the rest stays in the
-    subagent's own session); each subagent spends input of its own.
+    subagent's own session).
   - Code agents don't get clank's offline-library, render, pack-list or doctor tools (Chat keeps
     the library). `clank.md` is a short core with `clank-toolchains` and `claude-code-skills`
-    loaded when needed, in or out of the mode. `tests/test-budget.sh` prints what the fixed part
-    of a request costs.
+    loaded when needed. `tests/test-budget.sh` prints what the fixed part of a request costs.
   - Settings → Usage splits each request's input into fixed text (system prompt and tool schemas),
     the conversation, earlier reasoning and tool results, for the last call and the week, and the
     cost popover shows the last call's split.
-
-  On a self-hosted endpoint the mode leaves out the limits, the budget and the reasoning change
-  (it costs nothing per token): it keeps the batch trimming above, which keeps its prompt cache
-  warm, with fresh tool output sized to its window and the step-saving instructions. 0 turns a
-  limit off.
 - **Search** (Settings → Search): opencode's own web search (needs internet on), or your SearXNG
   through clank's `web_search` tool. Umbrel's SearXNG app (`http://searxng-web:8080`, or
   `searxng_web_1:8080`) is found and used on its own until you pick a search provider yourself; a
@@ -437,7 +401,7 @@ image has Graphviz, matplotlib and Pillow.
 
 **Compact** is built in and always on (shipped in the server image, `server/etc-opencode/skills/`): it
 tells the agent when to suggest `/compact` and how to write a summary the next turn can resume from
-(goals, decisions, files, open tasks), under a quarter of the model's context. `/compact` in the message box stays
+(goals, decisions, files, open tasks). `/compact` in the message box stays
 clank's own action.
 
 **`/kiwix` and `/wiki`** are built in too: they look things up in offline Wikipedia with clank's
@@ -768,7 +732,7 @@ apps/clank/tests/test-packs.sh && apps/clank/tests/test-mcp.sh && apps/clank/tes
 ```
 
 ```bash
-apps/clank/tests/test-trim.sh && apps/clank/tests/test-budget.sh
+apps/clank/tests/test-trim.sh && apps/clank/tests/test-summarize.sh && apps/clank/tests/test-budget.sh
 ```
 
 ```bash
@@ -790,7 +754,7 @@ CI (`.github/workflows/clank.yml`) does all of this on every change.
 | Secrets | `redact.test.mjs` and `web/src/lib/redact.test.ts`: the same fixtures through both copies, ordinary text left alone, the two rule blocks compared; `e2e-ui.cjs`: a password typed into the composer, its command and its output all read `[redacted]` on screen | The stored transcript, which the model needs as it is; pixel-only surfaces (the Browser panel, downloads) |
 | 5 Cost | `e2e-ui.cjs` (four reported calls sum to the line) and the patch's unit test | A real provider's dashboard |
 | Crash recovery | `test-crash.sh`: opencode killed in the middle of a command and of a multi-file patch; the turn goes on, the patch is finished, no command runs twice, rewind undoes it, a turn from two days ago stays stopped; the patches' own `clank-edit-journal` and `clank-resume` | A power cut on real hardware |
-| Input token efficiency mode | `test-trim.sh`: a remote endpoint out of the mode left to compaction; in it, a 200k-window remote model kept within the input per request over a long chat, a tool loop stopped by the input per prompt with a note of where it got to, the gateway's weekly tally, and on a DeepSeek-style mock that refuses a step sent back without reasoning, a Code task with earlier reasoning sent back as one line, big grep output read by a self-hosted reader, and the input split up; `test-budget.sh`: the fixed text of a Code request, by part, in and out of the mode; `efficiency.test.mjs`, `usage.test.mjs`; the patches' own `bun test` files (`clank-input-budget`, `clank-prompt-budget`, `clank-output-budget`, `clank-efficiency`) | A real provider's answer to the reasoning probe and its own count of the week |
+| Long conversations | `test-trim.sh`: a long chat and a 24-step request kept inside a self-hosted window, the prompt's start unchanged between trims, `context_recall`; `test-summarize.sh`: a remote Code task summarized at its limit and finished without repeating a step, by the chat's own model, by another one and after that one fails, the pause and Continue, and a DeepSeek-style mock that refuses a step sent back without reasoning; `test-budget.sh`: the fixed text of a Code request, by part; `context.test.mjs`, `efficiency.test.mjs`, `usage.test.mjs`; the patches' own `bun test` files (`clank-context-policy`, `clank-summarize`, `clank-output-budget`, `clank-efficiency`) | A real model's summaries, and a real provider's cache and bill |
 | Chat/Code | `e2e-ui.cjs`: chat session in `.chats` with the chat agent, only Model and Effort chips, a shell call refused, separate sidebar lists | |
 | Voice | `test-speech.sh`: the speech container's isolation, read-only models, a transcription of `tests/fixtures/hello.wav`, a WAV from TTS that round-trips through STT; `speech_fallback_test.py`: a model the GPU fails (cuBLAS, at load, in the self-check or mid-request) answers on the CPU and stays there; `e2e-ui.cjs`: the speaker icon and Settings → Voice; gateway tests for downloads and checksum mismatches | The real download inside CI's stack (it runs in CI; here the models were checked from the host) and a phone's lock-screen controls |
 | Packs | `test-packs.sh` with fixture packs (install window, shims, lock file, bad checksum, Registries only, doctor, uninstall); `test-official-packs.sh` installs Java, Chromium and the Android SDK for real (CI) | The emulator pack end to end (4 GB and KVM); its emulator binary and libraries were checked |

@@ -138,3 +138,23 @@ test("the proxy adds the key, drops the sandbox's own, streams, and refuses othe
     upstream.close()
   }
 })
+
+test("small model adaptation keeps required tools, full schemas and user text", async () => {
+  const { adaptLocalRequest } = await import("../gateway/sandboxproxy.mjs")
+  const model = { id: "small", context:4096 }
+  const endpoint = {hosting:"self", models:[model]}
+  const payload = { model:"small", tools:[{type:"function",function:{name:"read"}}], messages:[{role:"user",content:"check"}] }
+  const first = structuredClone(payload)
+  assert.equal(adaptLocalRequest(endpoint, first),true)
+  assert.equal(first.parallel_tool_calls,false)
+  assert.deepEqual(first.tools,payload.tools)
+  assert.deepEqual(first.messages.at(-1),payload.messages[0])
+  model.tools=false
+  assert.equal(adaptLocalRequest(endpoint,{...payload,tool_choice:"required"}),false)
+  assert.equal(adaptLocalRequest(endpoint,payload),true)
+  assert.equal(payload.tools,undefined)
+  // A model with a big window is adapted too when its endpoint is held to a small context limit.
+  const big = { hosting: "self", models: [{ id: "small", context: 131072 }], context: { limit: 16384 } }
+  assert.equal(adaptLocalRequest(big, structuredClone(first)), true)
+  assert.equal(adaptLocalRequest({ ...big, context: { limit: 64000 } }, structuredClone(first)), false)
+})

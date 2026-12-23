@@ -16,7 +16,6 @@ import { createServerApi, createGit } from "./server-api.mjs"
 import { createCiWatch } from "./ciwatch.mjs"
 import { addressUrl, createBrowserView } from "./browser.mjs"
 import { createSkills } from "./skills.mjs"
-import { compactionModel } from "./features.mjs"
 import { probeReasoning } from "./efficiency.mjs"
 import { modelInfo } from "./modelinfo.mjs"
 import { testRemote, listRepos, ownerRepo } from "./remotes.mjs"
@@ -42,7 +41,6 @@ import { createLocalAuth, hostAllowed, parseAllowedHosts, LOCKED_HTML, PAIR_HTML
 import { createFolders } from "./folders.mjs"
 import { checkpointWriter } from "./checkpoints.mjs"
 import { instructionIndex } from "./efficiency.mjs"
-import { createCompactor, remoteHistory, summaryStore } from "./compact.mjs"
 import { createSandboxProxy } from "./sandboxproxy.mjs"
 import { createUsage } from "./usage.mjs"
 
@@ -141,9 +139,8 @@ const SANDBOX_URL = env.CLANK_SANDBOX_URL ?? "http://clank-gateway:8090"
 const mcpOAuth = createMcpOAuth({ stateDir: env.CLANK_STATE_DIR ?? "/state", server: (id) => mcp.server(id), log })
 const instructions = instructionIndex()
 const tokenUsage = createUsage({ stateDir: env.CLANK_STATE_DIR ?? "/state", log })
-const helper = createCompactor({ settings, usage: tokenUsage,
-  verifyHistory: (id, provider, since) => remoteHistory(serverApi.request, id, provider, since),
-  store: summaryStore({ stateDir: env.CLANK_STATE_DIR ?? "/state", request: serverApi.request }) })
+// Summaries the gateway wrote itself up to 0.4.36: nothing reads them any more.
+fs.rmSync(path.join(env.CLANK_STATE_DIR ?? "/state", "summary-cache.json"), { force: true })
 const mcp = createMcp({
   oauth: mcpOAuth,
   settings,
@@ -299,8 +296,6 @@ function publicSettings() {
     search: s.search,
     compaction: s.compaction,
     usage: s.usage,
-    // The summary model automatic compaction uses now, for the picker's "Automatic (cheapest: X)"
-    compactionModel: compactionModel(s.endpoint),
     ui: s.ui,
     ciWatch: s.ciWatch,
     sandbox: guard.cidrs(),
@@ -396,10 +391,10 @@ function checkModel(stored, asked) {
   return ref.startsWith(`${stored.providerID}/`) ? ref.slice(stored.providerID.length + 1) : stored.models.find((m) => m.id)?.id
 }
 
-/** The most models of one endpoint the efficiency probe asks on its own. */
+/** The most models of one endpoint the reasoning probe asks on its own. */
 const PROBE_MODELS = 6
 /**
- * Input token efficiency mode: ask a model of a saved endpoint what it takes in place of earlier
+ * Remote endpoints: ask a model of a saved one what it takes in place of earlier
  * steps' reasoning (efficiency.mjs), and keep the answer on the endpoint. One at a time per model.
  */
 const probing = new Map()
@@ -647,10 +642,6 @@ route("PUT", /^\/clank\/api\/compaction$/, async (req) => {
   return publicSettings()
 })
 route("GET", /^\/clank\/api\/instructions\/(ses_[\w-]{1,128})$/, (_req, m) => ({ paths: instructions.list(m[1]) }))
-route("POST", /^\/clank\/api\/compaction\/(ses_[\w-]{1,128})\/cancel$/, (_req, m) => {
-  helper.cancelSession(m[1])
-  return { ok: true }
-})
 // Input tokens spent on remote model endpoints (usage.mjs), and the weekly allowance to show them against.
 route("GET", /^\/clank\/api\/tokens$/, async () => tokenUsage.summary(settings.get().usage))
 route("PUT", /^\/clank\/api\/tokens$/, async (req) => {
@@ -804,7 +795,7 @@ route("PUT", /^\/clank\/api\/endpoints$/, async (req) => {
   await reloadLocations().catch(() => {})
   return publicSettings()
 })
-// Input token efficiency mode: what the endpoint takes in place of earlier steps' reasoning.
+// What a remote endpoint takes in place of earlier steps' reasoning.
 // With `model`, that one; without, every model of the endpoint (at most PROBE_MODELS).
 route("POST", /^\/clank\/api\/endpoint\/replay$/, async (req) => {
   const body = await readJson(req)
@@ -893,9 +884,9 @@ route("POST", /^\/clank\/api\/endpoint\/test$/, async (req) => {
     }),
   })
   const call = json?.choices?.[0]?.message?.tool_calls?.[0]
-  // In efficiency mode, the check also asks again how the endpoint takes earlier reasoning.
+  // For a remote endpoint, the check also asks again how it takes earlier reasoning.
   const replay =
-    call && stored?.efficiency && (!body.baseURL || String(body.baseURL).replace(/\/+$/, "") === stored.baseURL)
+    call && stored?.baseURL && stored.hosting === "remote" && (!body.baseURL || String(body.baseURL).replace(/\/+$/, "") === stored.baseURL)
       ? await probeReplay(stored.id, model).catch((e) => ({ model, error: e?.message ?? String(e) }))
       : undefined
   return {
@@ -1560,7 +1551,7 @@ server.keepAliveTimeout = 65_000
 
 await guard.start()
 if (env.CLANK_SANDBOX_URL !== "")
-  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, mcp, oauth: mcpOAuth, usage: tokenUsage, instructions, helper, checkpoints: checkpointWriter({ request: serverApi.request, branches: dir => git.branches(dir), log }), fromServer: (address) => guard.fromServer(address), log }).start()
+  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, mcp, oauth: mcpOAuth, usage: tokenUsage, instructions, checkpoints: checkpointWriter({ request: serverApi.request, branches: dir => git.branches(dir), log }), fromServer: (address) => guard.fromServer(address), log }).start()
 // Installed packs decide which extra registries "Registries only" opens; the server may still be starting.
 ;(async () => {
   for (let i = 0; i < 30; i++) {

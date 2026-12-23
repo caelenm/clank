@@ -630,3 +630,8 @@ table.tbl input[type="checkbox"] { accent-color: var(--clank-blue); margin: 2px 
 @media (hover: none) { .msg-user-actions { opacity: 1; } }
 .rewound-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 10px 0; padding: 8px 12px; border: 1px dashed var(--border-input); border-radius: var(--radius); font-size: 13px; color: var(--text-secondary); }
 .rewound-bar span { flex: 1; min-width: 180px; }
+/* Where a long conversation was summarized, and the agent's pause after many steps (lib/context.ts). */
+.compaction { font-size: 13px; margin: 10px 0; }
+.compaction summary { cursor: pointer; }
+.compaction details[open] { border-left: 2px solid var(--border-subtle); padding-left: 12px; }
+.pause-card { gap: 10px; flex-wrap: wrap; font-size: 13px; margin-top: 8px; }

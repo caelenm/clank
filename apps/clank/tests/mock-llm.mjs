@@ -16,6 +16,8 @@
 //   "#has <word>"               replies "has <word>: yes" or "no": is it in the system prompt?
 //   tool_choice "none"          (a harness note ended the tool loop) replies with the line the note
 //                               asks to start with (`Start with one line: "…"`), or "no tools"
+//   a compaction request        writes a summary in opencode's template with how many tool steps are done, and
+//                               carries on from that count after the checkpoint. mock-broken refuses them (400).
 //   anything else               replies "echo: <text>"
 // Every request is appended to $MOCK_LLM_LOG (JSON lines) when set.
 import http from "node:http"
@@ -39,7 +41,17 @@ const safeParse = (text) => {
   }
 }
 
+/** Tool steps the checkpoint at the start of a conversation says are done (written by `summary` below). */
+const doneBefore = (messages) => Number(/^- tool steps done: (\d+)$/m.exec(text(messages.find((m) => m.role === "user")?.content ?? ""))?.[1] ?? 0)
+const summarizing = (body) => /structured summary that will be given to another agent|Update the existing checkpoint/.test(text((body.messages ?? []).at(-1)?.content ?? ""))
+function summary(body) {
+  const messages = body.messages ?? []
+  const steps = doneBefore(messages) + messages.filter((m) => m.role === "tool").length
+  return `## Objective\n- summary by ${body.model} of ${messages.length} messages\n\n## Work State\n### Completed\n- tool steps done: ${steps}`
+}
+
 function plan(body) {
+  if (summarizing(body)) return { text: summary(body) }
   const messages = body.messages ?? []
   const lastUser = messages.findLastIndex((m) => m.role === "user")
   const user = lastUser >= 0 ? text(messages[lastUser].content) : ""
@@ -52,7 +64,7 @@ function plan(body) {
     const system = messages.filter((m) => m.role === "system").map((m) => text(m.content)).join("\n")
     return { think, text: `has ${has}: ${system.includes(has) ? "yes" : "no"}` }
   }
-  // Tools off for this step (opencode's max-steps note, clank's input limit per prompt): answer as told.
+  // Tools off for this step (opencode's max-steps note, clank's pause): answer as told.
   if (body.tool_choice === "none") {
     const note = text(messages.at(-1)?.content)
     return { think, text: /Start with one line: "([^"]+)"/.exec(note)?.[1] ?? "no tools" }
@@ -65,7 +77,8 @@ function plan(body) {
   if (!(body.tools ?? []).length) return { think, text: `echo: ${user.replace(/[#<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 60)}` }
   // Which directives are done: by count of tool results, or, when every directive is distinct, by the newest one
   // already called. Context trimming can leave older steps out of the request, so counting alone would start over.
-  let done = toolResults.length
+  const before = user.includes("<conversation-checkpoint>") ? doneBefore(messages) : 0
+  let done = before + toolResults.length
   const key = (name, args) => `${name} ${JSON.stringify(typeof args === "string" ? safeParse(args) : args)}`
   const keys = directives.map((d) => key(d.name, d.args))
   if (new Set(keys).size === keys.length && keys.length > 1) {
@@ -125,6 +138,10 @@ const server = http.createServer((req, res) => {
     const body = JSON.parse(raw || "{}")
     if (process.env.MOCK_LLM_LOG)
       fs.appendFileSync(process.env.MOCK_LLM_LOG, JSON.stringify({ headers: req.headers, body }) + "\n")
+    if (body.model === "mock-broken") {
+      res.writeHead(400, { "content-type": "application/json" })
+      return res.end(JSON.stringify({ error: { message: "this model is broken", type: "invalid_request_error" } }))
+    }
     if (missingReasoning(body)) {
       res.writeHead(400, { "content-type": "application/json" })
       return res.end(JSON.stringify({ error: { message: "The reasoning_content in the thinking mode must be passed back to the API.", type: "invalid_request_error" } }))

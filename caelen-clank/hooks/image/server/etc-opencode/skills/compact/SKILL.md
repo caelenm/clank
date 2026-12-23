@@ -5,9 +5,9 @@ description: When to suggest /compact, and how to write a summary that the next 
 
 # Compact
 
-A long conversation eventually fills the model's context window. opencode then writes a summary,
-keeps the last part of the conversation as it is, and continues from there; until then, the whole
-transcript is still in the chat, so compacting loses nothing you can see, only what the model has
+A long conversation eventually reaches its context limit. A model then writes a summary, and the work
+continues from that, the user's own messages and the last part of the conversation. The whole
+transcript stays in the chat, so compacting loses nothing the user can see, only what the model has
 loaded.
 
 ## When to suggest it
@@ -16,10 +16,10 @@ loaded.
 - A conversation has wandered through many attempts and only the latest decisions matter.
 - The user says the model is forgetting earlier instructions, or that replies are getting slower.
 
-Type `/compact` in the message box to do it now. Clank also does it by itself, before a turn, once
-the conversation is about 90% of the model's window (Settings → Model endpoint → Compaction).
+The user types `/compact` in the message box to do it now. Clank also does it by itself at the
+endpoint's context limit (Settings → Model endpoints → Long conversations).
 Don't claim to have compacted anything yourself: only `/compact` or the automatic pass does it,
-and both leave a "Context compacted" line in the chat.
+and both leave a "Conversation summarized" line in the chat.
 
 ## How to write the summary
 
@@ -38,5 +38,5 @@ not for a person reading it later. Keep it terse and factual, in this order:
 Leave out: small talk, restatements of the request, tool output that has already been applied, and
 speculation that was dropped. Quote error text only where it is still being fixed.
 
-Keep it short: what is left after compaction (summary plus the latest messages) should stay under a quarter of the model's context, or 16k tokens when its size is unknown. A summary of a few hundred to a couple of thousand words is plenty for a long session.
-Shorter is better as long as the five parts above are all there.
+Keep it short: a few hundred to a couple of thousand words is plenty for a long session. Shorter is better as
+long as the parts above are all there.

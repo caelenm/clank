@@ -1,4 +1,4 @@
-// Input token efficiency mode, the gateway's side (gateway/efficiency.mjs): the reasoning probe and
+// What requests cost in input, the gateway's side (gateway/efficiency.mjs): the reasoning probe and
 // where a request's input went.
 import test from "node:test"
 import assert from "node:assert/strict"

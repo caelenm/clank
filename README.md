@@ -35,9 +35,10 @@ Linux.
 ## Model setup and input costs
 
 Start with a connection preset in **Settings → Model endpoints** or enter an OpenAI-compatible URL.
-Use a local context profile to limit the working window. For APIs that bill by input, try
-[the context retention slider](docs/efficiency.md). A second model is optional. Clank asks before
-an optional compactor on someone else's service gets any code or task excerpts.
+Each endpoint has a [context limit](docs/efficiency.md): a conversation that reaches it is summarized,
+by the chat's own model or one you pick, or trimmed without a model call. Clank asks before a
+summarizer on someone else's service gets your conversations, and pauses after 100 steps on one
+message so a stuck agent can't use up your allowance.
 
 ## Why clank
 
