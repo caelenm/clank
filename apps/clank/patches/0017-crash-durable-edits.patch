@@ -118,7 +118,7 @@ index 5b5c970..5b29152
    Generate.node,
 diff --git a/packages/core/src/session/edit-journal.ts b/packages/core/src/session/edit-journal.ts
 new file mode 100755
-index 0000000..72608a7
+index 0000000..32ecdee
 --- /dev/null
 +++ b/packages/core/src/session/edit-journal.ts
 @@ -0,0 +1,245 @@
@@ -250,7 +250,7 @@ index 0000000..72608a7
 +const layer = Layer.effect(
 +  Service,
 +  Effect.gen(function* () {
-+    const root = path.join((yield* Global.Service).data, DIRECTORY)
++    const root = path.join(Global.Path.data, DIRECTORY)
 +    const access = yield* FileAccess.Service
 +    const mutation = yield* FileMutation.Service
 +    const folder = (sessionID: string) => path.join(root, sha(sessionID).slice(0, 32))
@@ -365,7 +365,7 @@ index 0000000..72608a7
 +export const node = makeLocationNode({
 +  service: Service,
 +  layer,
-+  deps: [Global.node, FileAccess.node, FileMutation.node],
++  deps: [FileAccess.node, FileMutation.node],
 +})
 diff --git a/packages/core/src/session/execution/restart.ts b/packages/core/src/session/execution/restart.ts
 old mode 100644
@@ -710,7 +710,7 @@ index 9aff3a2..0068887
                  (change) =>
 diff --git a/packages/core/test/clank-edit-journal.test.ts b/packages/core/test/clank-edit-journal.test.ts
 new file mode 100755
-index 0000000..1d07436
+index 0000000..ffecbe9
 --- /dev/null
 +++ b/packages/core/test/clank-edit-journal.test.ts
 @@ -0,0 +1,170 @@
@@ -869,7 +869,7 @@ index 0000000..1d07436
 +      yield* w.clear
 +      expect(yield* w.settle("write", { path: "a" })).toBeUndefined()
 +      yield* w.record({ a: "new" })
-+      const root = path.join((yield* Global.Service).data, EditJournal.DIRECTORY)
++      const root = path.join(Global.Path.data, EditJournal.DIRECTORY)
 +      const file = path.join(root, String(fs.readdirSync(root, { recursive: true }).find((f) => String(f).endsWith(".json"))))
 +      expect(fs.statSync(file).mode & 0o077).toBe(0)
 +      fs.writeFileSync(file, fs.readFileSync(file, "utf8").slice(0, -5))
