@@ -293,6 +293,13 @@ export type McpEntry = {
 export type McpOAuthStatus = { connected: boolean; since?: string; expiresAt?: string; issuer?: string; pastedClient?: boolean; error?: string }
 export type McpCatalogItem = { id: string; title: string; description: string; type: "local" | "remote"; url?: string; auth?: "oauth"; command?: string[]; packs: string[]; egress: string[]; needsInternet?: boolean; agents: string[]; secrets: (string | { name: string })[]; added: boolean }
 export type Mcp = { catalog: McpCatalogItem[]; servers: McpEntry[] }
+/** What an import would add (gateway/import.mjs). Secret values are never sent back. */
+export type ImportPreview = {
+  format: "claude" | "codex"
+  servers: { id: string; title: string; type: "local" | "remote"; command?: string[]; url?: string; environment: Record<string, string>; secrets: { name: string; hasValue: boolean }[]; enabled: boolean; notes: string[] }[]
+  rules: { from: string; rules: { action: string; resource: string; effect: "allow" | "ask" | "deny" }[]; note?: string }[]
+  skipped: { kind: "server" | "rule" | "setting"; name: string; reason: string }[]
+}
 export type TrustCheck = {
   dir: string
   files: string[]
@@ -374,6 +381,8 @@ export const gateway = {
   mcp: () => call<Mcp>("GET", "/mcp"),
   addMcp: (e: Record<string, unknown>) => call<Mcp>("POST", "/mcp", e),
   updateMcp: (id: string, e: Record<string, unknown>) => call<Mcp>("PUT", `/mcp/${id}`, e),
+  previewImport: (text: string) => call<ImportPreview>("POST", "/import/preview", { text }),
+  saveImport: (e: { text: string; servers: string[]; rules: boolean }) => call<{ added: string[]; rules: number; mcp: Mcp }>("POST", "/import", e),
   removeMcp: (id: string) => call<Mcp>("DELETE", `/mcp/${id}`),
   /** Starts signing in to a remote MCP server: the provider's page to open in a popup. */
   mcpSignIn: (id: string, client: { clientId?: string; clientSecret?: string } = {}) => call<{ url: string }>("POST", `/mcp/${id}/oauth`, client),

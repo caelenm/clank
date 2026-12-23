@@ -273,6 +273,33 @@ export function createMcp({ settings, configDir, stateDir = "", sandboxUrl = "",
     await reload().catch((e) => log.warn?.(`reload after MCP change: ${e.message}`))
   }
 
+  /** Puts one checked entry in the list, and its secrets where they are kept. */
+  function store(all, entry, input) {
+    // An edit can move where the entry keeps its secrets (a secret added to a local server moves it
+    // to the mcp container): secrets saved before follow it, and nothing stays behind.
+    const prev = all[entry.id]
+    if (prev) {
+      for (const name of prev.secrets ?? []) {
+        const from = secretFile(prev, name)
+        const to = secretFile(entry, name)
+        if (from === to || !fs.existsSync(from)) continue
+        if (entry.secrets.includes(name) && !fs.existsSync(to)) {
+          fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 })
+          writeFileAtomic(to, fs.readFileSync(from, "utf8"), 0o600)
+        }
+        fs.rmSync(from, { force: true })
+      }
+    }
+    all[entry.id] = entry
+    for (const [name, value] of Object.entries(input.secretValues ?? {})) {
+      if (!entry.secrets.includes(name) || typeof value !== "string") continue
+      const file = secretFile(entry, name)
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+      if (value) writeFileAtomic(file, value.trim(), 0o600)
+      else fs.rmSync(file, { force: true })
+    }
+  }
+
   return {
     status,
     /**
@@ -303,34 +330,16 @@ export function createMcp({ settings, configDir, stateDir = "", sandboxUrl = "",
     async list() {
       return view(await status().catch(() => []))
     },
-    async save(input) {
-      const entry = normalizeEntry(input)
+    save(input) {
+      return this.saveAll([input])
+    },
+    /** Several at once (import.mjs): all are checked before any is written, and opencode reloads once. */
+    async saveAll(inputs) {
       const all = { ...(settings.get().mcp ?? {}) }
       const before = Object.keys(all)
-      if (all[entry.id] && !input.update) throw new UserError(`${entry.id} is already added`, 409)
-      // An edit can move where the entry keeps its secrets (a secret added to a local server moves it
-      // to the mcp container): secrets saved before follow it, and nothing stays behind.
-      const prev = all[entry.id]
-      if (prev) {
-        for (const name of prev.secrets ?? []) {
-          const from = secretFile(prev, name)
-          const to = secretFile(entry, name)
-          if (from === to || !fs.existsSync(from)) continue
-          if (entry.secrets.includes(name) && !fs.existsSync(to)) {
-            fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 })
-            writeFileAtomic(to, fs.readFileSync(from, "utf8"), 0o600)
-          }
-          fs.rmSync(from, { force: true })
-        }
-      }
-      all[entry.id] = entry
-      for (const [name, value] of Object.entries(input.secretValues ?? {})) {
-        if (!entry.secrets.includes(name) || typeof value !== "string") continue
-        const file = secretFile(entry, name)
-        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-        if (value) writeFileAtomic(file, value.trim(), 0o600)
-        else fs.rmSync(file, { force: true })
-      }
+      const entries = inputs.map((input) => ({ input, entry: normalizeEntry(input) }))
+      for (const { input, entry } of entries) if (all[entry.id] && !input.update) throw new UserError(`${entry.id} is already added`, 409)
+      for (const { input, entry } of entries) store(all, entry, input)
       settings.setMcp(all)
       await apply(before)
       return this.list()

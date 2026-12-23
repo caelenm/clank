@@ -606,6 +606,36 @@ hash of the config, so any later change (a pull, an edit) asks again, and **Star
 uses clank's config only. Trusting reloads opencode's locations, which cancels permission
 prompts that are waiting in other sessions.
 
+**Import from Claude Code or Codex** (Settings → Tools) takes a pasted or picked `.mcp.json`,
+`settings.json` or `config.toml`, shows what each part would become, and saves it once
+(`gateway/import.mjs`). Nothing follows the file afterwards. clank doesn't look for the file
+itself: its containers can't see your home folder.
+
+- **Servers** become entries like those you add by hand, for Build and Plan. Environment values and
+  headers are kept as secrets unless they are plainly settings (a number, `true`, a log level, a
+  plain address). A server that needs your computer (a path there, Docker, `localhost`), has a
+  secret in its command or address, or uses the old SSE transport is skipped, with the reason.
+- **Permission rules** become clank rules, in every repository, only where one means exactly the
+  same; the rest are listed as skipped. An allow or ask that would loosen a stricter rule is
+  skipped too. Allows go to Build only, denies to every agent
+  except a plugin's agents that bring rules of their own (Settings → Plugins).
+- **Never imported:** bypass and approval modes, sandbox settings, hooks, sign-in tokens.
+
+**Other tools' files in a repo.** Skills in `.codex/skills` are found like those in
+`.claude/skills` and `.agents/skills`, with the same trust card. For instructions, each folder
+uses the first it has of `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and
+`.github/copilot-instructions.md`; they are never combined
+(`patches/0018-codex-gemini-copilot-aliases.patch`).
+
+**Provider policy.** `server/etc-opencode/opencode.json` denies opencode's own hosted providers,
+and signing in with a Claude or ChatGPT subscription: clank doesn't pass itself off as Claude Code
+or Codex. The latter also stops an OpenAI key added through opencode's own API; add OpenAI as an
+endpoint in Settings → Model endpoints, which isn't affected.
+
+**Editors and other clients** connect to the server that is already there: its HTTP API is
+described at `/openapi.json`, through the gateway and with the same sign-in as the browser. There is
+no separate protocol server and no plugin SDK of clank's own.
+
 ## Voice
 
 **Settings → Voice** turns on speech-to-text (the mic in the composer) with one of:
@@ -725,7 +755,7 @@ CI (`.github/workflows/clank.yml`) does all of this on every change.
 | Chat/Code | `e2e-ui.cjs`: chat session in `.chats` with the chat agent, only Model and Effort chips, a shell call refused, separate sidebar lists | |
 | Voice | `test-speech.sh`: the speech container's isolation, read-only models, a transcription of `tests/fixtures/hello.wav`, a WAV from TTS that round-trips through STT; `speech_fallback_test.py`: a model the GPU fails (cuBLAS, at load, in the self-check or mid-request) answers on the CPU and stays there; `e2e-ui.cjs`: the speaker icon and Settings → Voice; gateway tests for downloads and checksum mismatches | The real download inside CI's stack (it runs in CI; here the models were checked from the host) and a phone's lock-screen controls |
 | Packs | `test-packs.sh` with fixture packs (install window, shims, lock file, bad checksum, Registries only, doctor, uninstall); `test-official-packs.sh` installs Java, Chromium and the Android SDK for real (CI) | The emulator pack end to end (4 GB and KVM); its emulator binary and libraries were checked |
-| Tools and trust | `test-mcp.sh`: a custom MCP server with a secret, per-agent scoping, a repo's MCP server blocked until trusted and again when its config changes | The Playwright and mobile catalog entries in a session (Playwright's MCP server was checked against the Chromium pack by hand) |
+| Tools and trust | `test-mcp.sh`: a custom MCP server with a secret, per-agent scoping, a repo's MCP server blocked until trusted and again when its config changes, an import, and the provider policy | The Playwright and mobile catalog entries in a session (Playwright's MCP server was checked against the Chromium pack by hand) |
 | Agent requests | `test-assist.sh`: env_status, pack and egress requests answered from cards, bad request files dropped, detection, mise, Prepare for offline | mise installing a real language version (needs GitHub and nodejs.org) |
 | Memories | gateway tests (validation, secrets, cap, request files); `test-sandbox.sh` (read-only for the agent); `e2e-ui.cjs` (Memory saved row, Undo, the system prompt with and without memories) | |
 | Storage | gateway tests (`tests/storage.test.mjs`: what is listed and what never is, crafted ids, a symlink out of the cache, packs through `clank-pack`, delete all leaving user data alone); `e2e-ui.cjs`: the section, its objects and the red bin | Deleting inside CI's stack, where the packs the next steps use would go too |
