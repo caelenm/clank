@@ -32,6 +32,8 @@ const shell = (command) => tool(`return await tools.shell({command: ${JSON.strin
   await api("PUT", "/clank/api/endpoint", {
     name: "Mock",
     baseURL: "http://llm:11500/v1",
+    // Said here, not left over from an earlier test: switching between self-hosted models asks first.
+    hosting: "remote",
     models: [{ id: "mock-priced", name: "Mock priced" }, { id: "mock-free", name: "Mock free" }],
     defaultModel: "mock-priced",
     smallModel: "mock-free",
@@ -219,7 +221,7 @@ const shell = (command) => tool(`return await tools.shell({command: ${JSON.strin
   await api("PUT", "/clank/api/endpoint", { chatModel: "mock-free" })
   await page.goto(PAGE)
   await page.locator(".surface-switch button[title=Code]").click()
-  check(((await page.locator(".chips").textContent()) ?? "").includes("Mock priced"), "a new Code session starts on the code default")
+  check(await page.locator(".chips", { hasText: "Mock priced" }).waitFor({ timeout: 5000 }).then(() => true, () => false), "a new Code session starts on the code default")
   await page.locator(".surface-switch button[title=Chat]").click()
   check(await page.locator(".chips", { hasText: "Mock free" }).waitFor({ timeout: 5000 }).then(() => true, () => false), "a new chat starts on the chat default")
   // A pick in the chip before the chat exists lasts for that one session, not past a surface switch.
@@ -306,7 +308,7 @@ const shell = (command) => tool(`return await tools.shell({command: ${JSON.strin
   await page.keyboard.press("Escape")
   await page.goto(PAGE)
   await page.locator(".surface-switch button[title=Chat]").click()
-  check((await page.locator(".greeting").textContent()).includes("Sam"), "the greeting uses the name")
+  check(await page.locator(".greeting", { hasText: "Sam" }).waitFor({ timeout: 10000 }).then(() => true, () => false), "the greeting uses the name")
   await page.locator(".surface-switch button[title=Code]").click()
   for (const m of (await api("GET", "/clank/api/memories")).memories) await api("DELETE", `/clank/api/memories/${m.id}`)
   await api("PUT", "/clank/api/personalization", { name: "" })
