@@ -25,4 +25,7 @@ fi
 
 /usr/local/bin/clank-selfcheck || true
 
-exec /usr/local/bin/opencode "$@"
+# Go on with turns a crash or a restart cut off, and journal file edits (patches/0017). Safe because this
+# container is the only server on this database, and compose stops the old one before it starts a new one.
+# Set here and not in the image's environment, so an opencode the agent starts doesn't do it too.
+OPENCODE_RESUME_ON_BOOT=1 exec /usr/local/bin/opencode "$@"

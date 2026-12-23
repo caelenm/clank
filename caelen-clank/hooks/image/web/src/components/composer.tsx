@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { app, CHATS, errorText, surfaceOf, WORKSPACE } from "../lib/state"
 import { gateway, opencode } from "../lib/api"
+import { breakdownLine } from "../lib/breakdown"
 import { costLine, formatCost, formatTokens, lastResponse, slug, sourceLabel } from "../lib/format"
 import { exportMarkdown } from "../lib/export"
 import { Icon } from "./icons"
@@ -509,7 +510,7 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
         <Modal small label="Instruction sources" onClose={() => setShowSources(false)}>
           <div class="modal-body" style={{ "overflow-wrap": "anywhere" }}>
             <h3>Instruction sources</h3>
-            <p>OpenCode loads global guidance first, then project files from the current directory up to the project root, then configured instructions. In each directory AGENTS.md takes precedence over CLAUDE.md.</p>
+            <p>OpenCode loads global guidance first, then project files from the current directory up to the project root, then configured instructions. Each directory gives one file: the first it has of AGENTS.md, CLAUDE.md, GEMINI.md and .github/copilot-instructions.md.</p>
             <h4>Observed prompt and instruction updates</h4>
             <Show when={!sources.error} fallback={<p>Unable to check the gateway.</p>}>
               <For each={activeSources()} fallback={<p>{sources.loading ? "Checking…" : "No local file markers recorded."}</p>}>
@@ -568,12 +569,12 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
                         <dt>Last remote call · estimated savings</dt>
                         <dd>{formatTokens(s().avoided)} total input avoided · {s().wait} ms waiting {s().reason}</dd>
                       </>}</Show>
-                      <Show when={w().lastRemote?.breakdown}>
+                      <Show when={w().lastAgent?.breakdown}>
                         {(b) => (
                           <>
-                            <dt>Last call's input</dt>
-                            <dd title="System prompt and tools · conversation · earlier reasoning · tool results">
-                              {formatTokens(b().fixed)} fixed · {formatTokens(b().conversation)} talk · {formatTokens(b().reasoning)} reasoning · {formatTokens(b().toolResults)} tools
+                            <dt>Last step's input</dt>
+                            <dd title="Tools, skills and MCP are what describes them to the model. Messages are the conversation, earlier reasoning and tool results.">
+                              {breakdownLine(b())}
                             </dd>
                           </>
                         )}

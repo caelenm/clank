@@ -1,0 +1,19 @@
+{
+  "dataset": "terminal-bench",
+  "version": "2.0",
+  "samples": 3,
+  "tasks": [
+    "build-cython-ext",
+    "cancel-async-tasks",
+    "fix-code-vulnerability",
+    "fix-git",
+    "git-leak-recovery",
+    "large-scale-text-editing",
+    "log-summary-date-ranges",
+    "multi-source-data-merger",
+    "nginx-request-logging",
+    "query-optimize",
+    "sanitize-git-repo",
+    "sqlite-db-truncate"
+  ]
+}

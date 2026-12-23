@@ -1,7 +1,7 @@
 // Settings → Tools: MCP servers for the agent, from clank's catalog or added by hand.
 import { createSignal, For, Show } from "solid-js"
 import { app, errorText } from "../lib/state"
-import { gateway, type Mcp, type McpCatalogItem, type McpEntry } from "../lib/api"
+import { gateway, type ImportPreview, type Mcp, type McpCatalogItem, type McpEntry } from "../lib/api"
 import { confirm } from "./ui"
 
 const AGENT_LABEL: Record<string, string> = { build: "Build", plan: "Plan", chat: "Chat" }
@@ -323,9 +323,119 @@ function CustomForm(props: { onChange: (m: Mcp) => void; onDone: () => void }) {
   )
 }
 
+/** Servers and permission rules from a Claude Code or Codex settings file: paste or pick, look, add once. */
+function ImportForm(props: { onChange: (m: Mcp) => void; onDone: () => void }) {
+  const [text, setText] = createSignal("")
+  const [preview, setPreview] = createSignal<ImportPreview>()
+  const [picked, setPicked] = createSignal<string[]>([])
+  const [rules, setRules] = createSignal(true)
+  const [busy, setBusy] = createSignal(false)
+  const edit = (value: string) => {
+    setText(value)
+    setPreview()
+  }
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true)
+    try {
+      await work()
+    } catch (e) {
+      app.toast(errorText(e), true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const look = () =>
+    run(async () => {
+      const found = await gateway.previewImport(text())
+      setPicked(found.servers.map((s) => s.id))
+      setRules(found.rules.length > 0)
+      setPreview(found)
+    })
+  const save = () =>
+    run(async () => {
+      const done = await gateway.saveImport({ text: text(), servers: picked(), rules: rules() })
+      props.onChange(done.mcp)
+      app.toast(`Added ${done.added.length} server${done.added.length === 1 ? "" : "s"} and ${done.rules} rule${done.rules === 1 ? "" : "s"}`)
+      props.onDone()
+    })
+  const small = { "font-size": "12.5px" }
+  return (
+    <div class="card">
+      <b>Import from Claude Code or Codex</b>
+      <div class="field" style={{ "margin-top": "6px" }}>
+        <label for="import-text">Settings file</label>
+        <textarea id="import-text" rows={6} class="mono" spellcheck={false} value={text()} placeholder={'{ "mcpServers": { … } }'} onInput={(e) => edit(e.currentTarget.value)} />
+        <input
+          type="file"
+          aria-label="Choose a settings file"
+          accept=".json,.toml"
+          onChange={async (e) => {
+            const file = e.currentTarget.files?.[0]
+            if (file) edit(await file.text())
+          }}
+        />
+        <span class="hint">Claude Code's .mcp.json or settings.json, or Codex's config.toml. Nothing is saved until you have seen what it becomes.</span>
+      </div>
+      <Show when={preview()}>
+        {(p) => (
+          <>
+            <Show when={p().servers.length}>
+              <b style={{ "font-size": "13px" }}>MCP servers</b>
+              <For each={p().servers}>
+                {(s) => (
+                  <label class="row" style={{ gap: "8px", "align-items": "flex-start", "flex-wrap": "nowrap", margin: "6px 0" }}>
+                    <input type="checkbox" checked={picked().includes(s.id)} onChange={(e) => setPicked(e.currentTarget.checked ? [...picked(), s.id] : picked().filter((x) => x !== s.id))} />
+                    <span style={{ "min-width": 0 }}>
+                      <span class="mono">{s.id}</span> <span class="muted" style={small}>{s.enabled ? "" : "(disabled) "}for Build and Plan</span>
+                      <div class="muted mono" style={{ ...small, "overflow-wrap": "anywhere" }}>{s.type === "local" ? s.command?.join(" ") : s.url}</div>
+                      <Show when={Object.keys(s.environment).length}>
+                        <div class="muted mono" style={{ ...small, "overflow-wrap": "anywhere" }}>{Object.entries(s.environment).map(([k, v]) => `${k}=${v}`).join("  ")}</div>
+                      </Show>
+                      <For each={s.secrets}>
+                        {(x) => <div style={small}><span class="mono">{x.name}</span> <span class="muted">{x.hasValue ? "kept as a secret the agent can't read" : "has no value here: enter it with Edit after importing"}</span></div>}
+                      </For>
+                      <For each={s.notes}>{(n) => <div class="muted" style={small}>{n}</div>}</For>
+                    </span>
+                  </label>
+                )}
+              </For>
+            </Show>
+            <Show when={p().rules.length}>
+              <label class="row" style={{ gap: "8px", "margin-top": "8px" }}>
+                <input type="checkbox" checked={rules()} onChange={(e) => setRules(e.currentTarget.checked)} />
+                <b style={{ "font-size": "13px" }}>Permission rules, in every repository</b>
+              </label>
+              <For each={p().rules}>
+                {(r) => (
+                  <div style={{ ...small, margin: "4px 0 4px 24px", "overflow-wrap": "anywhere" }}>
+                    <span class="mono">{r.from}</span>
+                    <div class="muted mono">{r.rules.map((x) => `${x.effect} ${x.action} ${x.resource}`).join(", ")}</div>
+                    <Show when={r.note}><div class="muted">{r.note}</div></Show>
+                  </div>
+                )}
+              </For>
+            </Show>
+            <Show when={p().skipped.length}>
+              <b style={{ "font-size": "13px" }}>Not imported</b>
+              <For each={p().skipped}>{(s) => <div style={{ ...small, margin: "4px 0", "overflow-wrap": "anywhere" }}><span class="mono">{s.name}</span> <span class="muted">{s.reason}</span></div>}</For>
+            </Show>
+          </>
+        )}
+      </Show>
+      <div class="row" style={{ "justify-content": "flex-end", "margin-top": "8px" }}>
+        <button class="btn" onClick={props.onDone}>Cancel</button>
+        <Show when={preview()} fallback={<button class="btn primary" disabled={!text().trim() || busy()} onClick={() => void look()}>Preview</button>}>
+          <button class="btn primary" disabled={busy() || (!picked().length && !rules())} onClick={() => void save()}>Import</button>
+        </Show>
+      </div>
+    </div>
+  )
+}
+
 export function ToolsPage() {
   const [data, setData] = createSignal<Mcp>()
   const [custom, setCustom] = createSignal(false)
+  const [importing, setImporting] = createSignal(false)
   const load = () => gateway.mcp().then(setData, (e) => app.toast(errorText(e), true)) as Promise<void>
   void load()
   return (
@@ -347,6 +457,9 @@ export function ToolsPage() {
       <For each={data()?.catalog ?? []}>{(c) => <CatalogCard c={c} onChange={setData} />}</For>
       <Show when={custom()} fallback={<button class="btn" onClick={() => setCustom(true)}>Add custom</button>}>
         <CustomForm onChange={setData} onDone={() => setCustom(false)} />
+      </Show>{" "}
+      <Show when={importing()} fallback={<button class="btn" onClick={() => setImporting(true)}>Import from Claude Code or Codex</button>}>
+        <ImportForm onChange={setData} onDone={() => setImporting(false)} />
       </Show>
     </>
   )

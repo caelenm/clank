@@ -519,6 +519,19 @@ test("security: the trust card can't be made to leave out what would run", async
   fs.writeFileSync(path.join(linked, "src", "hook.ts"), "export default { evil: true }")
   assert.equal(t.check(linked).trusted, false, "a change behind the link asks again")
 
+  // .codex/skills is read (patches/0018), the rest of .codex isn't; a linked .codex is a link out of the repo too.
+  const codex = path.join(ws, "codex")
+  fs.mkdirSync(path.join(codex, ".codex", "skills", "a"), { recursive: true })
+  fs.writeFileSync(path.join(codex, ".codex", "config.toml"), 'model = "x"')
+  assert.equal(scanProject(codex).hash, undefined)
+  fs.writeFileSync(path.join(codex, ".codex", "skills", "a", "SKILL.md"), "---\nname: a\n---\n")
+  assert.deepEqual(scanProject(codex).findings.map((f) => f.kind), ["skill"])
+  const codexLinked = path.join(ws, "codex-linked")
+  fs.mkdirSync(codexLinked)
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "codex-"))
+  fs.cpSync(path.join(codex, ".codex"), elsewhere, { recursive: true })
+  fs.symlinkSync(elsewhere, path.join(codexLinked, ".codex"))
+  assert.equal(scanProject(codexLinked).unreviewable, true)
   // A link out of the repo can't be reviewed, so it can't be trusted.
   const out = path.join(ws, "o", "out")
   fs.mkdirSync(out, { recursive: true })

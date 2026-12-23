@@ -83,6 +83,62 @@ test("breakdown: a chat request's input split into fixed text, conversation, rea
   assert.equal(inputBreakdown(undefined), undefined)
 })
 
+test("breakdown: fixed text is split into system, tools, skills and MCP", () => {
+  // The shapes opencode renders (core: skill/instructions, mcp/instructions, codemode/instructions).
+  const skills = `Skills provide specialized instructions and workflows for specific tasks.
+Use the skill tool to load a skill when a task matches its description.
+<available_skills>
+  <skill>
+    <id>pdf</id>
+  </skill>
+</available_skills>`
+  const notes = `<mcp_instructions>
+  <server name="repo.docs">
+    Use it for ä docs.
+  </server>
+</mcp_instructions>`
+  const head = "# Code Mode\n\nThe tools listed below cannot be called directly.\n\n## Code Mode tools (call only inside `execute`)\n\n"
+  const own = "- clank (1 tool)\n  - tools.clank.doctor(): Promise<string>\n- opencode (2 tools, 1 shown) // Sessions\n  - tools.opencode.title(): Promise<string> // Rename\n    // a second line"
+  const mcp = "- linear (1 tool) // Issues\n  - tools.linear.create(): Promise<string>\n- repo_docs (1 tool)\n  - tools.repo_docs.find(): Promise<string>"
+  const before = "You are clank.\n\n"
+  const after = "\n\nInstructions from: /workspace/AGENTS.md\n- not a (1 tool) list"
+  const text = before + skills + "\n\n" + notes + "\n\n" + head + own + "\n" + mcp + after
+  const tool = (name) => ({ type: "function", function: { name, parameters: {} } })
+  const body = { tools: [tool("read"), tool("clank_share_file"), tool("linear_list")], messages: [{ role: "system", content: text }, { role: "user", content: "hi" }] }
+  const size = (s) => Buffer.byteLength(typeof s === "string" ? s : JSON.stringify(s))
+  const whole = size(text) + size("hi") + body.tools.reduce((n, t) => n + size(t), 0)
+  // Scaled to its own size, the split is in bytes.
+  const b = inputBreakdown(body, whole, ["linear", "clank"])
+  assert.equal(b.skills, size(skills))
+  assert.ok(Math.abs(b.mcp - size(notes) - size(mcp) - size(body.tools[2])) <= 2, JSON.stringify(b))
+  assert.ok(Math.abs(b.tools - size(head) - size(own) - size(body.tools[0]) - size(body.tools[1])) <= 2, JSON.stringify(b))
+  assert.equal(b.fixed, b.system + b.tools + b.skills + b.mcp)
+  assert.equal(b.fixed + b.conversation, whole)
+  const unknown = inputBreakdown({ tools: [tool("linear_list")], messages: [] })
+  assert.ok(unknown.mcp === 0 && unknown.tools > 0)
+})
+
+test("usage: a week that starts before fixed text was split still adds up", () => {
+  let now = Date.parse("2026-12-08T12:00:00Z")
+  const u = createUsage({ now: () => now })
+  const usage = { input: 100, output: 1, cached: 0 }
+  u.record({ providerID: "clank", model: "m", usage, breakdown: { fixed: 40, conversation: 60, reasoning: 0, toolResults: 0 } })
+  now += 86_400_000
+  u.record({ providerID: "clank", model: "m", usage, breakdown: { fixed: 50, system: 20, tools: 15, skills: 10, mcp: 5, conversation: 50, reasoning: 0, toolResults: 0 } })
+  assert.deepEqual(u.summary({ resetDay: 1 }).week.breakdown, { fixed: 90, conversation: 110, reasoning: 0, toolResults: 0, system: 20, tools: 15, skills: 10, mcp: 5 })
+})
+
+test("usage: the agent's last step is kept apart from the title call after it, self-hosted ones too", () => {
+  const u = createUsage({})
+  const usage = { input: 100, output: 1, cached: 0 }
+  const fixed = { fixed: 50, skills: 0, mcp: 0, conversation: 50, reasoning: 0, toolResults: 0 }
+  u.record({ providerID: "clank", model: "agent", local: true, usage, breakdown: { ...fixed, system: 20, tools: 30 } })
+  u.record({ providerID: "clank", model: "title", local: true, usage, breakdown: { ...fixed, system: 50, tools: 0 } })
+  const s = u.summary({ resetDay: 1 })
+  assert.equal(s.last.model, "title")
+  assert.equal(s.lastAgent.model, "agent")
+})
+
 test("request copy: passes every byte on, parses the copy, and gives up past its limit", async () => {
   const run = async (copy, chunks) => {
     const out = []

@@ -1,0 +1,28 @@
+model = "example-model"
+approval_policy = "never" # clank has its own modes
+sandbox_mode = "danger-full-access"
+
+[mcp_servers.docs]
+command = "npx"
+args = ["-y", "@example/docs"]
+env = { DOCS_KEY = "not-a-real-token-6" }
+env_vars = ["OTHER_KEY"]
+disabled_tools = ["delete"]
+startup_timeout_sec = 20
+
+[mcp_servers.figma]
+url = "https://mcp.example.com/mcp"
+bearer_token_env_var = "FIGMA_TOKEN"
+
+[mcp_servers.limited]
+command = "npx"
+args = ["-y", "x"]
+enabled_tools = ["read"]
+
+[mcp_servers.folder]
+command = "npx"
+args = ["-y", "x"]
+cwd = '/home/jane/project'
+
+[projects."/home/jane/project"]
+trust_level = "trusted"
