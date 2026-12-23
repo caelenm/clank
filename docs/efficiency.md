@@ -4,7 +4,7 @@ Every step an agent takes (a read, a command, an edit) sends the whole conversat
 
 | Setting | Choices | Default |
 | --- | --- | --- |
-| When one reaches the limit | Summarize it, or trim old tool output | Summarize for remote endpoints, trim for self-hosted ones |
+| At the limit | Summarize the conversation, or trim old tool output | Summarize for remote endpoints, trim for self-hosted ones |
 | Summarize with | The chat's own model, or any model you have set up | The chat's own model |
 | Context limit | 16,000 to 1,000,000 tokens per request | 64,000 |
 
@@ -22,7 +22,9 @@ Those sizes are for a 64,000 limit and scale with it. The next summary updates t
 
 If the summarizer fails, the chat's own model does it. If that fails too, older steps are cut to a list of what was done and the work goes on. The line in the chat says so.
 
-**Privacy.** The summarizer sees whole conversations, code and command output included. Picking a model on someone else's service asks you first. If that service's address changes, or fully offline mode is on, the chat's own model takes over and Settings says why. Incognito chats always use their own model.
+**Privacy.** The summarizer sees whole conversations, code and command output included. Picking a model on someone else's service asks you first. On the way there Clank masks the passwords, keys and tokens it recognises and leaves out pictures, your saved memories and instruction files. Masking can miss a secret. A chat that has replies from another endpoint, such as one that began on your own hardware, stays with its own model. So does an incognito chat, and every chat while the service has a new address you haven't agreed to or fully offline mode is on.
+
+**Size.** A summarizer that holds less than the context limit can't read a whole conversation, so the oldest parts are cut first. Settings warns about that and offers a limit that fits.
 
 **Cost.** A summarizer is billed like any other model and shows under its own name in **Settings → Usage**. The chat's own model can read most of the conversation from the provider's prompt cache; another model reads it at full price, once per summary.
 
@@ -47,4 +49,4 @@ The trim rows run Clank's trimmer; the summarize rows model it and leave out the
 
 ## Coming from 0.4.36
 
-The percentage slider, savings levels, Trim + summarize, local context profiles and device groups are gone. Remote endpoints now summarize at 64,000 tokens with the chat's own model. A summarizer on your own hardware is kept; one on another service has to be picked again, because it now reads whole conversations. Self-hosted endpoints keep trimming: *Lightweight*, *Balanced* and *High throughput* became limits of 16,384, 32,768 and 131,072 tokens, and *Automatic* became 64,000.
+The percentage slider, savings levels, Trim + summarize, local context profiles and device groups are gone. Remote endpoints now summarize with the chat's own model. A slider you had moved keeps its size: 25% becomes 16,000 tokens (the least allowed), 75% becomes 48,000 and 100% the largest window among the endpoint's models. The old default of 50% becomes the new default, 64,000. A summarizer on your own hardware is kept; one on another service has to be picked again, because it now reads whole conversations. Self-hosted endpoints keep trimming: *Lightweight*, *Balanced* and *High throughput* became limits of 16,384, 32,768 and 131,072 tokens, and *Automatic* became 64,000.

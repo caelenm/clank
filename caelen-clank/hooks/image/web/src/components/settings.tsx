@@ -1,9 +1,10 @@
-import { createResource, createSignal, For, Match, onMount, Show, Switch as SwitchCase } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, For, Match, onCleanup, onMount, Show, Switch as SwitchCase, untrack } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import { app, errorText } from "../lib/state"
 import { gateway, opencode, type CiSupport, type ContextSettings, type Endpoint, type InputBreakdown, type Remote, type Replay } from "../lib/api"
 import { breakdownParts } from "../lib/breakdown"
 import { formatCost, formatTokens, relativeTime, repoName } from "../lib/format"
+import { LIMIT, limitHint, limitProblem, pauseProblem, tooSmall } from "../lib/context"
 import { Icon } from "./icons"
 import { confirm, Modal, Switch } from "./ui"
 import { VoicePage } from "./voice"
@@ -42,16 +43,25 @@ const PAGES: { id: Page; label: string; icon: string }[] = [
   { id: "doctor", label: "Doctor", icon: "pulse" },
 ]
 
+/** Set by a page with a Save button while it holds changes; leaving it then asks first. */
+const [unsaved, setUnsaved] = createSignal(false)
+async function leave(to: Page | undefined) {
+  if (to === page()) return
+  if (unsaved() && !await confirm({ title: "Leave without saving?", body: "Your changes to this page will be lost.", ok: "Leave", cancel: "Keep editing", danger: true })) return
+  setUnsaved(false)
+  setPage(to)
+}
+
 export function SettingsHost() {
   return (
     <Show when={app.settings() && page()}>
       {(p) => (
-        <Modal label="Settings" onClose={() => setPage(undefined)}>
+        <Modal label="Settings" onClose={() => void leave(undefined)}>
           <nav class="modal-nav">
             <h2>Settings</h2>
             <For each={PAGES.filter((x) => x.id !== "folders" || app.settings()?.folders)}>
               {(x) => (
-                <button class={`sb-item ${p() === x.id ? "primary" : ""}`} style={{ "font-size": "14px" }} onClick={() => setPage(x.id)}>
+                <button class={`sb-item ${p() === x.id ? "primary" : ""}`} style={{ "font-size": "14px" }} onClick={() => void leave(x.id)}>
                   <Icon name={x.icon} size={16} /> {x.label}
                 </button>
               )}
@@ -59,7 +69,7 @@ export function SettingsHost() {
           </nav>
           <div class="modal-body">
             <div style={{ display: "flex", "justify-content": "flex-end", "margin-top": "-8px", "margin-right": "-12px" }}>
-              <button class="icon-btn" title="Close" onClick={() => setPage(undefined)}><Icon name="x" /></button>
+              <button class="icon-btn" title="Close" onClick={() => void leave(undefined)}><Icon name="x" /></button>
             </div>
             <SwitchCase>
               <Match when={p() === "folders"}><FoldersPage /></Match>
@@ -129,7 +139,7 @@ function EndpointPage() {
     smallModel: initial.smallModel ?? "",
     pauseAfter: initial.compaction?.pauseAfter ?? 100,
   })
-  const [msg, setMsg] = createSignal<{ ok: boolean; text: string }>()
+  const [msg, setMsg] = createSignal<{ ok: boolean; text: string; saved?: boolean; field?: string }>()
   const [busy, setBusy] = createSignal<string>()
   const headers = (i: number) => Object.fromEntries(form.endpoints[i].headers.filter((h) => h.k.trim()).map((h) => [h.k.trim(), h.v]))
   const probe = (i: number) => ({
@@ -142,7 +152,7 @@ function EndpointPage() {
     form.endpoints.flatMap((e) =>
       e.models
         .filter((m) => m.id)
-        .map((m) => ({ ref: `${e.providerID}/${m.id}`, label: `${e.name || "Endpoint"} · ${m.name || m.id}`, hosting: e.hosting })),
+        .map((m) => ({ ref: `${e.providerID}/${m.id}`, label: `${e.name || "Endpoint"} · ${m.name || m.id}`, hosting: e.hosting, context: m.context })),
     )
 
   const target = (ref: string) => form.endpoints.find((d) => ref.startsWith(d.providerID + "/"))
@@ -159,7 +169,7 @@ function EndpointPage() {
     const outside = Boolean(ref) && d?.providerID !== e.providerID && d?.hosting === "remote"
     if (outside && !await confirm({
       title: `Send conversations to ${d?.name || "this service"} to summarize?`,
-      body: `Whole conversations with ${e.name || "this endpoint"}${e.hosting === "self" ? ", which now stay on your own hardware" : ""}, including code and command output, will go to ${d?.baseURL ?? "it"} when they get long. Its operator can see them.`,
+      body: `Whole conversations with ${e.name || "this endpoint"}${e.hosting === "self" ? ", which now stay on your own hardware" : ""}, including code and command output, will go to ${d?.baseURL ?? "it"} when they get long. Its operator can see them. Passwords and keys clank recognises are masked and pictures left out, but masking can miss a secret.`,
       ok: "Use it",
     })) {
       if (select) select.value = e.context.summarizer
@@ -250,7 +260,9 @@ function EndpointPage() {
     try {
       const r = await gateway.replay(e.id)
       app.setSettings(r.settings)
+      const clean = !dirty()
       setForm("endpoints", i, "replay", r.settings.endpoints.find((x) => x.id === e.id)?.replay)
+      if (clean) setSavedState(state())
       const lines = r.results.map((x) => ("error" in x ? `${x.model}: couldn't check (${x.error})` : `${x.model}: earlier reasoning ${replayLabel(x)}`))
       setMsg({ ok: r.results.every((x) => !("error" in x)), text: `${e.name || "Endpoint"}\n${lines.join("\n")}` })
     } catch (err) {
@@ -259,7 +271,32 @@ function EndpointPage() {
       setBusy(undefined)
     }
   }
+  // What a save would send, to tell whether anything changed since the last one.
+  const state = () => JSON.stringify(form)
+  const [savedState, setSavedState] = createSignal(state())
+  const dirty = createMemo(() => state() !== savedState())
+  createEffect(() => setUnsaved(dirty()))
+  onCleanup(() => setUnsaved(false))
+  createEffect(() => dirty() && untrack(msg)?.saved && setMsg(undefined))
+  /** The fields that can't be saved as they are, by id. */
+  const problems = createMemo(() => [
+    ...form.endpoints.flatMap((e, i) => (limitProblem(e.context.limit) ? [{ field: `ctx-limit-${e.id}`, text: `${e.name || `Endpoint ${i + 1}`}, context limit: ${limitProblem(e.context.limit)}` }] : [])),
+    ...(pauseProblem(form.pauseAfter) ? [{ field: "pause-after", text: `Pause: ${pauseProblem(form.pauseAfter)}` }] : []),
+  ])
+  // The message about a field goes once that field is right.
+  createEffect(() => {
+    const fields = problems().map((p) => p.field)
+    const field = untrack(msg)?.field
+    if (field && !fields.includes(field)) setMsg(undefined)
+  })
   async function save() {
+    const [first] = problems()
+    if (first) {
+      setMsg({ ok: false, text: first.text, field: first.field })
+      const field = document.getElementById(first.field)
+      field?.scrollIntoView({ block: "center" })
+      return field?.focus({ preventScroll: true })
+    }
     setBusy("save")
     setMsg(undefined)
     try {
@@ -282,7 +319,8 @@ function EndpointPage() {
       const settings = form.pauseAfter === (next.compaction?.pauseAfter ?? 100) ? next : await gateway.setCompaction({ pauseAfter: form.pauseAfter })
       app.setSettings(settings)
       setForm({ endpoints: toForm(next.endpoints), defaultModel: next.defaultModel ?? "", chatModel: next.chatModel ?? "", smallModel: next.smallModel ?? "" })
-      setMsg({ ok: true, text: next.endpoints.length ? "Saved. Every model list in clank now follows these endpoints." : "Saved. No endpoints are left: add one to chat or code." })
+      setSavedState(state())
+      setMsg({ ok: true, saved: true, text: next.endpoints.length ? "Saved. It applies from the next step, in open chats too." : "Saved. No endpoints are left: add one to chat or code." })
       app.refreshModels()
     } catch (e) {
       setMsg({ ok: false, text: errorText(e) })
@@ -291,6 +329,7 @@ function EndpointPage() {
     }
   }
   const num = (v: string) => (v === "" ? 0 : Number(v))
+  const modelOf = (ref: string) => target(ref)?.models.find((m) => `${target(ref)!.providerID}/${m.id}` === ref)
   return (
     <>
       <h3>Model endpoints</h3>
@@ -375,47 +414,44 @@ function EndpointPage() {
             </div>
             <div class="field">
               <b>Long conversations</b>
+              <span class="hint">Every step sends the whole conversation again. This is how long it may get, and what happens then.</span>
               <div class="grid2">
                 <div class="field">
-                  <label for={`ctx-mode-${e.id}`}>When one reaches the limit</label>
-                  <select id={`ctx-mode-${e.id}`} value={e.context.mode} onChange={(ev) => setForm("endpoints", i(), "context", "mode", ev.currentTarget.value as ContextSettings["mode"])}>
-                    <option value="summarize">Summarize it</option>
-                    <option value="trim">Trim old tool output</option>
-                  </select>
+                  <label for={`ctx-limit-${e.id}`}>Context limit (tokens)</label>
+                  <input id={`ctx-limit-${e.id}`} class="input" type="number" min={LIMIT.min} max={LIMIT.max} step="1000" aria-invalid={Boolean(limitProblem(e.context.limit))} aria-describedby={`ctx-limit-hint-${e.id}`} value={e.context.limit} onInput={(ev) => setForm("endpoints", i(), "context", "limit", num(ev.currentTarget.value))} />
+                  <span id={`ctx-limit-hint-${e.id}`} class={limitProblem(e.context.limit) ? "hint err" : "hint"}>{limitProblem(e.context.limit) ?? limitHint(e.context.limit, e.models)}</span>
                 </div>
                 <div class="field">
-                  <label for={`ctx-limit-${e.id}`}>Context limit (tokens)</label>
-                  <input id={`ctx-limit-${e.id}`} class="input" type="number" min="16000" max="1000000" step="1000" value={e.context.limit} onInput={(ev) => setForm("endpoints", i(), "context", "limit", num(ev.currentTarget.value))} />
+                  <label for={`ctx-mode-${e.id}`}>At the limit</label>
+                  <select id={`ctx-mode-${e.id}`} value={e.context.mode} onChange={(ev) => setForm("endpoints", i(), "context", "mode", ev.currentTarget.value as ContextSettings["mode"])}>
+                    <option value="summarize">Summarize the conversation</option>
+                    <option value="trim">Trim old tool output</option>
+                  </select>
+                  <span class="hint">{e.context.mode === "summarize" ? "The chat goes on from a summary, your own messages and the latest work." : "Old tool output is cut in place, with no model call. The agent forgets more than with a summary."}</span>
                 </div>
               </div>
-              <Show when={e.context.mode === "summarize"} fallback={<span class="hint">Old tool output is cut in place, without a model call. The agent forgets more than with a summary.</span>}>
+              <Show when={e.context.mode === "summarize"}>
                 <div class="field">
                   <label for={`ctx-model-${e.id}`}>Summarize with</label>
                   <select id={`ctx-model-${e.id}`} value={e.context.summarizer} onChange={(ev) => void pickSummarizer(i(), ev.currentTarget.value, ev.currentTarget)}>
                     <option value="" selected={!e.context.summarizer}>The chat's own model</option>
                     <Show when={e.context.summarizer && !allModels().some((m) => m.ref === e.context.summarizer)}><option selected disabled value={e.context.summarizer}>Not available any more</option></Show>
-                    <For each={allModels()}>{(m) => <option value={m.ref} selected={m.ref === e.context.summarizer}>{hostingMark(m.hosting)} {m.label}</option>}</For>
+                    <For each={allModels()}>{(m) => <option value={m.ref} selected={m.ref === e.context.summarizer}>{hostingMark(m.hosting)} {m.label}{m.context ? ` (holds ${formatTokens(m.context)})` : ""}</option>}</For>
                   </select>
-                  <span class="hint">It reads the whole conversation and writes a summary. The chat goes on from that, your own messages word for word, and the latest work.</span>
                 </div>
+                <Show when={!limitProblem(e.context.limit) && tooSmall(e.context.limit, e.models, modelOf(e.context.summarizer))}>
+                  {(small) => (
+                    <div class="notice warn">
+                      {modelOf(e.context.summarizer)!.name || modelOf(e.context.summarizer)!.id} holds {formatTokens(small().holds)} tokens, less than a conversation at this limit, so the oldest parts would be cut before it reads them.{" "}
+                      <Show when={small().fits} fallback="Pick a model that holds more.">
+                        {(fits) => <>Pick a model that holds more, or <button class="linkish" onClick={() => setForm("endpoints", i(), "context", "limit", fits())}>lower the limit to {fits().toLocaleString("en-US")}</button></>}
+                      </Show>
+                    </div>
+                  )}
+                </Show>
                 <Show when={needsYes(i())}>
                   <div class="notice warn">{target(e.context.summarizer)?.name || "The summarizer"} is at a new address, so the chat's own model summarizes for now. <button class="linkish" onClick={() => void pickSummarizer(i(), e.context.summarizer)}>Use it at {target(e.context.summarizer)?.baseURL}</button></div>
                 </Show>
-              </Show>
-              <span class="hint">Every step sends the conversation again: a lower limit costs less per step, a higher one forgets less. A model with a smaller window uses that instead.</span>
-              <Show when={e.hosting === "remote"}>
-                <div class="row" style={{ gap: "8px", "margin-top": "4px", "flex-wrap": "wrap" }}>
-                  <span class="hint" style={{ margin: 0, "white-space": "pre-line" }}>
-                    {e.replay && Object.keys(e.replay).length
-                      ? Object.entries(e.replay)
-                          .map(([model, r]) => `${model}: earlier reasoning ${replayLabel(r)}`)
-                          .join("\n") + "\nModels not listed send it back in full."
-                      : "Earlier reasoning is sent back in full until tested. Save first. Checking uses real model calls and may incur charges."}
-                  </span>
-                  <button class="btn small" disabled={Boolean(busy()) || !app.settings()?.endpoints.some((x) => x.id === e.id)} onClick={() => void checkReplay(i())}>
-                    {busy() === `${i()}:replay` ? "Checking…" : "Check replay (may cost tokens)"}
-                  </button>
-                </div>
               </Show>
             </div>
             <div class="row" style={{ "justify-content": "space-between", margin: "6px 0" }}>
@@ -485,6 +521,21 @@ function EndpointPage() {
               </table>
             </div>
             <p class="hint muted" style={{ "font-size": "12px" }}>Modes: B build, P plan, A auto. Untick a mode to hide it for this model in chat (small models often can't follow build or auto). Cost is what the endpoint reports for each request (<span class="mono">usage.cost</span>, e.g. OpenRouter, LiteLLM); otherwise the prices its /models list publishes. Fetch again to pick up new prices. Local servers cost nothing.</p>
+            <Show when={e.hosting === "remote"}>
+              <details class="more">
+                <summary>Earlier reasoning</summary>
+                <p class="hint" style={{ "white-space": "pre-line" }}>
+                  {"A thinking model's earlier reasoning goes back with every step. Some take a short line in its place, which costs less.\n" + (e.replay && Object.keys(e.replay).length
+                    ? Object.entries(e.replay)
+                        .map(([model, r]) => `${e.models.find((m) => m.id === model)?.name || model}: ${replayLabel(r)}`)
+                        .join("\n") + "\nAny other model gets it back in full."
+                    : "It goes back in full until checked.")}
+                </p>
+                <button class="btn small" title="Save a new endpoint first" disabled={Boolean(busy()) || !app.settings()?.endpoints.some((x) => x.id === e.id)} onClick={() => void checkReplay(i())}>
+                  {busy() === `${i()}:replay` ? "Checking…" : "Check (may cost tokens)"}
+                </button>
+              </details>
+            </Show>
             <div class="row" style={{ "justify-content": "flex-end" }}>
               <button class="btn" disabled={Boolean(busy()) || !e.baseURL} onClick={() => void test(i())}>{busy() === `${i()}:test` ? "Testing…" : "Test tool calling (may cost tokens)"}</button>
             </div>
@@ -518,13 +569,13 @@ function EndpointPage() {
         </div>
         <div class="field">
           <label for="pause-after">Pause after this many steps</label>
-          <input id="pause-after" class="input" type="number" min="0" max="1000" step="10" value={form.pauseAfter} onInput={(ev) => setForm("pauseAfter", num(ev.currentTarget.value))} />
-          <span class="hint">When one message sets off this many steps, the agent stops, reports where it is and asks whether to go on. 0 never stops.</span>
+          <input id="pause-after" class="input" type="number" min="0" max="1000" step="10" aria-invalid={Boolean(pauseProblem(form.pauseAfter))} aria-describedby="pause-after-hint" value={form.pauseAfter} onInput={(ev) => setForm("pauseAfter", num(ev.currentTarget.value))} />
+          <span id="pause-after-hint" class={pauseProblem(form.pauseAfter) ? "hint err" : "hint"}>{pauseProblem(form.pauseAfter) ?? "When one message sets off this many steps, the agent stops, reports where it is and asks whether to go on. 0 never stops."}</span>
         </div>
       </div>
-      <Notice msg={msg()} />
-      <div class="row" style={{ "justify-content": "flex-end" }}>
-        <button class="btn primary" disabled={Boolean(busy())} onClick={save}>{busy() === "save" ? "Saving…" : "Save"}</button>
+      <div class="save-bar">
+        <div class="save-bar-text"><Show when={msg()} fallback={<Show when={dirty()}><span class="muted">Unsaved changes</span></Show>}><Notice msg={msg()} /></Show></div>
+        <button class="btn primary" disabled={Boolean(busy()) || !dirty()} onClick={save}>{busy() === "save" ? "Saving…" : "Save"}</button>
       </div>
     </>
   )

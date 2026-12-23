@@ -44,11 +44,20 @@ export function Menu(props: ParentProps<{ anchor: HTMLElement; onClose: () => vo
   )
 }
 
+/** The dialogs on screen, the one in front last. */
+const open: object[] = []
+
 export function Modal(props: ParentProps<{ onClose: () => void; small?: boolean; label: string }>) {
+  // Escape closes the dialog in front only: a question over Settings must not take Settings with it.
   onMount(() => {
-    const key = (e: KeyboardEvent) => e.key === "Escape" && props.onClose()
+    const me = {}
+    open.push(me)
+    const key = (e: KeyboardEvent) => e.key === "Escape" && open.at(-1) === me && props.onClose()
     document.addEventListener("keydown", key)
-    onCleanup(() => document.removeEventListener("keydown", key))
+    onCleanup(() => {
+      document.removeEventListener("keydown", key)
+      open.splice(open.indexOf(me), 1)
+    })
   })
   return (
     <Portal>

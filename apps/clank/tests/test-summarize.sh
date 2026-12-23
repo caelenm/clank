@@ -7,6 +7,8 @@
 #   - by the chat's own model unless another is picked; a picked one that fails gives way to the
 #     chat's own, and the checkpoint says so; the calls show in Usage under the model that made them
 #   - a summarizer on someone else's service gets nothing until its address is approved
+#   - what goes to someone else's service has its secrets masked and carries no system prompt, and a chat
+#     with replies from another endpoint doesn't go there at all
 #   - /compact does it on request
 #   - the agent stops after the number of steps you set, with tools off, and goes on when told to
 #   - a DeepSeek-style thinking model, which refuses a step sent back without its reasoning, gets one
@@ -132,7 +134,39 @@ out=$(answer "$sid" 1)
 notes=$(summaries "$sid" | json 'j.data.length>0 && j.data.every(c=>c.status==="completed"&&c.model?.id==="mock-priced"&&/summarizer failed.*broken.*own model/.test(c.metadata?.clankNote??""))')
 [ "$notes" = true ] && [ "$(reads "$sid")" = "$ALL" ] && pass "a broken summarizer: the chat's own model did it, said so, and the task finished" || fail "notes: $(summaries "$sid" | head -c 600); reads: $(reads "$sid")"
 
+echo "3b. Someone else's service"
+endpoints "{\"limit\":$LIMIT,\"summarizer\":\"clank-other/mock-free\",\"summarizerURL\":\"http://llm:11500/v1\"}" >/dev/null
+settle
+clear_requests
+outside=$(new_session mock-priced)
+prompt "$outside" "Log in with mysql --password=hunter2secret first. $task"
+answer "$outside" 1 >/dev/null
+requests | node -e '
+const lines = require("fs").readFileSync(0, "utf8").split("\n").filter(Boolean).map(JSON.parse)
+const out = (ok, msg) => console.log(`${ok ? "PASS" : "FAIL"} ${msg}`)
+const sent = lines.filter((l) => l.body.model === "mock-free"), own = lines.filter((l) => l.body.model === "mock-priced" && (l.body.tools ?? []).length)
+out(sent.length > 0, `it summarized (${sent.length} calls)`)
+out(sent.every((l) => !JSON.stringify(l.body).includes("hunter2secret") && JSON.stringify(l.body).includes("--password=[redacted]")), "it never saw the password")
+out(own.every((l) => JSON.stringify(l.body).includes("hunter2secret")), "the chat model, which has to use it, still does")
+const system = (l) => l.body.messages.filter((m) => m.role === "system").map((m) => typeof m.content === "string" ? m.content : JSON.stringify(m.content)).join("\n")
+// opencode adds a line or two of its own (the model it runs on); clank.md, skills and instruction files must not be there.
+const setup = /<available_skills>|# Clank|# Working in fewer steps|Instructions from:/i
+out(own.some((l) => setup.test(system(l))) && sent.every((l) => system(l).length < 800 && !setup.test(system(l))), `nor the system prompt, where your memories and instructions are (${Math.max(...sent.map((l) => system(l).length))} characters of ${Math.max(...own.map((l) => system(l).length))})`)
+out(sent.every((l) => l.headers["x-clank-outside-summary"] === undefined), "the mark for the gateway stays in clank")
+' > /tmp/sum-outside.txt
+report < /tmp/sum-outside.txt
+clear_requests
+sid=$(api POST /api/session "{\"location\":{\"directory\":\"$DIR\"},\"agent\":\"build\",\"model\":{\"id\":\"mock-free\",\"providerID\":\"clank-box\"}}" | json '(j.data ?? j).id')
+prompt "$sid" "Something private."
+answer "$sid" 1 >/dev/null
+api POST "/api/session/$sid/model" '{"model":{"id":"mock-priced","providerID":"clank"}}' >/dev/null
+prompt "$sid" "$task"
+answer "$sid" 2 >/dev/null
+who=$(summaries "$sid" | json 'j.data.length>1 && j.data.every(c=>c.model?.id==="mock-priced"&&/replies from another endpoint/.test(c.metadata?.clankNote??""))')
+[ "$who" = true ] && pass "a chat that began on your own box is summarized by its own model, every time, and says so" || fail "mixed chat: $(summaries "$sid" | json 'JSON.stringify(j.data.map(c=>[c.model,c.metadata?.clankNote]))')"
+
 echo "4. /compact"
+sid=$outside
 before=$(summaries "$sid" | json 'j.data.length')
 prompt "$sid" "One more thing."
 answer "$sid" 2 >/dev/null

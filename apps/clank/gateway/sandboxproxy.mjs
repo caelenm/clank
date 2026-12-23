@@ -25,11 +25,12 @@ import { Readable } from "node:stream"
 import { normalizeAddress } from "./netguard.mjs"
 import { endpointHosting, parseUrl } from "./settings.mjs"
 import { meter } from "./usage.mjs"
-import { inputBreakdown, requestCopy } from "./efficiency.mjs"
+import { inputBreakdown, MAX_REQUEST, requestCopy } from "./efficiency.mjs"
+import { redactChat } from "./redact.mjs"
 
 const HOP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authorization", "transfer-encoding", "upgrade", "te", "trailer", "host", "content-length"])
 // Never forwarded from the sandbox: credentials are the gateway's to add.
-const DROP = new Set([...HOP, "authorization", "cookie", "x-api-key", "api-key"])
+const DROP = new Set([...HOP, "x-clank-outside-summary", "authorization", "cookie", "x-api-key", "api-key"])
 
 /** git's smart HTTP and Git LFS, relative to the remote's URL (owner/repo(.git)/...). */
 export function gitPathAllowed(rest, search) {
@@ -150,7 +151,22 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, i
       let input = req
       const adapt = llm && endpointHosting(r.endpoint) === "self" && (small(r.endpoint) ||
         r.endpoint.models?.some(m => m.tools === false || (m.context > 0 && m.context < 8192)))
-      if (adapt && !headers["content-encoding"]) {
+      if (llm && req.headers["x-clank-outside-summary"]) {
+        // A conversation on its way to a summarizer on another service (patches/0008): secrets are masked. What can't be
+        // read whole is refused, and the server has the chat's own model write the summary.
+        const chunks = []
+        let size = 0
+        for await (const chunk of req) {
+          if ((size += chunk.length) > MAX_REQUEST) return fail(413, "too large to check for secrets")
+          chunks.push(chunk)
+        }
+        let body
+        try {
+          body = headers["content-encoding"] ? undefined : JSON.parse(Buffer.concat(chunks).toString("utf8"))
+        } catch {}
+        if (!Array.isArray(body?.messages)) return fail(400, "couldn't check this request for secrets")
+        input = Readable.from([Buffer.from(JSON.stringify(redactChat(body)))])
+      } else if (adapt && !headers["content-encoding"]) {
         const chunks = []
         let size = 0
         const iterator = req.iterator({ destroyOnReturn: false })

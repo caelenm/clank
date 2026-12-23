@@ -150,6 +150,7 @@ function PauseCard(props: { sessionID: string }) {
     <div class="row pause-card">
       <Show when={!done.error && done()}>{(d) => <span class="muted">{d().steps} steps · {formatTokens(d().input)} input tokens{d().cached ? ` (${share()}% cached)` : ""}</span>}</Show>
       <button class="btn small primary" onClick={() => void app.data.session.prompt({ sessionID: props.sessionID, text: "continue" } as never).catch((e: unknown) => app.toast(errorText(e), true))}>Continue</button>
+      <span class="muted">or say what to do differently</span>
     </div>
   )
 }
@@ -288,7 +289,7 @@ export function Transcript(props: { sessionID: string; nested?: boolean; onRetry
           <Match when={m.type === "compaction" && m}>
             {(c) => (
               <div class="muted compaction">
-                <Show when={(c() as any).status === "completed" && (c() as any).summary} fallback={<>— {compactionText(c() as any, modelName)} —</>}>
+                <Show when={(c() as any).status === "completed" && (c() as any).summary} fallback={compactionText(c() as any, modelName)}>
                   <details>
                     <summary>{compactionText(c() as any, modelName)}</summary>
                     <Markdown text={summaryMarkdown((c() as any).summary)} />

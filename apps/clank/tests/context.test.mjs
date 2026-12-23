@@ -101,7 +101,7 @@ test("settings from 0.4.36: the slider, savings modes, profiles and helper go; w
       compactor: "clank-other/cheap", helperApproval: "[...]", helperPricing: "free", deviceGroup: "",
     },
     endpoints: [
-      { ...other, hosting: "remote", retained: 25, efficiency: true, compactor: "clank-box/qwen", helperApproval: "[...]" },
+      { ...other, hosting: "remote", retained: 25, models: [{ id: "cheap", context: 128000 }], efficiency: true, compactor: "clank-box/qwen", helperApproval: "[...]" },
       { ...box, hosting: "self", retained: 50, localProfile: "light", deviceGroup: "gpu" },
     ],
     compaction: { auto: false, percent: 80, strategy: "summarize", budget: 24000, promptBudget: 0 },
@@ -110,6 +110,11 @@ test("settings from 0.4.36: the slider, savings modes, profiles and helper go; w
   // The yes was for excerpts at that service, not for whole conversations.
   assert.deepEqual(first.context, { mode: "summarize", limit: 64000, summarizer: "", summarizerURL: "", problem: undefined })
   assert.equal(second.context.summarizer, "clank-box/qwen")
+  // The slider: 50% was the default, so it takes the new one. Another value was a choice.
+  assert.equal(second.context.limit, 16000)
+  const limit = (retained, models) => migrateContext({ ...remote, retained, models }, []).context.limit
+  assert.deepEqual([10, 25, 40, 75, 95].map((n) => limit(n, [])), [16000, 16000, 25600, 48000, 60800])
+  assert.deepEqual([limit(100, [{ context: 128000 }, { context: 200000 }]), limit(100, [{ id: "x" }]), limit(100, [{ context: 2000000 }])], [200000, 64000, 1000000])
   assert.deepEqual([third.context.mode, third.context.limit], ["trim", 16384])
   assert.deepEqual(s.get().compaction, { pauseAfter: 100 })
   s.setCompaction({ pauseAfter: 30 })

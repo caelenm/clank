@@ -304,7 +304,9 @@ that), and starts it. Nothing starts by itself.
     the chat's own model unless you pick another, gets the whole conversation. What goes on is the
     summary, your messages word for word and the latest ~12,000 tokens of work. A summarizer that
     fails or can't be used is replaced by the chat's own model, and that by a list written without a
-    model, so a summary never stops the work. The chat keeps its full history.
+    model, so a summary never stops the work. One on someone else's service gets the conversation
+    with secrets masked (`gateway/redact.mjs`) and without the system prompt, and never a chat that
+    has replies from another endpoint. The chat keeps its full history.
   - *Trim* (`patches/0007`, after
     [hdoer/opencode-context-trimmer](https://github.com/hdoer/opencode-context-trimmer), MIT) makes
     no model call. It drops the oldest turns, shortens older ones to what you asked and the final

@@ -158,3 +158,29 @@ test("small model adaptation keeps required tools, full schemas and user text", 
   assert.equal(adaptLocalRequest(big, structuredClone(first)), true)
   assert.equal(adaptLocalRequest({ ...big, context: { limit: 64000 } }, structuredClone(first)), false)
 })
+
+test("a summary for another service is masked on the way out; one that can't be read is refused", async () => {
+  const seen = []
+  const upstream = await listen((req, res) => {
+    let body = ""
+    req.on("data", (c) => (body += c))
+    req.on("end", () => (seen.push({ body, mark: req.headers["x-clank-outside-summary"] }), res.end("{}")))
+  })
+  const settings = { endpoints: () => [{ id: "clank", providerID: "clank", hosting: "remote", baseURL: `http://127.0.0.1:${upstream.address().port}/v1` }], remote: () => undefined, apiKey: () => "", token: () => "" }
+  const proxy = createSandboxProxy({ port: 0, settings, fromServer: async () => true, log: {} })
+  const at = `http://127.0.0.1:${await proxy.start()}/llm/clank/chat/completions`
+  const send = (body, headers = {}) => fetch(at, { method: "POST", headers: { "content-type": "application/json", ...headers }, body })
+  const chat = JSON.stringify({ model: "m", messages: [{ role: "user", content: "mysql --password=hunter2 db" }] })
+  try {
+    // The chat's own requests keep what the model has to use.
+    await send(chat)
+    assert.equal(seen[0].body, chat)
+    await send(chat, { "x-clank-outside-summary": "1" })
+    assert.deepEqual([seen[1].body.includes("hunter2"), seen[1].body.includes("--password=[redacted]"), seen[1].mark], [false, true, undefined])
+    assert.equal((await send("{ not json hunter2", { "x-clank-outside-summary": "1" })).status, 400)
+    assert.equal(seen.length, 2)
+  } finally {
+    proxy.close()
+    upstream.close()
+  }
+})

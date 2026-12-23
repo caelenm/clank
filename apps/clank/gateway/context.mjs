@@ -12,7 +12,8 @@
 //
 // The summarizer gets the whole conversation, code included. Picking one on someone else's service
 // needs a yes, kept as that service's address (`summarizerURL`): at another address it is asked
-// again, and until then the chat's own model does the work.
+// again, and until then the chat's own model does the work. Secrets are masked on the way there
+// (sandboxproxy.mjs), and a chat with replies from another endpoint stays with its own model.
 //
 // The server does all of it (patches/0007 and 0008), from the file `contextFile` writes.
 import { REPLAY_MODES } from "./efficiency.mjs"
@@ -54,6 +55,13 @@ export function normalizeContext(input, current, endpoint) {
 
 /** What the settings before 0.4.37 held for this: a slider, savings modes, a helper with its own approval and prices. */
 const OLD_FIELDS = ["efficiency", "retained", "remoteSince", "deviceGroup", "localProfile", "savingsMode", "helperMaxOutput", "compactor", "helperApproval", "helperPricing"]
+/** The old slider, as tokens. 50% was what everyone got, so it becomes the new default; any other value was a choice. */
+function oldTarget({ retained, models = [] }) {
+  if (!Number.isInteger(retained) || retained === 50) return undefined
+  const window = Math.max(0, ...models.map((m) => Number(m.context) || 0))
+  if (retained >= 100) return window ? Math.min(CONTEXT.limit.max, Math.max(CONTEXT.limit.min, window)) : undefined
+  return Math.max(CONTEXT.limit.min, Math.round((64_000 * retained) / 100))
+}
 const OLD_PROFILES = { light: 16_384, balanced: 32_768, fast: 131_072 }
 
 /** A stored endpoint with context settings, made from the old ones when it has none. */
@@ -62,6 +70,7 @@ export function migrateContext(endpoint, endpoints) {
   if (next.context) return next
   const context = defaultContext(endpoint)
   if (context.mode === "trim") context.limit = OLD_PROFILES[endpoint.localProfile] ?? context.limit
+  else context.limit = oldTarget(endpoint) ?? context.limit
   // The old approval was for excerpts. A summarizer on the user's own machine stays; another service is asked for again.
   const target = endpoint.compactor && endpoints.find(({ providerID }) => endpoint.compactor.startsWith(`${providerID}/`))
   if (context.mode === "summarize" && target && endpointHosting(target.endpoint) === "self") context.summarizer = endpoint.compactor

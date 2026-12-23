@@ -635,3 +635,13 @@ table.tbl input[type="checkbox"] { accent-color: var(--clank-blue); margin: 2px 
 .compaction summary { cursor: pointer; }
 .compaction details[open] { border-left: 2px solid var(--border-subtle); padding-left: 12px; }
 .pause-card { gap: 10px; flex-wrap: wrap; font-size: 13px; margin-top: 8px; }
+/* Settings pages with one Save for a long form: always in view (components/settings.tsx EndpointPage). */
+.save-bar { position: sticky; bottom: -22px; z-index: 2; display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin: 14px -26px -22px; padding: 10px 26px; background: var(--bg-main); border-top: 1px solid var(--border-subtle); }
+.save-bar-text { flex: 1; min-width: 0; font-size: 13px; }
+.save-bar .notice { margin: 0; white-space: pre-line; max-height: 40vh; overflow-y: auto; }
+@media (max-width: 760px) { .save-bar { bottom: -16px; margin: 14px -16px -16px; padding: 10px 16px; } }
+.field .hint.err { color: #f3a59d; }
+.field input[aria-invalid="true"] { border-color: var(--clank-red, #c33); }
+.more { margin: 8px 0; font-size: 13px; }
+.more summary { cursor: pointer; color: var(--text-secondary); }
+.more .hint { font-size: 12px; color: var(--text-muted); margin: 6px 0; }

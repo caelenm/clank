@@ -88,7 +88,7 @@ export function Chips(props: { sessionID?: string; chat?: boolean }) {
         body: "Loading " + m.id + " on this device may unload " + previous.id + ". The first response may take longer.", ok: "Switch" })) return
     }
     if (props.sessionID && from?.hosting === "self" && to?.hosting === "remote" &&
-      !await confirm({ title: "Send this chat to a remote model?", body: "Continuing sends local history to " + to.baseURL + (to.context?.mode === "summarize" && to.context.summarizer ? ", and to the model picked to summarize its conversations." : "."), ok: "Switch and share history" })) return
+      !await confirm({ title: "Send this chat to a remote model?", body: "Continuing sends local history to " + to.baseURL + ".", ok: "Switch and share history" })) return
     const modes = modesFor(m)
     const nextMode = modes.includes(mode()) ? mode() : modes[0] ?? "plan"
     if (!props.sessionID) {
