@@ -27,6 +27,7 @@ import { createPacks } from "./packs.mjs"
 import { createStorage } from "./storage.mjs"
 import { runDoctor } from "./doctor.mjs"
 import { createMcp, MCP_CATALOG } from "./mcp.mjs"
+import { createImport } from "./import.mjs"
 import { createMcpOAuth, CALLBACK_HTML, CALLBACK_JS } from "./mcpoauth.mjs"
 import { redact } from "./redact.mjs"
 import { createTrust } from "./trust.mjs"
@@ -157,6 +158,7 @@ const mcp = createMcp({
   reload: reloadLocations,
   log,
 })
+const importer = createImport({ settings, mcp })
 try {
   // opencode may already be running with the old entries: reload it once it answers.
   if (mcp.writeConfig()) setTimeout(() => void reloadLocations().catch((e) => log.warn?.(`reload after MCP fix: ${e.message}`)), 15_000)
@@ -670,6 +672,9 @@ route("DELETE", /^\/clank\/api\/packs\/([\w-]+)$/, (req, m) => packs.uninstall(m
 
 // Settings → Tools: MCP servers in opencode.json
 route("GET", /^\/clank\/api\/mcp$/, () => mcp.list())
+// Settings → Tools → Import (import.mjs): servers and rules from Claude Code or Codex.
+route("POST", /^\/clank\/api\/import\/preview$/, async (req) => importer.preview(await readJson(req)))
+route("POST", /^\/clank\/api\/import$/, async (req) => importer.save(await readJson(req)))
 route("POST", /^\/clank\/api\/mcp$/, async (req) => mcp.save(await readJson(req)))
 route("PUT", /^\/clank\/api\/mcp\/([a-z][a-z0-9_]*)$/, async (req, m) => mcp.save({ ...(await readJson(req)), id: m[1], update: true }))
 route("DELETE", /^\/clank\/api\/mcp\/([a-z][a-z0-9_]*)$/, (req, m) => mcp.remove(m[1]))

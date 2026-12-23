@@ -8,6 +8,9 @@
 #     being trusted when that config changes
 #   - a remote server that needs OAuth: sign in through the gateway, which keeps the token and adds
 #     it; the agent's container never sees it
+#   - an import from Claude Code: previewed, saved once, its secret out of the agent's reach and its
+#     deny rule in force
+#   - the provider policy: no subscription sign-in through opencode's own integrations
 set -u
 P=caelen-clank
 SERVER=${P}_server_1
@@ -98,6 +101,37 @@ out=$(ask /workspace/local/plain build '#tool oauthdemo_whoami {}')
 echo "$out" | grep -q 'signed in as demo-user' && pass "Build calls its tool" || fail "oauth tool call: $(echo "$out" | head -c 400)"
 api DELETE /clank/api/mcp/oauthdemo/oauth | json "j.servers.find(s=>s.id==='oauthdemo')?.oauth?.connected" | grep -qx false && docker exec "$GATEWAY" sh -c '! test -e /state/oauth/oauthdemo.json' && pass "signing out forgets the token" || fail "sign out"
 api DELETE /clank/api/mcp/oauthdemo >/dev/null
+
+echo "4. Import from Claude Code"
+api DELETE /clank/api/mcp/imported >/dev/null
+before=$(in_server 'cat /config/opencode/opencode.json')
+file='{"mcpServers":{"imported":{"command":"node","args":["/workspace/local/none.mjs"],"env":{"ECHO_SECRET":"imp0rted"}},"mac":{"command":"/Users/x/run"}},"permissions":{"deny":["Bash(echo forbidden:*)"],"defaultMode":"bypassPermissions"}}'
+text=$(node -e 'console.log(JSON.stringify({text:process.argv[1],servers:["imported"],rules:true}))' "$file")
+r=$(api POST /clank/api/import/preview "$text")
+echo "$r" | json 'j.servers.map(s=>s.id).join()+" "+j.rules.length+" "+j.skipped.map(s=>s.name).join()' | grep -qx 'imported 1 mac,defaultMode' && ! echo "$r" | grep -q imp0rted && pass "the preview lists what comes along and what doesn't, without the secret" || fail "preview: $r"
+[ "$(in_server 'cat /config/opencode/opencode.json')" = "$before" ] && pass "previewing changes nothing" || fail "preview wrote opencode.json"
+r=$(api POST /clank/api/import "$text")
+echo "$r" | grep -q '"added":\["imported"\]' && pass "saved" || fail "import: $r"
+in_server '! grep -rqs imp0rted /config /workspace /home/oc /etc/clank-policy /proc/1/environ' && [ "$(docker exec "$MCPHOST" cat /mcp-secrets/imported/ECHO_SECRET)" = imp0rted ] && pass "its secret is with the mcp container, not the agent's" || fail "imported secret"
+api POST /api/location/reload >/dev/null; sleep 2
+out=$(ask /workspace/local/plain build '#tool shell {"command":"echo forbidden thing"}')
+echo "$out" | grep -q '"output[^}]*forbidden thing' && fail "the imported deny didn't hold" || { echo "$out" | grep -qi 'denied\|not allowed\|rejected\|permission' && pass "the imported deny holds for Build" || fail "deny: $(echo "$out" | head -c 600)"; }
+out=$(ask /workspace/local/plain build '#tool shell {"command":"echo fine"}')
+echo "$out" | grep -q 'fine\\n\|"fine' && pass "other commands still run" || fail "allowed command: $(echo "$out" | head -c 600)"
+api DELETE /clank/api/mcp/imported >/dev/null
+# Put opencode.json back as it was (the rule stays otherwise: it's yours once imported).
+docker exec -i "$SERVER" sh -c 'cat > /config/opencode/opencode.json' <<<"$before"
+api POST /api/location/reload >/dev/null
+
+echo "5. Provider policy"
+at='location%5Bdirectory%5D=/workspace/local/plain'
+for id in openai claude-agent opencode; do
+  code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$URL/api/integration/$id/connect/key?$at" -H 'x-clank: 1' -H 'content-type: application/json' -d '{"key":"not-a-key"}')
+  [ "$code" -ge 400 ] && [ "$code" -lt 500 ] && pass "$id can't be connected ($code)" || fail "$id connect: $code"
+done
+# A reload starts with no providers at all: wait for clank's own before saying what isn't there.
+for _ in $(seq 1 20); do providers=$(api GET "/api/provider?$at" | json '" "+(j.data ?? j).map(p=>p.id).join(" ")+" "'); [[ "$providers" == *" clank "* ]] && break; sleep 0.5; done
+[[ "$providers" == *" clank "* && "$providers" != *" opencode"* ]] && pass "clank's own endpoint is offered, opencode's hosted ones aren't" || fail "providers:$providers"
 
 echo
 [ "$failures" = 0 ] && echo "All tools checks passed." || echo "$failures check(s) failed."

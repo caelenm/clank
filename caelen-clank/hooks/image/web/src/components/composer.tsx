@@ -510,7 +510,7 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
         <Modal small label="Instruction sources" onClose={() => setShowSources(false)}>
           <div class="modal-body" style={{ "overflow-wrap": "anywhere" }}>
             <h3>Instruction sources</h3>
-            <p>OpenCode loads global guidance first, then project files from the current directory up to the project root, then configured instructions. In each directory AGENTS.md takes precedence over CLAUDE.md.</p>
+            <p>OpenCode loads global guidance first, then project files from the current directory up to the project root, then configured instructions. Each directory gives one file: the first it has of AGENTS.md, CLAUDE.md, GEMINI.md and .github/copilot-instructions.md.</p>
             <h4>Observed prompt and instruction updates</h4>
             <Show when={!sources.error} fallback={<p>Unable to check the gateway.</p>}>
               <For each={activeSources()} fallback={<p>{sources.loading ? "Checking…" : "No local file markers recorded."}</p>}>

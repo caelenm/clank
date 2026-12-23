@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "my-github": {
+      "command": "npx",
+      "args": ["-y", "@example/github-mcp"],
+      "env": { "GITHUB_TOKEN": "not-a-real-token-1", "LOG_LEVEL": "debug", "API_URL": "https://api.example.com", "ACCOUNT": "jane@example.com", "FROM_SHELL": "${FROM_SHELL}" },
+      "timeout": 60000
+    },
+    "My GitHub": { "command": "npx", "args": ["-y", "other"] },
+    "windows": { "command": "cmd", "args": ["/c", "npx", "-y", "@example/tool"] },
+    "remote": { "type": "http", "url": "https://mcp.example.com/mcp", "headers": { "Authorization": "Bearer not-a-real-token-2", "X-Api-Key": "${KEY}" } },
+    "off": { "command": "uvx", "args": ["example"], "disabled": true },
+    "files": { "command": "npx", "args": ["-y", "@example/files", "/Users/jane/Documents"] },
+    "leaky": { "command": "npx", "args": ["-y", "x", "--api-key", "not-a-real-token-3"] },
+    "leakyurl": { "type": "http", "url": "https://mcp.example.com/mcp?api_key=not-a-real-token-4" },
+    "old": { "type": "sse", "url": "https://mcp.example.com/sse" },
+    "box": { "command": "docker", "args": ["run", "-i", "example"] },
+    "helper": { "type": "http", "url": "https://mcp.example.com/mcp", "headersHelper": "get-headers" },
+    "here": { "type": "http", "url": "http://localhost:3000/mcp" }
+  }
+}

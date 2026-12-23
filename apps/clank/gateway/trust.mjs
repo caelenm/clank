@@ -14,7 +14,8 @@ import { UserError, writeFileAtomic } from "./settings.mjs"
 import { redact } from "./redact.mjs"
 
 const CONFIG_FILES = ["opencode.json", "opencode.jsonc"]
-const CONFIG_DIRS = [".opencode", ".claude", ".agents"]
+// Of .codex only skills/ is read (patches/0018); the rest is Codex's own and changes nothing here.
+const CONFIG_DIRS = [".opencode", ".claude", ".agents", ".codex/skills"]
 const MAX_FILES = 400
 const MAX_BYTES = 2 * 1024 * 1024
 
@@ -87,7 +88,8 @@ export function scanProject(dir) {
     const p = path.join(dir, d)
     const st = fs.lstatSync(p, { throwIfNoEntry: false })
     if (!st) continue
-    if (st.isSymbolicLink() && !insideRepo(realRoot, p)) links.push(d)
+    // Also when a folder above it is the link (.codex -> elsewhere).
+    if (!insideRepo(realRoot, p)) links.push(d)
     else walk(dir, realRoot, d, files, links)
   }
   const hash = crypto.createHash("sha256")

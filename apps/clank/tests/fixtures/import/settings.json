@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": ["Bash(npm run test:*)", "Bash(git *)", "Edit", "Read"],
+    "ask": ["Bash(git push:*)", "Edit(infra/**)", "WebFetch"],
+    "deny": ["Read(./.env)", "Bash(curl:*)", "Read(~/.ssh/**)", "Bash(deploy --token not-a-real-token-7)"],
+    "defaultMode": "bypassPermissions"
+  },
+  "env": { "SOME_TOKEN": "not-a-real-token-5" },
+  "hooks": {}
+}
