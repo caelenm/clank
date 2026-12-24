@@ -84,7 +84,7 @@ browser ─▶ login (Umbrel's, or clank's) ─▶ gateway:8080 ─▶ server:40
 | Path | What |
 |---|---|
 | `Dockerfile` | One file, four targets. Clones `UPSTREAM`, checks the commit, applies `patches/`, adds `web/` as `packages/clank-web`, installs only the CLI and web workspaces with Bun |
-| `patches/` | The changes to opencode: `0001` cost source (see Cost), `0002` repo config only when trusted (see Tools), `0003` subagent limit, `0005` image count (see Cowork), `0006` only the gateway may use the API (see The sandbox), `0007` context trimming, `0008` the context limit per endpoint: summarizing or trimming at it, the pause after many steps, fresh tool output sized to it and leaner requests to remote endpoints (see Long conversations), `0017` edits that survive a crash, `0018` skills and instruction files of other tools, `0019` a page the egress proxy refused says so and how to ask for it, `0020` opencode's unfinished features stay off (clank runs its source, where they would all turn on, one of them a way around the agent's permission prompts) |
+| `patches/` | The changes to opencode: `0001` cost source (see Cost), `0002` repo config only when trusted (see Tools), `0003` subagent limit, `0005` image count (see Cowork), `0006` only the gateway may use the API (see The sandbox), `0007` context trimming, `0008` the context limit per endpoint: summarizing or trimming at it, the pause after many steps, fresh tool output sized to it and leaner requests to remote endpoints (see Long conversations), `0017` edits that survive a crash, `0018` skills and instruction files of other tools, `0019` a page the egress proxy refused says so and how to ask for it, `0020` opencode's unfinished features stay off (clank runs its source, where they would all turn on, one of them a way around the agent's permission prompts), `0021` the Context tab counts what a request carried, against clank's own limit |
 | `web/` | The UI: Solid + Vite on upstream's generated client and Solid data layer (`@opencode/client`, `@opencode/client/solid`) |
 | `gateway/` | Node, no dependencies: proxy, static files, Settings routes, git through the server's shell API, Auto mode, sandbox detection |
 | `egress/` | Squid config and the entrypoint that reloads it when the rules change; `socks/` is clank-socks (Go, standard library only), Squid's way to a SOCKS5 proxy |
@@ -346,6 +346,13 @@ that), and starts it. Nothing starts by itself.
   - Settings → Usage splits each request's input into fixed text (system prompt and tool schemas),
     the conversation, earlier reasoning and tool results, for the last call and the week, and the
     cost popover shows the last call's split.
+- **Context tab** (side panel, or the ring in a chat's top bar): how full the last request was against the
+  endpoint's limit, with a mark where clank summarizes or trims; what fills it; and what each request
+  added, its size, or its share from the provider's cache. The total is the provider's own count. The parts are
+  opencode's estimates (`/api/experimental/session/…/context/usage`), fitted to that total. `patches/0021` makes
+  them follow what clank really sends: output it trimmed doesn't count, and the steps kept after a summary count as
+  the files and commands they are. That is kept in memory, so after a restart the tab says its shares are off until
+  the next message. **Raw** lists every part in order and downloads as JSON, with recognised secrets masked.
 - **Search** (Settings → Search): opencode's own web search (needs internet on), or your SearXNG
   through clank's `web_search` tool. A SearXNG container next to clank (`http://searxng-web:8080`, or
   `searxng_web_1:8080`) is found and used on its own until you pick a search provider yourself; a

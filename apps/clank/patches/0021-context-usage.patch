@@ -1,0 +1,374 @@
+diff --git a/packages/core/src/plugin/context-trim.ts b/packages/core/src/plugin/context-trim.ts
+index 5c1a2185a0db84732c78caed860b9832181305e3..2f19809b69bb6273cca3699e20e311d77b36e76c 100644
+--- a/packages/core/src/plugin/context-trim.ts
++++ b/packages/core/src/plugin/context-trim.ts
+@@ -18,6 +18,7 @@ import { define, type Context } from "@opencode/plugin/effect/plugin"
+ import type { SessionHooks } from "@opencode/plugin/effect/session"
+ import { Effect, Schema } from "effect"
+ import { Permission } from "../permission.js"
++import { ContextSent } from "../session/context-sent.js"
+ import { ContextTrim } from "../session/context-trim.js"
+ import { Efficiency } from "../session/efficiency.js"
+ import { SessionSearch } from "../session/search.js"
+@@ -136,6 +137,8 @@ export const Plugin = define({
+         if (!trims(providerID, s)) {
+           const replayed = replay(event.messages)
+           if (replayed) event.messages.splice(0, event.messages.length, ...replayed)
++          if (remote) ContextSent.record(event.sessionID, event)
++          else ContextSent.clear(event.sessionID)
+           return
+         }
+         const overhead =
+@@ -160,9 +163,9 @@ export const Plugin = define({
+         if (ContextTrim.isOverfull(out.size * ratio, size)) ContextTrim.overfull.add(event.sessionID)
+         else ContextTrim.overfull.delete(event.sessionID)
+         const replayed = replay(out.trimmed ? out.messages : event.messages)
+-        if (!out.trimmed && !replayed) return
+         // Edit in place: the request is built from this array.
+-        event.messages.splice(0, event.messages.length, ...(replayed ?? out.messages))
++        if (out.trimmed || replayed) event.messages.splice(0, event.messages.length, ...(replayed ?? out.messages))
++        ContextSent.record(event.sessionID, event)
+       }).pipe(Effect.catch(() => Effect.void)),
+     )
+ 
+diff --git a/packages/core/src/session/context-sent.ts b/packages/core/src/session/context-sent.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..299db6c6ebdd37bb51dc767a4d80c6d31751f956
+--- /dev/null
++++ b/packages/core/src/session/context-sent.ts
+@@ -0,0 +1,86 @@
++export * as ContextSent from "./context-sent.js"
++
++import type { LLMRequest, Message } from "@opencode/ai/effect"
++import type { SessionContextUsage as SCU } from "@opencode/schema/session-context-usage"
++
++/**
++ * clank (patches/0021): what the last request of each session really carried, for the Context view. Trimming and the
++ * leaner requests to remote endpoints (patches/0007, 0008) change a request after it is built from the stored messages,
++ * which is all upstream's count sees: it would list old tool output as filling a context that no longer has it.
++ *
++ * In memory only: after a restart the view counts the stored messages again until the next request.
++ */
++export interface Sent {
++  readonly system: number
++  /** The names of the tools it offered. */
++  readonly tools: ReadonlySet<string>
++  /** Characters by message: its text and its reasoning. A message that was left out is missing. */
++  readonly text: ReadonlyMap<string, number>
++  readonly reasoning: ReadonlyMap<string, number>
++  /** Characters by tool call: its input and its result. */
++  readonly input: ReadonlyMap<string, number>
++  readonly result: ReadonlyMap<string, number>
++}
++
++const LIMIT = 200
++const sessions = new Map<string, Sent>()
++
++const add = (map: Map<string, number>, key: string, size: number) => map.set(key, (map.get(key) ?? 0) + size)
++const json = (value: unknown) => (typeof value === "string" ? value.length : (JSON.stringify(value) ?? "").length)
++
++export function record(
++  sessionID: string,
++  request: { readonly system: LLMRequest["system"]; readonly tools: object; readonly messages: ReadonlyArray<Message> },
++) {
++  const text = new Map<string, number>()
++  const reasoning = new Map<string, number>()
++  const input = new Map<string, number>()
++  const result = new Map<string, number>()
++  for (const message of request.messages) {
++    if (message.id && !text.has(message.id)) text.set(message.id, 0)
++    for (const part of message.content) {
++      if (part.type === "text" && message.id) add(text, message.id, part.text.length)
++      else if (part.type === "reasoning" && message.id) add(reasoning, message.id, part.text.length)
++      else if (part.type === "tool-call") add(input, part.id, part.name.length + json(part.input))
++      else if (part.type === "tool-result")
++        add(
++          result,
++          part.id,
++          part.result.type === "content"
++            ? part.result.value.reduce((n, item) => n + (item.type === "text" ? item.text.length : 0), 0)
++            : json(part.result.value),
++        )
++    }
++  }
++  sessions.delete(sessionID)
++  sessions.set(sessionID, {
++    system: request.system.reduce((n, part) => n + part.text.length, 0),
++    tools: new Set(Object.keys(request.tools)),
++    text,
++    reasoning,
++    input,
++    result,
++  })
++  if (sessions.size > LIMIT) sessions.delete(sessions.keys().next().value!)
++}
++
++export const clear = (sessionID: string) => sessions.delete(sessionID)
++export const get = (sessionID: string) => sessions.get(sessionID)
++
++type Part = Pick<SCU.RawPart, "category" | "chars" | "tokens" | "ref">
++
++/** A part's tokens in the request that was sent: fewer when it was cut, none when it was left out. */
++export function tokensOf(sent: Sent, part: Part, dir: "in" | "out" | undefined) {
++  const id = part.ref?.messageID
++  // Media, summaries and notices are sent as they are, or go with their message.
++  const carried =
++    dir === "in" || dir === "out"
++      ? (dir === "in" ? sent.input : sent.result).get(part.ref?.partID ?? "")
++      : part.category === "reasoning"
++        ? sent.reasoning.get(id ?? "")
++        : id === undefined || sent.text.has(id)
++          ? part.chars
++          : undefined
++  if (carried === undefined) return 0
++  return part.chars > 0 && carried < part.chars ? Math.round((part.tokens * carried) / part.chars) : part.tokens
++}
+diff --git a/packages/core/src/session/context-usage.ts b/packages/core/src/session/context-usage.ts
+index 25f1a204f823d7f2ec5ba078bd95da8735c0ff65..24de86529a57a1aa7672092e00ce0d3933689b4e 100644
+--- a/packages/core/src/session/context-usage.ts
++++ b/packages/core/src/session/context-usage.ts
+@@ -32,9 +32,12 @@ import {
+   promptCharsPerToken,
+   routeSystemUpdate,
+ } from "./context-usage-classify.js"
++import { ContextSent } from "./context-sent.js"
++import { ContextTrim } from "./context-trim.js"
+ import { SessionContext } from "./context.js"
+ import { SessionErrors } from "./error.js"
+ import { SessionHistory } from "./history.js"
++import { KeptSteps } from "./kept-steps.js"
+ import { SessionMessage } from "./message.js"
+ import { SessionRecentText } from "./recent-text.js"
+ import { toLLMMessages } from "./runner/to-llm-message.js"
+@@ -49,7 +52,8 @@ type Db = Database.Interface["db"]
+ type RawDraft = Omit<SCU.RawPart, "index" | "offsetTokens">
+ type Slice = SCU.PromptPart & { wire: string; category: SCU.BucketID; ref: SCU.ItemRef }
+ type ResolvedPrompt = { source: SCU.PromptSource; system: Slice[]; tools: SCU.PromptPart[] }
+-type WireExtra = { gid?: string; dir?: "in" | "out"; isCm?: boolean; media?: { bytes: number; dim?: SCU.MediaDim } }
++/** clank (patches/0021): `was`: the tokens of a part the last request cut or left out, as it was first sent. */
++type WireExtra = { was?: number; gid?: string; dir?: "in" | "out"; isCm?: boolean; media?: { bytes: number; dim?: SCU.MediaDim } }
+ type WireItem = WireExtra & { kind: "wire"; part: RawDraft }
+ type StepEvent = {
+   kind: "step"
+@@ -296,8 +300,9 @@ const hydrateRecentText = Effect.fnUntraced(function* (
+   firstSeq: number,
+   cmp: SessionMessage.CompactionCompleted,
+ ) {
++  const alone = [{ seq: firstSeq, message: cmp as SessionMessage.MediaInfo }]
+   const keepID = cmp.metadata?.keepID
+-  if (!isMessageID(keepID)) return cmp
++  if (!isMessageID(keepID)) return alone
+   const byS = eq(SessionMessageTable.session_id, sessionID)
+   const start = yield* db
+     .select({ seq: SessionMessageTable.seq })
+@@ -305,7 +310,7 @@ const hydrateRecentText = Effect.fnUntraced(function* (
+     .where(and(byS, eq(SessionMessageTable.id, keepID)))
+     .get()
+     .pipe(Effect.orDie)
+-  if (!start) return cmp
++  if (!start) return alone
+   const where = and(byS, gte(SessionMessageTable.seq, start.seq), lt(SessionMessageTable.seq, firstSeq))
+   const rows = yield* db
+     .select()
+@@ -315,11 +320,22 @@ const hydrateRecentText = Effect.fnUntraced(function* (
+     .all()
+     .pipe(Effect.orDie)
+   const kept = yield* SessionHistory.decodeMessageRowsWithRefs(db, rows)
++  // clank (patches/0021): the latest work follows the summary as the steps it was (patches/0008), so it counts as those.
++  const cap = KeptSteps.capOf(cmp)
++  if (cap !== undefined)
++    return [
++      ...alone,
++      ...kept.flatMap((message, i) =>
++        KeptSteps.belongs(stubMsg(message))
++          ? [{ seq: rows[i]!.seq, message: KeptSteps.shown(message as never, cap) as SessionMessage.MediaInfo }]
++          : [],
++      ),
++    ]
+   const recent = kept
+     .map((m) => SessionRecentText.messageToText(stubMsg(m)))
+     .filter(Boolean)
+     .join("\n\n")
+-  return { ...cmp, metadata: { ...cmp.metadata, recent } }
++  return [{ seq: firstSeq, message: { ...cmp, metadata: { ...cmp.metadata, recent } } as SessionMessage.MediaInfo }]
+ })
+ 
+ type PutFn = (
+@@ -592,6 +608,31 @@ function projectMessages(
+   return items
+ }
+ 
++/** clank (patches/0021): the prompt and parts sized as the last request sent them, when it left some out. */
++function asSent(sessionID: string, prompt: ResolvedPrompt, items: EpochItem[]): EpochItem[] {
++  const sent = ContextSent.get(sessionID)
++  if (!sent) return items
++  prompt.tools = prompt.tools.filter((tool) => sent.tools.has(tool.label))
++  const extra = sent.system - prompt.system.reduce((n, part) => n + part.chars, 0)
++  if (extra > 0)
++    prompt.system.push({
++      wire: `system[${prompt.system.length}]`,
++      source: "clank/request",
++      label: "Clank's notes on saving steps",
++      category: "baseline",
++      chars: extra,
++      tokens: estimateTokens(extra),
++      ref: { kind: "system", source: "clank/request" },
++    })
++  // What follows the last measured request was not in it.
++  const last = items.findLastIndex((item) => item.kind === "step")
++  return items.map((item, i) => {
++    if (item.kind === "step" || i > last) return item
++    const tokens = ContextSent.tokensOf(sent, item.part, item.dir)
++    return tokens < item.part.tokens ? { ...item, was: item.part.tokens, part: { ...item.part, tokens } } : item
++  })
++}
++
+ // Single-pass unscaled attribution stopped at the last measured assistant step so `buckets` and `estimatedTotal`
+ // match the prompt sent to `lastStep`. Note: `toLLMMessages` preserves same-model reasoning across turns, though
+ // some providers drop prior-turn reasoning server-side on a new user turn.
+@@ -655,8 +696,12 @@ function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, top
+   let seq = 0
+ 
+   const commit = (ev: WireItem, tokens: number) => {
+-    if (tokens <= 0) return
+     const { category, title, chars, ref } = ev.part
++    // What a step added is told by what it was then (`was`), also when the last request left it out.
++    const added = ev.was ?? tokens
++    if (added > 0) pending.set(category, (pending.get(category) ?? 0) + added)
++    if (added > top.tok) top = { tok: added, label: title }
++    if (tokens <= 0) return
+     const b = getB(category)
+     b.tokens += tokens
+     if (ev.isCm && ev.dir === "in") b.inTok += tokens
+@@ -681,8 +726,6 @@ function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, top
+       b.items.push(it)
+       if (ev.gid) merged.set(ev.gid, it)
+     }
+-    pending.set(category, (pending.get(category) ?? 0) + tokens)
+-    if (tokens > top.tok) top = { tok: tokens, label: title }
+   }
+ 
+   for (const ev of items.slice(0, lastIdx >= 0 ? lastIdx + 1 : items.length)) {
+@@ -692,7 +735,7 @@ function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, top
+         mediaBytes += ev.media.bytes
+         if (ev.media.dim) dims.push(ev.media.dim)
+       }
+-      if (ev.part.tokens > 0) pendingEvs.push(ev)
++      if (ev.part.tokens > 0 || ev.was) pendingEvs.push(ev)
+       continue
+     }
+     const modelChanged = prevModelKey !== undefined && prevModelKey !== ev.modelKey
+@@ -714,7 +757,7 @@ function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, top
+     // when the ratio is plausible (handles Claude/Gemini/GPT tokenizers and media without model tables).
+     const estSum = pendingEvs.reduce((s, e) => s + e.part.tokens, 0)
+     const ratio = !isFirst && delta > 0 && estSum > 0 ? delta / estSum : 1
+-    const useDelta = !isFirst && delta > 0 && estSum > 0 && ratio >= 0.3 && ratio <= 3.0
++    const useDelta = !isFirst && delta > 0 && estSum > 0 && ratio >= 0.3 && ratio <= 3.0 && !pendingEvs.some((e) => e.was)
+     let rem = delta
+     pendingEvs.forEach((pe, idx) => {
+       const tok = useDelta
+@@ -790,7 +833,14 @@ function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, top
+ const resolveWindowLimits = Effect.fnUntraced(function* (modelRef: Model.Ref | undefined) {
+   const models = modelRef ? Option.getOrUndefined(yield* Effect.serviceOption(Model.Service)) : undefined
+   const info = modelRef && models ? yield* models.get(modelRef.providerID, modelRef.id) : undefined
+-  const limit = info ? nonNeg(SessionCompaction.inputWindow(info.limit)) : 0
++  const size = info ? nonNeg(SessionCompaction.inputWindow(info.limit)) : 0
++  // clank (patches/0021): full is the endpoint's context limit, not the model's window (patches/0008).
++  const policy = modelRef ? ContextTrim.policyFor(modelRef.providerID) : undefined
++  const limit = policy && modelRef ? ContextTrim.windowFor(modelRef.providerID, size) : size
++  if (policy?.mode === "trim") {
++    const compactionTrigger = Math.round(limit * ContextTrim.modeFor(size, limit).trigger)
++    return { limit, compactionTrigger, reserve: limit - compactionTrigger }
++  }
+   if (!info || limit <= 0) return { limit: 0 }
+   const cfg = Option.getOrUndefined(yield* Effect.serviceOption(Config.Service))
+   let buffer: SessionCompaction.Settings["buffer"]
+@@ -799,7 +849,7 @@ const resolveWindowLimits = Effect.fnUntraced(function* (modelRef: Model.Ref | u
+       if (e.type === "document" && e.info.compaction?.buffer !== undefined) buffer = e.info.compaction.buffer
+   }
+   const ceiling = SessionCompaction.calculateCeiling(info.limit, buffer)
+-  if (!Number.isFinite(ceiling)) return { limit }
++  if (!Number.isFinite(ceiling)) return policy ? { limit, compactionTrigger: limit, reserve: 0 } : { limit }
+   const compactionTrigger = Math.max(0, Math.min(limit, Math.round(ceiling)))
+   return { limit, compactionTrigger, reserve: Math.max(0, limit - compactionTrigger) }
+ })
+@@ -896,7 +946,7 @@ const loadAndPrepare = Effect.fnUntraced(function* (sessionID: SessionSchema.ID,
+   }
+   const first = active[0]
+   if (first?.message.type === "compaction" && first.message.status === "completed")
+-    active[0] = { ...first, message: yield* hydrateRecentText(db, sessionID, first.seq, first.message) }
++    active = [...(yield* hydrateRecentText(db, sessionID, first.seq, first.message)), ...active.slice(1)]
+ 
+   const native = active.findLast((e) => isNative(e.message))
+   const epochStart = header.epochStart ?? Number.POSITIVE_INFINITY
+@@ -926,7 +976,7 @@ const loadAndPrepare = Effect.fnUntraced(function* (sessionID: SessionSchema.ID,
+     includeText,
+     paths,
+   )
+-  const items = projectMessages(visible, model ?? FALLBACK_MODEL, toolBlobs, paths)
++  const items = asSent(sessionID, prompt, projectMessages(visible, model ?? FALLBACK_MODEL, toolBlobs, paths))
+   const lastStep = items.findLast((e): e is StepEvent => e.kind === "step")
+   return {
+     sessionID,
+diff --git a/packages/core/test/clank-context-sent.test.ts b/packages/core/test/clank-context-sent.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..fbc5917ab229d5c3ee65e8fb826086dd660b2e6d
+--- /dev/null
++++ b/packages/core/test/clank-context-sent.test.ts
+@@ -0,0 +1,56 @@
++// clank (patches/0021): the Context view counts what the last request carried, not everything stored.
++import { afterEach, describe, expect, test } from "bun:test"
++import { AssistantMessage, type Message, ToolMessage, ToolResultPart, UserMessage } from "@opencode/ai/effect"
++import { ContextSent } from "@opencode/core/session/context-sent"
++
++const session = "ses_sent"
++afterEach(() => ContextSent.clear(session))
++
++const step = (n: number, result: string, reasoning = ""): Message[] => [
++  new AssistantMessage({
++    id: `msg_a${n}`,
++    role: "assistant",
++    content: [
++      ...(reasoning ? [{ type: "reasoning" as const, text: reasoning }] : []),
++      { type: "tool-call" as const, id: `call_${n}`, name: "read", input: { path: "a.ts" } },
++    ],
++  }),
++  new ToolMessage({ role: "tool", content: [ToolResultPart.make({ id: `call_${n}`, name: "read", result, resultType: "text" })] }),
++]
++const record = (messages: Message[]) => {
++  ContextSent.record(session, { system: [{ type: "text", text: "x".repeat(40) }], tools: { read: {}, execute: {} }, messages })
++  return ContextSent.get(session)!
++}
++const part = (category: string, chars: number, tokens: number, ref: object) => ({ category, chars, tokens, ref }) as never
++const user = new UserMessage({ id: "msg_u", role: "user", content: [{ type: "text", text: "Fix the bug" }] })
++
++describe("what a request carried", () => {
++  test("a cut result counts for its share, a whole one in full", () => {
++    const sent = record([user, ...step(1, "x".repeat(100)), ...step(2, "y".repeat(1_000))])
++    const result = (n: number) => part("files", 1_000, 300, { messageID: `msg_a${n}`, partID: `call_${n}` })
++    expect(ContextSent.tokensOf(sent, result(1), "out")).toBe(30)
++    expect(ContextSent.tokensOf(sent, result(2), "out")).toBe(300)
++  })
++
++  test("a step, a message or reasoning that was left out counts for nothing", () => {
++    const sent = record([user, ...step(2, "kept", "thinking")])
++    expect(ContextSent.tokensOf(sent, part("files", 10, 5, { messageID: "msg_a1", partID: "call_1" }), "out")).toBe(0)
++    expect(ContextSent.tokensOf(sent, part("codemode", 10, 5, { messageID: "msg_a1", partID: "call_1" }), "in")).toBe(0)
++    expect(ContextSent.tokensOf(sent, part("chat", 10, 5, { messageID: "msg_old" }), undefined)).toBe(0)
++    expect(ContextSent.tokensOf(sent, part("reasoning", 10, 5, { messageID: "msg_a1" }), undefined)).toBe(0)
++    expect(ContextSent.tokensOf(sent, part("reasoning", 8, 5, { messageID: "msg_a2" }), undefined)).toBe(5)
++    expect(ContextSent.tokensOf(sent, part("chat", 11, 5, { messageID: "msg_u" }), undefined)).toBe(5)
++  })
++
++  test("says which tools were offered, and keeps the last request only", () => {
++    expect([...record([user]).tools]).toEqual(["read", "execute"])
++    expect(record([user, ...step(3, "z")]).result.size).toBe(1)
++    expect(record([user]).result.size).toBe(0)
++  })
++
++  test("a long-running server doesn't keep every session", () => {
++    for (let i = 0; i < 300; i++) ContextSent.record(`ses_many_${i}`, { system: [], tools: {}, messages: [] })
++    expect(ContextSent.get("ses_many_0")).toBeUndefined()
++    expect(ContextSent.get("ses_many_299")).toBeDefined()
++  })
++})

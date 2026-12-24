@@ -148,6 +148,8 @@ jobs:
         run: apps/clank/tests/test-trim.sh
       - name: Summaries at the context limit, and the pause after many steps
         run: apps/clank/tests/test-summarize.sh
+      - name: What the Context tab counts
+        run: apps/clank/tests/test-context.sh
       - name: Fixed text per request (system prompt and tool schemas)
         run: apps/clank/tests/test-budget.sh
       - name: A server killed in the middle of a turn
