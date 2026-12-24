@@ -115,6 +115,8 @@ jobs:
           docker run --rm --entrypoint bun -w /opt/clank/opencode/packages/core \
             -e CLANK_OUTLINE_MODULE=/opt/clank/outline.mjs clank:local test clank-
       # The speech models (840 MB) are downloaded by the gateway in the speech test; keep them.
+      - name: Session copy before an engine upgrade, experiments off
+        run: bash apps/clank/tests/test-engine.sh
       - name: Speech models cache
         uses: actions/cache@v4
         with:
