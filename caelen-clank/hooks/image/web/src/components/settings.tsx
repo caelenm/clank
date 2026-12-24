@@ -17,6 +17,7 @@ import { PluginsPage } from "./plugins"
 import { FoldersPage } from "./folders"
 import type { EgressMode } from "../lib/api"
 import { guessHosting, hostingMark, presets } from "../lib/hosting"
+import { onDockerHost } from "../lib/voice"
 
 type Page = "folders" | "endpoint" | "git" | "personalization" | "agents" | "plugins" | "search" | "internet" | "permissions" | "usage" | "voice" | "tools" | "packs" | "doctor"
 const [page, setPage] = createSignal<Page>()
@@ -243,7 +244,7 @@ function EndpointPage() {
       const message = errorText(e)
       const hint = /401|403|auth|key/i.test(message) ? "Check the API key and model permissions."
         : /404|not found/i.test(message) ? "Check the OpenAI-compatible base URL. Usually it ends in /v1."
-        : form.endpoints[i].hosting === "self" ? "Use host.docker.internal on desktop or a reachable LAN address on Umbrel. Check the listening address and port." : "Check the provider URL and network connection."
+        : form.endpoints[i].hosting === "self" ? "For a server on the machine that runs clank, use host.docker.internal or its LAN address. Check the listening address and port." : "Check the provider URL and network connection."
       setMsg({ ok: false, text: message + " " + hint })
     } finally {
       setBusy(undefined)
@@ -391,7 +392,7 @@ function EndpointPage() {
                     <option value="">Custom OpenAI-compatible</option>
                     <For each={presets}>{([name]) => <option>{name}</option>}</For>
                   </select>
-                  <span class="hint">For another machine or Umbrel, use the model server’s reachable address.</span>
+                  <span class="hint">For a model server on another machine, use an address clank can reach.</span>
                 </Show>
                 <label>Name</label>
                 <input value={e.name} placeholder="Ollama" onInput={(ev) => setForm("endpoints", i(), "name", ev.currentTarget.value)} />
@@ -400,7 +401,7 @@ function EndpointPage() {
                 <label>Base URL</label>
                 <input
                   value={e.baseURL}
-                  placeholder="http://umbrel.local:11434/v1"
+                  placeholder="http://192.168.1.10:11434/v1"
                   onInput={(ev) => {
                     const baseURL = ev.currentTarget.value
                     setForm("endpoints", i(), e.hostingSet ? { baseURL } : { baseURL, hosting: guessHosting(baseURL), context: contextFor(guessHosting(baseURL)) })
@@ -701,7 +702,7 @@ function GitPage() {
         fallback={
           <div class="row">
             <button class="btn" onClick={() => setEditing({ type: "github", baseURL: "https://github.com" })}>Add GitHub</button>
-            <button class="btn" onClick={() => setEditing({ type: "gitea", baseURL: "" })}>Add Gitea (Umbrel)</button>
+            <button class="btn" onClick={() => setEditing({ type: "gitea", baseURL: "" })}>Add Gitea</button>
             <button class="btn" onClick={() => setEditing({ type: "generic", baseURL: "" })}>Add other HTTPS host</button>
           </div>
         }
@@ -713,14 +714,14 @@ function GitPage() {
                 <label>Type</label>
                 <select value={r().type} onChange={(e) => setEditing({ ...r(), type: e.currentTarget.value as Remote["type"], baseURL: e.currentTarget.value === "github" ? "https://github.com" : r().baseURL })}>
                   <option value="github">GitHub</option>
-                  <option value="gitea">Gitea (Umbrel)</option>
+                  <option value="gitea">Gitea</option>
                   <option value="generic">Generic HTTPS</option>
                 </select>
               </div>
               <div class="field">
                 <label>Base URL</label>
                 <input value={r().baseURL ?? ""} disabled={r().type === "github"} placeholder={r().type === "gitea" ? "http://gitea_server_1:3000" : "https://git.example.com"} onInput={(e) => setEditing({ ...r(), baseURL: e.currentTarget.value })} />
-                <Show when={r().type === "gitea"}><span class="hint">The Gitea container's name on Umbrel's network, or http://umbrel.local:&lt;port&gt;.</span></Show>
+                <Show when={r().type === "gitea"}><span class="hint">Its address on your network (http://192.168.1.10:3000), or its container's name when it shares clank's Docker network.</span></Show>
               </div>
               <div class="field">
                 <label>Username</label>
@@ -785,7 +786,7 @@ function GitPage() {
 // ---------------------------------------------------------------------------------------------
 
 export const EGRESS_MODES: { id: EgressMode; label: string; desc: string }[] = [
-  { id: "off", label: "Off", desc: "No public web: your model endpoints, git hosts, the local services below and other apps on this Umbrel (by container name) stay reachable, plus hosts packs keep." },
+  { id: "off", label: "Off", desc: "No public web: your model endpoints, git hosts, the local services below and other apps on clank's Docker network (by container name) stay reachable, plus hosts packs keep." },
   { id: "registries", label: "Registries only", desc: "Also the package registries (PyPI, npm, crates.io, the Go proxy, conda-forge, Maven Central) and those of installed packs, so dependencies install and nothing else." },
   { id: "on", label: "On", desc: "Any public host on ports 80 and 443." },
 ]
@@ -796,6 +797,88 @@ async function setEgress(mode: EgressMode) {
   } catch (e) {
     app.toast(errorText(e), true)
   }
+}
+
+function SocksCard() {
+  const s = () => app.settings()?.socks ?? { enabled: false, host: "", port: 1080, username: "", hasPassword: false }
+  const [host, setHost] = createSignal(s().host)
+  const [port, setPort] = createSignal(String(s().port))
+  const [username, setUsername] = createSignal(s().username)
+  // undefined: not touched, so the saved password stays.
+  const [password, setPassword] = createSignal<string>()
+  const [busy, setBusy] = createSignal(false)
+  const [msg, setMsg] = createSignal<{ ok: boolean; text: string }>()
+  const form = () => ({ host: host().trim(), port: Number(port()), username: username().trim(), ...(password() === undefined ? {} : { password: password() }) })
+  async function run(fn: () => Promise<string>) {
+    setBusy(true)
+    setMsg(undefined)
+    try {
+      setMsg({ ok: true, text: await fn() })
+    } catch (e) {
+      setMsg({ ok: false, text: errorText(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
+  const save = (enabled: boolean) =>
+    run(async () => {
+      app.setSettings(await gateway.setSocks({ ...form(), enabled }))
+      setPassword(undefined)
+      return enabled ? "On. New connections to the public web go through the proxy." : "Saved. The proxy is off: public web traffic goes out directly."
+    })
+  const test = () =>
+    run(async () => {
+      const r = await gateway.testSocks(form())
+      return `The proxy works: it reached ${r.site} in ${r.ms} ms.`
+    })
+  return (
+    <div class="card">
+      <div class="row" style={{ "justify-content": "space-between", "flex-wrap": "nowrap" }}>
+        <div style={{ "min-width": 0 }}>
+          <b style={{ "font-size": "14px" }}>SOCKS5 proxy</b>
+          <div class="muted" style={{ "font-size": "13px" }}>
+            Sends the agent's public web traffic (pages, package downloads, sites you allowed) through your proxy. The Internet setting above still decides
+            what is allowed. If the proxy is down, those requests fail; they never go out directly.
+          </div>
+        </div>
+        <Switch label="SOCKS5 proxy" on={s().enabled} onChange={(on) => void save(on)} />
+      </div>
+      <div class="grid2" style={{ "margin-top": "8px" }}>
+        <div class="field">
+          <label for="socks-host">Host</label>
+          <input id="socks-host" value={host()} placeholder="192.168.1.20" onInput={(e) => setHost(e.currentTarget.value)} />
+        </div>
+        <div class="field">
+          <label for="socks-port">Port</label>
+          <input id="socks-port" type="number" min="1" max="65535" value={port()} onInput={(e) => setPort(e.currentTarget.value)} />
+        </div>
+        <div class="field">
+          <label for="socks-user">Username (optional)</label>
+          <input id="socks-user" autocomplete="off" value={username()} onInput={(e) => setUsername(e.currentTarget.value)} />
+        </div>
+        <div class="field">
+          <label for="socks-password">Password (optional)</label>
+          <input
+            id="socks-password"
+            type="password"
+            autocomplete="new-password"
+            value={password() ?? ""}
+            placeholder={s().hasPassword && password() === undefined ? "Saved" : ""}
+            onInput={(e) => setPassword(e.currentTarget.value)}
+          />
+        </div>
+      </div>
+      <div class="muted" style={{ "font-size": "12px" }}>
+        Not sent through it: model endpoints, git hosts, remote MCP servers, SearXNG, Kiwix, local services and clank's own downloads. Site names are looked up
+        by this machine's DNS, not by the proxy, so clank can keep private addresses blocked.
+      </div>
+      <Notice msg={msg()} />
+      <div class="row" style={{ "justify-content": "flex-end" }}>
+        <button class="btn" disabled={busy() || !host().trim()} onClick={() => void test()}>Test</button>
+        <button class="btn primary" disabled={busy()} onClick={() => void save(s().enabled)}>Save</button>
+      </div>
+    </div>
+  )
 }
 
 function LocalServicesCard() {
@@ -827,7 +910,7 @@ function LocalServicesCard() {
     <div class="card">
       <b style={{ "font-size": "14px" }}>Local services</b>
       <div class="muted" style={{ "font-size": "13px" }}>
-        Services on your network by host and port, for those that aren't an Umbrel container (e.g. 192.168.1.20:8080). Reachable
+        Services on your network by host and port, for those that aren't containers on clank's Docker network (e.g. 192.168.1.20:8080). Reachable
         whenever the kill switch is off, internet off included; the kill switch closes them.
       </div>
       <For each={services()} fallback={<div class="muted" style={{ "font-size": "13px", margin: "8px 0" }}>None yet.</div>}>
@@ -849,7 +932,7 @@ function LocalServicesCard() {
   )
 }
 
-/** Umbrel apps talk container to container on the container's port; Kiwix's is 8080. */
+/** Containers reach each other on the container's own port; Kiwix's is 8080. */
 function containerPortWarning(text: string) {
   try {
     const u = new URL(text)
@@ -877,7 +960,7 @@ function KiwixCard() {
     <div class="card">
       <b style={{ "font-size": "14px" }}>Offline library (Kiwix)</b>
       <div class="muted" style={{ "font-size": "13px" }}>
-        The Kiwix server on this Umbrel, for the /kiwix and /wiki skills. Lookups read its English Wikipedia book, offline.
+        Your own Kiwix server, for the /kiwix and /wiki skills. Lookups read its English Wikipedia book, offline.
       </div>
       <div class="grid2" style={{ "margin-top": "8px" }}>
         <div class="field">
@@ -888,7 +971,7 @@ function KiwixCard() {
         </div>
         <div class="field">
           <label>Address your browser uses (for links)</label>
-          <input value={publicUrl()} placeholder="http://umbrel.local:8080" onInput={(e) => setPublicUrl(e.currentTarget.value)} />
+          <input value={publicUrl()} placeholder="http://192.168.1.10:8080" onInput={(e) => setPublicUrl(e.currentTarget.value)} />
           <span class="hint">Leave empty for no links in answers.</span>
         </div>
       </div>
@@ -948,6 +1031,7 @@ function InternetPage() {
           <div class="muted mono" style={{ "font-size": "12px", "margin-top": "6px" }}>{s().registries.join(", ")}</div>
         </Show>
       </div>
+      <SocksCard />
       <LocalServicesCard />
       <KiwixCard />
       <div class="card">
@@ -981,8 +1065,11 @@ function ContainerCard() {
   const [busy, setBusy] = createSignal(false)
   const [msg, setMsg] = createSignal<{ ok: boolean; text: string }>()
   const [form, setForm] = createStore({ mem: "", cpus: "", pids: "", maxMem: 0, maxCpus: 0 })
+  // A Docker host sets them in .env, next to clank's compose file; elsewhere they are in that file.
   const snippet = () =>
-    `services:\n  server:\n    mem_limit: ${s().resources.memory}\n    cpus: ${s().resources.cpus}\n    pids_limit: ${s().resources.pids}`
+    onDockerHost(s())
+      ? `CLANK_MEM_LIMIT=${s().resources.memory}\nCLANK_CPUS=${s().resources.cpus}\nCLANK_PIDS_LIMIT=${s().resources.pids}`
+      : `services:\n  server:\n    mem_limit: ${s().resources.memory}\n    cpus: ${s().resources.cpus}\n    pids_limit: ${s().resources.pids}`
   async function edit() {
     setMsg()
     setBusy(true)
@@ -1068,8 +1155,13 @@ function ContainerCard() {
         fallback={
           <>
             <p class="muted" style={{ "font-size": "12.5px" }}>
-              On Umbrel the limits come from the app's docker-compose.yml and can't be changed from here. To change them, add this to
-              the app's docker-compose.yml under the server service (it is replaced when the app updates), then restart the app:
+              <Show
+                when={onDockerHost(s())}
+                fallback="The limits come from the app's docker-compose.yml and can't be changed from here. To change them, add this to the app's docker-compose.yml under the server service (it is replaced when the app updates), then restart the app:"
+              >
+                The limits can't be changed from here. To change them, set these in clank's <span class="mono">.env</span> on the server, then run{" "}
+                <span class="mono">./clank.sh</span> or <span class="mono">docker compose up -d</span> again:
+              </Show>
             </p>
             <pre class="mono" style={{ "font-size": "12px", "user-select": "all" }}>{snippet()}</pre>
             <button class="btn" onClick={() => navigator.clipboard?.writeText(snippet()).then(() => app.toast("Copied"))}>Copy</button>

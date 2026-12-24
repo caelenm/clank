@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { app, CHATS, errorText, surfaceOf, WORKSPACE } from "../lib/state"
 import { gateway, opencode } from "../lib/api"
+import { voiceOn } from "../lib/voice"
 import { breakdownLine } from "../lib/breakdown"
 import { costLine, formatCost, formatTokens, lastResponse, slug, sourceLabel } from "../lib/format"
 import { exportMarkdown } from "../lib/export"
@@ -641,7 +642,7 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
             }}
             aria-label="Message"
           />
-          <Show when={app.settings() && app.settings()!.stt.provider !== "off"}>
+          <Show when={voiceOn(app.settings(), "stt")}>
             <button class={`icon-btn ${recording() ? "globe on" : ""} ${micBlocked() ? "blocked" : ""}`} title={micBlocked() ? "The microphone needs HTTPS" : recording() ? "Stop and transcribe" : "Dictate"} onClick={toggleMic}>
               <Icon name="mic" />
             </button>

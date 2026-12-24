@@ -1,6 +1,6 @@
 # clank for Windows
 
-clank runs in Docker on Windows exactly as it does on Umbrel: the same four containers, the same
+clank runs in Docker on Windows exactly as it does everywhere else: the same four containers, the same
 sandbox. You use it through its own app window. Installing sets up everything, Docker Desktop included.
 
 ## Install

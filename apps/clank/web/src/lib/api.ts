@@ -59,6 +59,8 @@ export type Remote = {
   commitEmail: string
   hasToken: boolean
 }
+/** `password`: left out keeps the saved one, "" removes it. */
+export type SocksInput = { enabled?: boolean; host: string; port: number; username: string; password?: string }
 export type EgressMode = "off" | "registries" | "on"
 export type Settings = {
   internet: boolean
@@ -68,6 +70,8 @@ export type Settings = {
   endpointLocal?: boolean
   searchLocal?: boolean
   localServices: { host: string; port: number }[]
+  /** The SOCKS5 proxy the agent's public web traffic goes through. */
+  socks?: { enabled: boolean; host: string; port: number; username: string; hasPassword: boolean }
   /** The offline library (Kiwix) behind the /kiwix and /wiki skills. */
   kiwix: { url: string; publicUrl: string }
   registries: string[]
@@ -97,11 +101,13 @@ export type Settings = {
   sandbox: string[]
   resources: { memory: string; cpus: string; pids: string; editable?: boolean }
   workspace: string
+  /** False while the optional speech container is missing: built-in voice can't run yet. */
+  speechInstalled?: boolean
   tts?: { provider: "off" | "builtin" | "external"; voice: string; speed: number; baseURL: string; model: string; externalVoice: string; hasKey: boolean }
   personalization?: { name: string; avatar?: string; useMemories: boolean; agentMemories: boolean }
   subagents?: { enabled: boolean; max: number; model: string; explore?: string; reviewer?: string }
   search?: { provider: "builtin" | "searxng"; searxngURL: string; chosen?: boolean }
-  /** The Windows or Mac app (local sign-in instead of Umbrel's). */
+  /** The Windows or Mac app (clank signs you in itself). */
   desktop?: boolean
   /** Which one (names the computer in Settings → Folders). */
   hostOS?: "windows" | "mac" | "linux"
@@ -371,6 +377,8 @@ export const gateway = {
   setInternet: (on: boolean) => call<Settings>("PUT", "/internet", { on }),
   setEgress: (mode: EgressMode) => call<Settings>("PUT", "/egress", { mode }),
   setOffline: (on: boolean) => call<Settings>("PUT", "/offline", { on }),
+  setSocks: (s: SocksInput) => call<Settings>("PUT", "/socks", s),
+  testSocks: (s: SocksInput) => call<{ ok: true; site: string; ms: number }>("POST", "/socks/test", s),
   setLocalServices: (services: { host: string; port: number }[]) => call<Settings>("PUT", "/local-services", { services }),
   setKiwix: (k: { url?: string; publicUrl?: string }) => call<Settings>("PUT", "/kiwix", k),
   /** Auto mode is recorded by the gateway (the agent can edit a session's metadata, not this). */

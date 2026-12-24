@@ -959,16 +959,16 @@ export function present(articles, { query, question, note, ambiguous, others, pu
 // The lookup
 
 /**
- * Why the library can't be used, for the model to pass on. On Umbrel, apps reach each other by
+ * Why the library can't be used, for the model to pass on. Apps on one Docker network reach each other by
  * container name and the container's own port (Kiwix: 8080); the port in the browser's address
- * (e.g. umbrel.local:8096) is the host's and doesn't work between containers.
+ * (e.g. 192.168.1.10:8096) is the host's and doesn't work between containers.
  */
 export function setupError(base, detail) {
   let hint = ""
   try {
     const u = new URL(base)
     if (u.hostname.includes("_") && u.port && u.port !== "8080")
-      hint = " " + u.hostname + " is an Umbrel container: other apps reach it on the container's own port, which is 8080 for the Kiwix app, not the " + u.port + " in your browser's address bar. The Kiwix URL should probably be http://" + u.hostname + ":8080."
+      hint = " " + u.hostname + " is a container: other apps reach it on the container's own port, which is 8080 for the Kiwix app, not the " + u.port + " in your browser's address bar. The Kiwix URL should probably be http://" + u.hostname + ":8080."
   } catch {}
   return (
     "The offline library could not be reached at " + base + (detail ? " (" + detail + ")" : "") + "." + hint +
@@ -996,7 +996,7 @@ const noSource = (books, source) => {
   return (
     "The offline library has no " + name + " book" +
     (books.length ? " (it has: " + books.map((b) => b.title).slice(0, 8).join("; ") + ")" : "") +
-    ". Tell the user to add " + name + " in the Kiwix app on their Umbrel. Do not call the tool again."
+    ". Tell the user to add " + name + " on their Kiwix server. Do not call the tool again."
   )
 }
 

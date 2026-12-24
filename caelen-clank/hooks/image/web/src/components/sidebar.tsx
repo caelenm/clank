@@ -197,7 +197,7 @@ export function Sidebar(props: { onNavigate?: () => void }) {
         <button class="icon-btn" style={{ padding: 0 }} title="Personalization" onClick={() => openSettings("personalization")}>
           <Avatar />
         </button>
-        <span style={{ flex: 1, overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>{app.settings()?.personalization?.name?.trim() || "Umbrel"}</span>
+        <span style={{ flex: 1, overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>{app.settings()?.personalization?.name?.trim() || "clank"}</span>
         <span class={`conn ${app.connection.status()}`} title={app.connection.error() ?? app.connection.status()}>
           <i /> {app.connection.status() === "connected" ? "Live" : app.connection.status() === "connecting" ? "Connecting" : "Reconnecting"}
         </span>

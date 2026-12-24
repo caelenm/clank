@@ -397,12 +397,12 @@ const shell = (command) => tool(`return await tools.shell({command: ${JSON.strin
   const offlinePage = await (async () => {
     try {
       await p5.reload({ waitUntil: "domcontentloaded" })
-      return await p5.getByText("can't reach your Umbrel").waitFor({ timeout: 15000 }).then(() => true, () => false)
+      return await p5.getByText("can't reach its server").waitFor({ timeout: 15000 }).then(() => true, () => false)
     } catch {
       return false
     }
   })()
-  check(offlinePage, "opened with the Umbrel unreachable, it says so instead of a browser error")
+  check(offlinePage, "opened with the server unreachable, it says so instead of a browser error")
   if (SHOTS && offlinePage) await p5.screenshot({ path: `${SHOTS}/e2e-12-offline.png` })
   await app.setOffline(false)
   await app.close()

@@ -1,6 +1,6 @@
 # clank for Linux
 
-clank runs in Docker on Linux exactly as it does on Umbrel, Windows and a Mac: the same four
+clank runs in Docker on Linux exactly as it does everywhere else: the same four
 containers, the same sandbox. You use it through its own app window, opened from your app menu.
 Installing sets up everything, Docker included.
 

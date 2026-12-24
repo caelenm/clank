@@ -12,7 +12,7 @@ reach anything else. Models are folders under /models that the gateway downloade
 (a `.complete` file marks a finished download). Nothing is loaded until a request needs it, and a
 model left idle for CLANK_SPEECH_IDLE_MIN minutes is unloaded again.
 
-sherpa-onnx runs the models, on an NVIDIA GPU when Umbrel gave clank one (CUDA; x86-64 images),
+sherpa-onnx runs the models, on an NVIDIA GPU when clank was given one (CUDA; x86-64 images),
 otherwise on the CPU. Speech-to-text: NVIDIA Parakeet TDT 0.6B v3 (int8), or Whisper large-v3-turbo
 (full precision, for GPUs). Text-to-speech: Kokoro-82M v1.0, int8 or full precision. Of the
 downloaded models, the GPU uses the larger ones and the CPU the int8 ones. ffmpeg decodes whatever
@@ -78,7 +78,7 @@ def log(*args):
 
 
 def gpu_name():
-    """The NVIDIA GPU this container can use (Umbrel's GPU permission adds it), or None."""
+    """The NVIDIA GPU this container can use (added at start by the host), or None."""
     if os.environ.get("CLANK_SPEECH_PROVIDER") == "cpu" or not os.path.exists("/dev/nvidiactl"):
         return None
     try:

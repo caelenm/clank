@@ -1,6 +1,6 @@
 # clank for Mac
 
-clank runs in Docker on a Mac exactly as it does on Umbrel and Windows: the same four containers,
+clank runs in Docker on a Mac exactly as it does everywhere else: the same four containers,
 the same sandbox. You use it through its own app window. Installing sets up everything, Docker
 Desktop included.
 

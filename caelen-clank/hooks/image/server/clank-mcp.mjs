@@ -363,6 +363,7 @@ function envStatus() {
     sandbox:
       "No DNS: every connection goes through the HTTP proxy in HTTPS_PROXY (git over SSH, raw sockets and tools that ignore the proxy can't connect; use HTTPS remotes). " +
       "Read-only system: write only under /workspace, /tmp, /home/oc, /config and /opt/packages. No root, no capabilities (no strace, ptrace or low ports).",
+    ...(status.socks ? { socksProxy: "On: public web traffic goes through the user's SOCKS5 proxy. If every site fails with 502 or 503, that proxy may be down: tell the user." } : {}),
     howTo: "Missing toolchain: pack_request. Host refused with 403: egress_request, or ask the user to change Internet in Settings. Language versions pinned by the repo: mise is installed (mise install).",
   }
 }

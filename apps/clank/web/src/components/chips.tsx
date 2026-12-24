@@ -21,7 +21,7 @@ export async function toggleInternet() {
   const ok = await confirm({
     title: on ? "Turn internet on?" : "Turn internet off?",
     body: on
-      ? "Commands the agent runs will be able to reach any public website on ports 80 and 443 (package registries, APIs, downloads). Your LAN, the Umbrel and other apps stay closed."
+      ? "Commands the agent runs will be able to reach any public website on ports 80 and 443 (package registries, APIs, downloads). Your LAN, the machine clank runs on and other apps stay closed."
       : "The agent will reach only the model endpoint and your git hosts.",
     ok: on ? "Turn on" : "Turn off",
   })
@@ -152,7 +152,7 @@ export function Chips(props: { sessionID?: string; chat?: boolean }) {
   const searchOn = () => (session() ? (session() as any).agent !== "chat_offline" : app.prefs.chatSearch)
   const searchNote = () => {
     const st = app.settings()
-    if (st?.search?.provider === "searxng") return "Search with your SearXNG"
+    if (st?.search?.provider === "searxng") return st.internet ? "Search with your SearXNG" : "Search with your SearXNG (opening the pages it finds needs Internet on, or your OK for each site)"
     return st?.internet ? "Search the web" : "Search the web (needs Internet on in Settings, or your SearXNG)"
   }
   const offline = () => Boolean(app.settings()?.offline)

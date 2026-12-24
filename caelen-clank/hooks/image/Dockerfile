@@ -67,7 +67,13 @@ EXPOSE 8080
 CMD ["node", "/app/gateway.mjs"]
 
 # ---------------------------------------------------------------------------------------------
-# egress: Squid as uid 1000. Rules come from /etc/clank-egress (written by the gateway).
+# egress: Squid as uid 1000, and clank-socks for the SOCKS5 setting. Rules come from
+# /etc/clank-egress (written by the gateway).
+FROM ${GO_IMAGE} AS socks
+WORKDIR /src
+COPY egress/socks/ ./
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags='-s -w' -o /clank-socks .
+
 FROM ${UBUNTU_IMAGE} AS egress
 COPY build/apt-install.sh /usr/local/sbin/apt-install
 RUN --mount=type=secret,id=extra_ca,required=false apt-install squid ca-certificates \
@@ -77,6 +83,7 @@ RUN --mount=type=secret,id=extra_ca,required=false apt-install squid ca-certific
 COPY egress/squid.conf /etc/squid/clank.conf
 COPY egress/default-rules.conf /etc/squid/clank-default-rules.conf
 COPY egress/entrypoint.sh /usr/local/bin/clank-egress
+COPY --from=socks /clank-socks /usr/local/bin/clank-socks
 RUN chmod 0755 /usr/local/bin/clank-egress
 USER 1000:1000
 EXPOSE 3128
@@ -105,7 +112,7 @@ RUN (userdel -r ubuntu 2>/dev/null || true) \
     && test -z "$(find / -xdev -perm /6000 -type f)"
 USER 1000:1000
 # The CUDA libraries from the nvidia-* wheels (x86-64); the driver's own libcuda comes from the
-# NVIDIA container runtime when Umbrel grants clank the GPU.
+# NVIDIA container runtime when clank is given the GPU.
 ENV LD_LIBRARY_PATH=/opt/speech/venv/lib/python3.12/site-packages/nvidia/cuda_runtime/lib:/opt/speech/venv/lib/python3.12/site-packages/nvidia/cublas/lib:/opt/speech/venv/lib/python3.12/site-packages/nvidia/cudnn/lib:/opt/speech/venv/lib/python3.12/site-packages/nvidia/cufft/lib:/opt/speech/venv/lib/python3.12/site-packages/nvidia/curand/lib:/opt/speech/venv/lib/python3.12/site-packages/nvidia/cuda_nvrtc/lib:/opt/speech/venv/lib/python3.12/site-packages/nvidia/nvjitlink/lib
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 CLANK_SPEECH_MODELS=/models PORT=8000
 EXPOSE 8000

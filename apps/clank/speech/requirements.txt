@@ -1,6 +1,6 @@
 # Pinned with hashes for Linux x86_64 and arm64, Python 3.12 (Ubuntu 24.04). Regenerate when bumping.
 # x86-64 gets sherpa-onnx's CUDA 12 / cuDNN 9 build (it also runs on the CPU) and NVIDIA's CUDA
-# runtime libraries, so the speech models use a GPU when Umbrel grants one. arm64 stays on the CPU
+# runtime libraries, so the speech models use a GPU when clank is given one. arm64 stays on the CPU
 # build: sherpa-onnx publishes no CUDA 12 build for it.
 numpy==2.5.5 \
     --hash=sha256:a0750f2156d53446caca85663d0b65d67214e1664b9050454a731ea1418d176a \
