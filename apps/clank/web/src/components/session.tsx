@@ -1,11 +1,12 @@
 import { pollVisible } from "../lib/poll"
-import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
 import type { SessionMessageInfo } from "@opencode/client"
 import { app, errorText, isIncognitoSession, sessionTitle, surfaceOf } from "../lib/state"
 import { IncognitoBanner, IncognitoToggle } from "./incognito"
 import { gateway, opencode, type Branches, type CiWatch } from "../lib/api"
 import { handleCopyClick, highlightWithin, renderMarkdown } from "../lib/markdown"
-import { repoName, worktreeName } from "../lib/format"
+import { compactionNote, compactionText, paused, summaryMarkdown, work } from "../lib/context"
+import { formatTokens, repoName, worktreeName } from "../lib/format"
 import { Icon } from "./icons"
 import { confirm } from "./ui"
 import { Diff, ToolBlock, type FileDiff, type ToolPart } from "./tools"
@@ -130,6 +131,30 @@ const replyText = (msg: { content?: { type: string; text?: string }[] }) =>
       .join("\n\n"),
   )
 
+/** Under a reply that ended because the agent took too many steps: what the request has used, and Continue. */
+function PauseCard(props: { sessionID: string }) {
+  // The chat holds the newest messages only; the count is of the whole request.
+  const [done] = createResource(() => props.sessionID, async (sessionID) => {
+    const rows: unknown[] = []
+    let cursor: string | undefined
+    for (let page = 0; page < 6; page++) {
+      const next = await opencode.message.list({ sessionID, order: "desc", limit: "200", cursor } as never) as unknown as { data: { type: string }[]; cursor?: { next?: string } }
+      rows.unshift(...next.data.toReversed())
+      cursor = next.cursor?.next
+      if (!cursor || next.data.some((m) => m.type === "user")) return work(rows)
+    }
+    return work(rows)
+  })
+  const share = () => Math.round((100 * done()!.cached) / Math.max(1, done()!.input))
+  return (
+    <div class="row pause-card">
+      <Show when={!done.error && done()}>{(d) => <span class="muted">{d().steps} steps · {formatTokens(d().input)} input tokens{d().cached ? ` (${share()}% cached)` : ""}</span>}</Show>
+      <button class="btn small primary" onClick={() => void app.data.session.prompt({ sessionID: props.sessionID, text: "continue" } as never).catch((e: unknown) => app.toast(errorText(e), true))}>Continue</button>
+      <span class="muted">or say what to do differently</span>
+    </div>
+  )
+}
+
 /** The messages of one session. Used for the main view and, compactly, inside subagent blocks. */
 export function Transcript(props: { sessionID: string; nested?: boolean; onRetry?: () => void; onEdit?: (messageID: string) => void; onRewind?: (messageID: string, files: boolean) => void; onRestore?: () => void }) {
   onMount(() => {
@@ -160,6 +185,7 @@ export function Transcript(props: { sessionID: string; nested?: boolean; onRetry
       app.navigate("/s/" + encodeURIComponent(child.id))
     } catch (e) { app.toast(errorText(e), true) }
   }
+  const modelName = (ref: { providerID: string; id: string }) => app.settings()?.endpoints.find((e) => e.providerID === ref.providerID)?.models.find((m) => m.id === ref.id)?.name || ref.id
   const running = () => app.data.session.status(props.sessionID) === "running"
   const lastAssistant = createMemo(() => messages().findLast((m) => m.type === "assistant")?.id)
   // opencode's client puts a sent prompt into the transcript under its inbox id while it is still
@@ -229,8 +255,8 @@ export function Transcript(props: { sessionID: string; nested?: boolean; onRetry
                       </Switch>
                     )}
                   </For>
-                  <Show when={!props.nested && !running() && lastAssistant() === msg.id && /stopped: this prompt reached its input limit/i.test(replyText(msg) ?? "")}>
-                    <button class="btn small primary" onClick={() => void app.data.session.prompt({ sessionID: props.sessionID, text: "continue" } as never).catch((e: unknown) => app.toast(errorText(e), true))}>Continue with a new input budget</button>
+                  <Show when={!props.nested && !running() && lastAssistant() === msg.id && paused(messages(), app.settings()?.compaction?.pauseAfter ?? 0)}>
+                    <PauseCard sessionID={props.sessionID} />
                   </Show>
                   <Show when={msg.error && msg.error.type !== "aborted"}>
                     <ErrorCard message={redact(describeModelError(msg.error as any, (msg as any).model?.id ?? (msg as any).modelID))} onRetry={props.nested ? undefined : props.onRetry} />
@@ -261,7 +287,17 @@ export function Transcript(props: { sessionID: string; nested?: boolean; onRetry
             }}
           </Match>
           <Match when={m.type === "compaction" && m}>
-            {(c) => <div class="muted" style={{ "font-size": "13px", margin: "10px 0" }}>— Context compacted {(c() as any).status === "running" ? "…" : ""} —</div>}
+            {(c) => (
+              <div class="muted compaction">
+                <Show when={(c() as any).status === "completed" && (c() as any).summary} fallback={compactionText(c() as any, modelName)}>
+                  <details>
+                    <summary>{compactionText(c() as any, modelName)}</summary>
+                    <Markdown text={summaryMarkdown((c() as any).summary)} />
+                  </details>
+                </Show>
+                <Show when={compactionNote(c() as any)}>{(note) => <div>{note()}</div>}</Show>
+              </div>
+            )}
           </Match>
           <Match when={m.type === "shell" && m}>
             {(s) => (
@@ -439,7 +475,6 @@ export function SessionView(props: { id: string }) {
   // Rewind: keep this message and its reply, undo everything after it. Both are staged: the next
   // send makes them final, Restore (or /redo) undoes them.
   async function stageRevert(messageID: string, files = true) {
-    void gateway.cancelCompaction(props.id).catch(() => {})
     await opencode.session.revert.stage({ sessionID: props.id, messageID, files } as never)
     await app.data.session.sync(props.id).catch(() => {})
   }

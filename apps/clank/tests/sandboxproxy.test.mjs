@@ -138,3 +138,49 @@ test("the proxy adds the key, drops the sandbox's own, streams, and refuses othe
     upstream.close()
   }
 })
+
+test("small model adaptation keeps required tools, full schemas and user text", async () => {
+  const { adaptLocalRequest } = await import("../gateway/sandboxproxy.mjs")
+  const model = { id: "small", context:4096 }
+  const endpoint = {hosting:"self", models:[model]}
+  const payload = { model:"small", tools:[{type:"function",function:{name:"read"}}], messages:[{role:"user",content:"check"}] }
+  const first = structuredClone(payload)
+  assert.equal(adaptLocalRequest(endpoint, first),true)
+  assert.equal(first.parallel_tool_calls,false)
+  assert.deepEqual(first.tools,payload.tools)
+  assert.deepEqual(first.messages.at(-1),payload.messages[0])
+  model.tools=false
+  assert.equal(adaptLocalRequest(endpoint,{...payload,tool_choice:"required"}),false)
+  assert.equal(adaptLocalRequest(endpoint,payload),true)
+  assert.equal(payload.tools,undefined)
+  // A model with a big window is adapted too when its endpoint is held to a small context limit.
+  const big = { hosting: "self", models: [{ id: "small", context: 131072 }], context: { limit: 16384 } }
+  assert.equal(adaptLocalRequest(big, structuredClone(first)), true)
+  assert.equal(adaptLocalRequest({ ...big, context: { limit: 64000 } }, structuredClone(first)), false)
+})
+
+test("a summary for another service is masked on the way out; one that can't be read is refused", async () => {
+  const seen = []
+  const upstream = await listen((req, res) => {
+    let body = ""
+    req.on("data", (c) => (body += c))
+    req.on("end", () => (seen.push({ body, mark: req.headers["x-clank-outside-summary"] }), res.end("{}")))
+  })
+  const settings = { endpoints: () => [{ id: "clank", providerID: "clank", hosting: "remote", baseURL: `http://127.0.0.1:${upstream.address().port}/v1` }], remote: () => undefined, apiKey: () => "", token: () => "" }
+  const proxy = createSandboxProxy({ port: 0, settings, fromServer: async () => true, log: {} })
+  const at = `http://127.0.0.1:${await proxy.start()}/llm/clank/chat/completions`
+  const send = (body, headers = {}) => fetch(at, { method: "POST", headers: { "content-type": "application/json", ...headers }, body })
+  const chat = JSON.stringify({ model: "m", messages: [{ role: "user", content: "mysql --password=hunter2 db" }] })
+  try {
+    // The chat's own requests keep what the model has to use.
+    await send(chat)
+    assert.equal(seen[0].body, chat)
+    await send(chat, { "x-clank-outside-summary": "1" })
+    assert.deepEqual([seen[1].body.includes("hunter2"), seen[1].body.includes("--password=[redacted]"), seen[1].mark], [false, true, undefined])
+    assert.equal((await send("{ not json hunter2", { "x-clank-outside-summary": "1" })).status, 400)
+    assert.equal(seen.length, 2)
+  } finally {
+    proxy.close()
+    upstream.close()
+  }
+})

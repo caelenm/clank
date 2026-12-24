@@ -132,7 +132,7 @@ export function createUsage({ stateDir, now = () => Date.now(), log = console })
 
   return {
     /** One model call's usage. `local`: a self-hosted endpoint. `breakdown`: where its input went. */
-    record({ providerID, model, local = false, usage, breakdown, savings, session, firstByte, firstToken, role = "primary", elapsed = 0, queue = 0 }) {
+    record({ providerID, model, local = false, usage, breakdown, session, firstByte, firstToken, elapsed = 0 }) {
       if (!usage) return
       const at = now()
       const day = dayOf(at)
@@ -143,34 +143,23 @@ export function createUsage({ stateDir, now = () => Date.now(), log = console })
         if (data.days.length > DAYS) data.days.splice(0, data.days.length - DAYS)
       }
       today.calls ??= []
-      let row = today.calls.find(r => r.providerID === providerID && r.model === model && r.role === role && r.session === session)
+      let row = today.calls.find(r => r.providerID === providerID && r.model === model && (r.role ?? "primary") === "primary" && r.session === session)
       if (!row && today.calls.length < 256) {
-        row = { providerID, model, role, session, local, input: 0, output: 0, requests: 0, avoided: 0, wait: 0, elapsed: 0, queue: 0 }
+        row = { providerID, model, session, local, input: 0, output: 0, cached: 0, requests: 0, elapsed: 0 }
         today.calls.push(row)
       }
       if (row) {
         row.input += usage.input
         row.output += usage.output
+        row.cached = (row.cached ?? 0) + usage.cached
         row.requests++
-        row.avoided += savings?.avoided ?? 0
-        row.trimmed = (row.trimmed ?? 0) + (savings?.trimmed ?? 0)
-        row.wait += savings?.wait ?? 0
-        if (savings?.reason) row.reason = savings.reason
-        else if (savings?.checkpoints) delete row.reason
-        if (savings?.estimatedUSD !== undefined) row.estimatedUSD = (row.estimatedUSD ?? 0) + savings.estimatedUSD
         row.elapsed += elapsed
-        row.queue += queue
         if (Number.isFinite(firstToken)) {
           row.firstToken = (row.firstToken ?? 0) + firstToken
           row.timed = (row.timed ?? 0) + 1
         }
         if (Number.isFinite(firstByte)) row.firstByte = (row.firstByte ?? 0) + firstByte
         if (usage.cost !== undefined) row.cost = (row.cost ?? 0) + usage.cost
-      }
-      if (role === "compactor") {
-        if (!local) today.remoteHelperInput = (today.remoteHelperInput ?? 0) + usage.input
-        save()
-        return
       }
       if (local) {
         today.local.input += usage.input
@@ -187,10 +176,10 @@ export function createUsage({ stateDir, now = () => Date.now(), log = console })
           for (const k of FIXED_KEYS) if (breakdown[k] !== undefined) today.breakdown[k] = (today.breakdown[k] ?? 0) + breakdown[k]
         }
       }
-      data.last = { at, providerID, model, local, ...usage, ...(savings && { savings }), ...(breakdown ? { breakdown } : {}) }
-      // The reader's calls (efficiency mode) come between a paid endpoint's: its last one is kept too.
+      data.last = { at, providerID, model, local, ...usage, ...(breakdown ? { breakdown } : {}) }
+      // A self-hosted call can come between a paid endpoint's: its last one is kept too.
       if (!local) data.lastRemote = data.last
-      // Only the agent's own steps carry tools; titles, summaries and the reader's calls don't.
+      // Only the agent's own steps carry tools; titles and summaries don't.
       if (breakdown && breakdown.tools + breakdown.mcp > 0) data.lastAgent = data.last
       save()
     },
@@ -213,7 +202,6 @@ export function createUsage({ stateDir, now = () => Date.now(), log = console })
         const total = calls.get(key)
         if (!total) calls.set(key, { ...row })
         else {
-          total.reason = row.reason
           for (const [k, v] of Object.entries(row)) if (typeof v === "number") total[k] = (total[k] ?? 0) + v
         }
       }
@@ -226,7 +214,6 @@ export function createUsage({ stateDir, now = () => Date.now(), log = console })
         : undefined
       return {
         calls: [...calls.values()],
-        remoteInputIncludingHelpers: week.input + data.days.filter(d => d.day >= start).reduce((n, d) => n + (d.remoteHelperInput ?? 0), 0),
         today: sum(data.days.filter((d) => d.day === today)),
         week: { ...week, since: start, ...(breakdown ? { breakdown } : {}) },
         weeklyCap,
