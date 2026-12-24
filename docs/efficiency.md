@@ -1,51 +1,62 @@
-# Managing context
+# Long conversations
 
-Open **Settings → Model endpoints** and choose the endpoint that runs your task.
+Every step an agent takes (a read, a command, an edit) sends the whole conversation to the model again. Left alone, a long task costs more with each step and in the end no longer fits the model's window. **Settings → Model endpoints** decides what Clank does about it, for each endpoint.
 
-- **Self-hosted** models always trim in batches to keep the prompt prefix stable. The local profile limits the working window. No summarizer runs for local requests.
-- **Remote** models default to **Trim only**. Use **Request target** to set the working window. From 10–95%, the percentage applies to the smaller of 64,000 tokens and the model window. At 25% a million-token model targets 16,000 tokens per call. The default is 50%. Choose 100% to use the full window. Clank uses 24,000 tokens for unknown windows and a minimum target of 8,000 where supported. Protected instructions and tool definitions can exceed this target. Lowering the slider cannot eliminate fixed overhead.
+| Setting | Choices | Default |
+| --- | --- | --- |
+| At the limit | Summarize the conversation, or trim old tool output | Summarize for remote endpoints, trim for self-hosted ones |
+| Summarize with | The chat's own model, or any model you have set up | The chat's own model |
+| Context limit | 16,000 to 1,000,000 tokens per request | 64,000 |
 
-The slider controls individual requests. Clank no longer pauses a task after 300,000 cumulative input tokens. Long runs can cost more. Check **Settings → Usage** for primary and helper calls.
+One more setting holds for every endpoint: **Pause after this many steps** (100). When a single message sets off that many, the agent stops, says where it is and waits for you to continue. 0 turns it off.
 
-## Optional summaries for remote endpoints
+## Summarizing
 
-1. Configure a self-hosted model or refresh model metadata for a remote endpoint publishing zero rates. For OpenRouter use a specific model ending in `:free`. Clank requests zero-price routing without provider fallback. Stored metadata can go stale.
-2. On the primary remote endpoint choose **Trim + summarize**. Picking a summarizer turns it on; for one on someone else's service Clank asks first. It receives task excerpts, earlier replies and tool results, potentially including private code. Masking cannot identify every secret.
-3. Save and start a new remote session. If an address changes later, or after an upgrade, the setting says that it stopped and offers to turn it back on. A remote helper requires verifiable history on the same remote endpoint. Mixed, forked, incognito and unverifiable sessions fall back to trimming. Offline mode blocks remote helpers.
+At the limit the summarizer reads the whole conversation and records the goal, your requirements, decisions, the state of the work, the next step and the files that matter. The chat goes on from:
 
-Near 80% of the target the gateway can submit one batch of up to four older results from one task. It skips diagnostic output and keeps the latest tool result. Summaries run in the background and become available on subsequent requests. Clank skips rejected batches for five minutes. At 16 tokens per second a 128-token summary takes about eight seconds plus prompt processing. Local helpers yield to primary work on the same device group.
+- that summary, up to about 4,000 tokens
+- your own messages, word for word, up to about 6,000 tokens. The first and the newest stay when they don't all fit.
+- the latest work, about 12,000 tokens, as the tool calls and results it was. A very long result is shortened, with a note that says so.
 
-Only outgoing requests change. Original history remains available through `context_recall`. The gateway keeps up to 256 notes in memory and can store notes with hashed keys for verified regular sessions in `summary-cache.json` for 24 hours. Notes may outlive a deleted conversation.
+Those sizes are for a 64,000 limit and scale with it. The next summary updates the last one. The chat shows a line where it happened, with the model that did it; click it to read the summary. Your full history stays in the chat, and the agent can search it with `context_recall`. `/compact` summarizes right away.
 
-## Large-window regression test
+If the summarizer fails, the chat's own model does it. If that fails too, older steps are cut to a list of what was done and the work goes on. The line in the chat says so.
 
-Patch 0014 replays 71 synthetic coding steps with 7,700 fixed tokens on a one-million-token model at 25%. Estimated total input fell from 8,436,853 to 897,231 tokens. The test checks tool pairing and the latest result at every step. It does not measure live invoices, answer quality or helper performance.
+**Privacy.** The summarizer sees whole conversations, code and command output included. Picking a model on someone else's service asks you first. On the way there Clank masks the passwords, keys and tokens it recognises and leaves out pictures, your saved memories and instruction files. Masking can miss a secret. A chat that has replies from another endpoint, such as one that began on your own hardware, stays with its own model. So does an incognito chat, and every chat while the service has a new address you haven't agreed to or fully offline mode is on.
 
-## Historical replay benchmark for the previous savings modes
+**Size.** A summarizer that holds less than the context limit can't read a whole conversation, so the oldest parts are cut first. Settings warns about that and offers a limit that fits.
 
-The fixture in patch 0012 uses the actual patched trimmer, a synthetic file-reading loop, 2,500 tokens of fixed overhead and a 24,000-token budget. The disabled column counts full history without simulating provider compaction. The v0.4.32 column uses the original budget policy. No helper calls, provider invoices, model answers or task quality are simulated by this table.
+**Cost.** A summarizer is billed like any other model and shows under its own name in **Settings → Usage**. The chat's own model can read most of the conversation from the provider's prompt cache; another model reads it at full price, once per summary.
 
-| Steps | Untrimmed | v0.4.32 | Background | High | Max |
-|---:|---:|---:|---:|---:|---:|
-| 1 | 6,456 | 6,456 | 6,456 | 6,456 | 6,456 |
-| 40 | 3,393,376 | 572,556 | 572,556 | 470,390 | 344,980 |
-| 80 | 13,291,484 | 1,227,044 | 1,227,044 | 1,018,836 | 712,905 |
+**Why real steps.** opencode puts the latest work into the summary as text. On 2026-12-23 the moment after a real summary was replayed on qwen4 (56B, Ollama), with one file of six still to read. This counts how often the model went straight to that file:
 
-### Local helper experiment
+| What it was given | Right next step |
+|---|---:|
+| The whole conversation, no summary | 12 of 12 |
+| Summary, latest work as text | 5 of 10 |
+| Same summary, latest work as real steps | 12 of 12 |
 
-Run `node apps/clank/dev/bench-helper.mjs` for a simulated helper. For real inference, set `CLANK_BENCH_URL` to a local OpenAI-compatible base ending in `/v1`, set `CLANK_BENCH_MODEL`, then add `--local`. This sends only a synthetic file listing with one relevant constant to the specified server. The primary is simulated by default. Add `--local --answer` to evaluate a one-line edit on the same local server after the helper completes. The test requires an exact answer and never executes the generated text. This isolates helper quality from the normal same-device scheduling policy. The default rate is a hypothetical USD 1 per million input tokens with free output. Set `CLANK_BENCH_USD_PER_MILLION` to simulate another rate. Savings compare two primary requests to two uncompressed requests and assume no helper charge. A second request follows helper completion to measure reuse.
+With text it mostly read files again. Twice in about 20 tries, counting a variant with clearer notes, it made up the value it had not read yet. This is one model at one moment of one task.
 
-On 2026-12-13 the Ollama qwen4:latest test retained src/cache.ts:42, CACHE_LIMIT, 256 and the exact test failure in all modes. Local Qwen helpers on port 11434 use zero temperature and disabled reasoning. Earlier trials exhausted the 128-token limit with reasoning enabled.
+## Trimming
 
-| Mode | Estimated first / repeat primary tokens | Reported helper in / out | Helper duration | Intentional wait |
-| --- | --- | --- | --- | --- |
-| Disabled or 0.4.32 | 1978 / 1978 | 0 / 0 | 0 | 0 |
-| Background | 1978 / 270 | 1861 / 86 | 8255 ms | 0 |
-| High | 1978 / 270 | 1861 / 86 | 2800 ms | 0 |
-| Max | 270 / 270 | 1861 / 86 | 2746 ms | 2746 ms |
+Trimming calls no model. Old file contents and command output make way for one line each, the oldest steps are left out, and a short ledger lists the files touched and the last commands. It happens rarely and in big cuts, so the start of the prompt stays the same between them and the server's prompt cache is reused. The agent forgets more than with a summary.
 
-A second run with `--local --answer` asked Qwen to double the constant. All five modes returned `src/cache.ts:42 CACHE_LIMIT = 512`. The local primary reported 1,808 input tokens without substitution and 164 with a cached note. At the hypothetical rate above, that is $0.001808 and $0.000164 respectively for the final answer. Each helper used 1,861 input and 86 output tokens. Total local computation increased for a single reuse. First-token latency ranged from 113 ms on a warm prompt to 22.65 seconds on the first request. These sequential runs share caches.
+## Choosing a limit
 
-High and Max reused 1857 cached prompt tokens on the local server. The task fit below High's blocking threshold. These results isolate helper substitution and do not predict complete coding-task costs or accuracy.
+A lower limit costs less per step. A higher one lets the agent see more of its own work, so it repeats itself less. A model with a smaller window uses that window instead, and one whose window is unknown is treated as 32,000 tokens.
 
-Usage combines OpenCode's message-token difference with the gateway's estimated replacement savings for eligible efficiency requests. The gateway removes the internal estimate header before forwarding. Large requests that bypass buffering and older usage records can lack the OpenCode component. These estimates exclude changes to tool schemas and fixed instructions. Calls without provider usage data cannot contribute to reported totals.
+This table replays one request of 600 made-up steps (about 640,000 tokens of history, 8,000 fixed). *Whole results* is how many tool results the model still sees in full, on average.
+
+| | Whole results | Uncached input | All input |
+|---|---:|---:|---:|
+| 0.4.36 default (trimmed every few steps, to 32k) | 7 | 2.1M | 16.2M |
+| Trim at 64k (128k model) | 31 | 1.2M | 27.8M |
+| Summarize at 64k | 29 | 0.8M | 25.0M |
+| Summarize at 100k | 46 | 0.7M | 35.7M |
+
+The trim rows run Clank's trimmer; the summarize rows model it and leave out the summaries' own cost (0.9M tokens read at 64k). Nothing here measures answer quality, a real provider's cache or a real bill. Where cached input is cheap, summarizing at 64k costs less than 0.4.36 did. On a plan that counts all input the same, it costs more per step and pays off only by needing fewer steps.
+
+## Coming from 0.4.36
+
+The percentage slider, savings levels, Trim + summarize, local context profiles and device groups are gone. Remote endpoints now summarize with the chat's own model. A slider you had moved keeps its size: 25% becomes 16,000 tokens (the least allowed), 75% becomes 48,000 and 100% the largest window among the endpoint's models. The old default of 50% becomes the new default, 64,000. A summarizer on your own hardware is kept; one on another service has to be picked again, because it now reads whole conversations. Self-hosted endpoints keep trimming: *Lightweight*, *Balanced* and *High throughput* became limits of 16,384, 32,768 and 131,072 tokens, and *Automatic* became 64,000.

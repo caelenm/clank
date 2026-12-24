@@ -1,5 +1,6 @@
 // Unit tests for the gateway's pure parts: node --test apps/clank/tests/gateway.test.mjs
 import test from "node:test"
+import { createSearch } from "../gateway/search.mjs"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
@@ -726,98 +727,14 @@ test("features: settings validate, SearXNG joins the allowlist, the limit file f
   assert.equal(JSON.parse(subagentLimitFile({ enabled: false, max: 3 })).max, 0)
 })
 
-test("compaction: settings validate, and the summary model is the cheapest that fits", async () => {
-  const { normalizeCompaction, compactionModel } = await import("../gateway/features.mjs")
-  assert.deepEqual(defaults().compaction, { auto: true, percent: 90, model: "", strategy: "auto", budget: 24000, promptBudget: 300000, reader: "" })
-  const current = defaults().compaction
-  assert.deepEqual(normalizeCompaction({}, current), current)
-  assert.equal(normalizeCompaction({ auto: false }, current).auto, false)
-  for (const ok of [50, 99, "75"]) assert.equal(normalizeCompaction({ percent: ok }, current).percent, Number(ok))
-  for (const bad of [49, 100, 0, 89.5, "x", null]) assert.throws(() => normalizeCompaction({ percent: bad }, current), /50% to 99%/)
-  const models = [{ id: "big", ratesSource: "endpoint", rates: { input: 3, output: 15 } }, { id: "small", ratesSource: "endpoint", rates: { input: 0.2, output: 0.8 } }]
-  assert.equal(normalizeCompaction({ model: "small" }, current, models).model, "small")
-  assert.equal(normalizeCompaction({ model: "" }, current, models).model, "")
-  assert.throws(() => normalizeCompaction({ model: "gone" }, current, models), /Pick a model/)
-
-  const endpoint = {
-    models: [
-      { id: "expensive", context: 200000, ratesSource: "endpoint", rates: { input: 5, output: 20 } },
-      { id: "cheap", context: 128000, ratesSource: "endpoint", rates: { input: 0.3, output: 1 } },
-      { id: "mid", context: 200000, ratesSource: "endpoint", rates: { input: 1, output: 3 } },
-    ],
-    smallModel: "mid",
-    defaultModel: "expensive",
-  }
-  assert.equal(compactionModel(endpoint), "cheap")
-  // No rates: the small model, then the default one.
-  assert.equal(compactionModel({ models: [{ id: "a" }, { id: "b" }], smallModel: "b", defaultModel: "a" }), "b")
-  assert.equal(compactionModel({ models: [{ id: "a" }, { id: "b" }], defaultModel: "a" }), "a")
-  assert.equal(compactionModel({ models: [] }), "")
-  // An unknown window is no reason to skip the cheapest.
-  assert.equal(compactionModel({ models: [{ id: "unknown" }, { id: "contextful", context: 200000 }] }), "unknown")
-  // Under 60k: the next cheapest whose window fits the summary request.
-  assert.equal(
-    compactionModel({ models: [{ id: "tiny", context: 32000, ratesSource: "endpoint", rates: { input: 0.1 } }, { id: "ok", context: 128000, ratesSource: "endpoint", rates: { input: 0.5 } }] }),
-    "ok",
-  )
-  // Nothing known to fit: the cheapest stays.
-  assert.equal(compactionModel({ models: [{ id: "tiny", context: 32000, ratesSource: "endpoint", rates: { input: 0.1 } }, { id: "unknown" }] }), "tiny")
-})
-
-test("features: compaction writes opencode's compaction block and the summary model", async () => {
+test("features: opencode's compaction is on; clank's old summary model goes, another provider's stays", async () => {
   const { featureConfig } = await import("../gateway/features.mjs")
-  const models = [{ id: "cheap", context: 128000, ratesSource: "endpoint", rates: { input: 0.3 } }, { id: "big", context: 200000, ratesSource: "endpoint", rates: { input: 3 } }]
-  const base = { subagents: { enabled: false, max: 4, model: "" }, search: { provider: "builtin", searxngURL: "" }, providerID: "clank", endpoint: { models, smallModel: "", defaultModel: "" } }
-  const on = featureConfig({}, { ...base, compaction: { auto: true, percent: 90, model: "" } })
-  assert.deepEqual(on.compaction, { auto: true, buffer: "10%", keep: { tokens: 20000 } })
-  assert.equal(on.agents.compaction.model, "clank/cheap")
-  assert.deepEqual(on.agents.compaction, { model: "clank/cheap" })
-  const picked = featureConfig({ compaction: { background: true } }, { ...base, compaction: { auto: true, percent: 80, model: "big" } })
-  assert.deepEqual(picked.compaction, { background: true, auto: true, buffer: "20%", keep: { tokens: 20000 } })
-  assert.equal(picked.agents.compaction.model, "clank/big")
-  // Off: auto false, and the rest of opencode's compaction settings stay as they are.
-  const off = featureConfig(on, { ...base, compaction: { auto: false, percent: 90, model: "" } })
-  assert.equal(off.compaction.auto, false)
-  assert.equal(off.compaction.buffer, "10%")
-  assert.deepEqual(off.compaction.keep, { tokens: 20000 })
-  // A model set by hand in Permissions is left alone; clank's own pick is taken back.
-  const theirs = featureConfig({ agents: { compaction: { model: "other/gpt-4o" } } }, { ...base, compaction: { auto: true, percent: 90, model: "" } })
-  assert.equal(theirs.agents.compaction.model, "other/gpt-4o")
-  const gone = featureConfig({ agents: { compaction: { model: "clank/cheap" } } }, { ...base, endpoint: { models: [] }, compaction: { auto: true, percent: 90, model: "" } })
-  assert.equal(gone.agents.compaction, undefined)
-})
-
-test("settings: compaction is saved and reaches opencode.json", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-compaction-"))
-  const s = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, log: {} })
-  s.setEndpoint({
-    baseURL: "http://ollama:11434/v1",
-    models: [{ id: "big", context: 200000 }, { id: "mid", context: 128000 }],
-    defaultModel: "big",
-    smallModel: "mid",
-  })
-  const read = () => JSON.parse(fs.readFileSync(s.files.opencodeFile, "utf8"))
-  assert.equal(read().compaction.buffer, "10%")
-  assert.equal(read().agents.compaction.model, "clank/mid", "no rates: the small model")
-  s.setEndpoint({
-    baseURL: "http://ollama:11434/v1",
-    models: [
-      { id: "big", context: 200000, ratesSource: "endpoint", rates: { input: 3, output: 15 } },
-      { id: "small", context: 128000, ratesSource: "endpoint", rates: { input: 0.4, output: 1 } },
-    ],
-    defaultModel: "big",
-  })
-  assert.equal(read().agents.compaction.model, "clank/small", "automatic: the cheapest by input rate")
-  s.setCompaction({ percent: 80, model: "big" })
-  assert.deepEqual(s.get().compaction, { auto: true, percent: 80, model: "big", strategy: "auto", budget: 24000, promptBudget: 300000, reader: "" })
-  assert.equal(read().compaction.buffer, "20%")
-  assert.deepEqual(read().compaction.keep, { tokens: 20000 })
-  assert.equal(read().agents.compaction.model, "clank/big")
-  s.setCompaction({ auto: false, model: "" })
-  assert.equal(read().compaction.auto, false)
-  assert.equal(read().agents.compaction.model, "clank/small")
-  assert.throws(() => s.setCompaction({ model: "gone" }), /Pick a model/)
-  assert.equal(JSON.parse(fs.readFileSync(`${dir}/state/settings.json`, "utf8")).compaction.auto, false)
+  const base = { subagents: { enabled: false, max: 4, model: "" }, search: { provider: "builtin", searxngURL: "" }, providerID: "clank", endpoint: { models: [] } }
+  const on = featureConfig({ compaction: { background: true, auto: false } }, base)
+  assert.deepEqual(on.compaction, { background: true, auto: true, buffer: "10%", keep: { tokens: 20000 } })
+  assert.equal(on.agents?.compaction, undefined)
+  assert.equal(featureConfig({ agents: { compaction: { model: "clank/cheap" } } }, base).agents?.compaction, undefined)
+  assert.equal(featureConfig({ agents: { compaction: { model: "other/gpt-4o" } } }, base).agents.compaction.model, "other/gpt-4o")
 })
 
 test("skills: the built-in Compact plugin matches its SKILL.md and can't be removed", async () => {
@@ -1519,7 +1436,7 @@ test("settings: a separate default chat model is saved, follows its endpoint, an
   assert.equal(again.get().chatModel, "clank/gemma")
 })
 
-test("settings: an older settings.json without chatModel or a context strategy loads with their defaults", () => {
+test("settings: an older settings.json without chatModel or context settings loads with their defaults", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-oldsettings-"))
   fs.mkdirSync(`${dir}/state`, { recursive: true })
   fs.writeFileSync(
@@ -1529,102 +1446,29 @@ test("settings: an older settings.json without chatModel or a context strategy l
   const s = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, log: {} })
   assert.equal(s.get().chatModel, "")
   assert.equal(s.get().defaultModel, "clank/qwen")
-  assert.deepEqual(s.get().compaction, { auto: true, percent: 80, model: "", strategy: "auto", budget: 24000, promptBudget: 300000, reader: "" })
+  assert.deepEqual(s.get().compaction, { pauseAfter: 100 })
+  assert.deepEqual(s.get().endpoint.context, { mode: "trim", limit: 64000, summarizer: "", summarizerURL: "" })
 })
 
-test("compaction strategy: validated, and the server's file lists only self-hosted endpoints", async () => {
-  const { normalizeCompaction, contextTrimFile } = await import("../gateway/features.mjs")
-  const current = defaults().compaction
-  for (const ok of ["auto", "trim", "summarize"]) assert.equal(normalizeCompaction({ strategy: ok }, current).strategy, ok)
-  for (const bad of ["", "fast", null, 1]) assert.throws(() => normalizeCompaction({ strategy: bad }, current), /auto, trim or summarize/)
-  const endpoints = [
-    { providerID: "clank", endpoint: { baseURL: "http://umbrel.local:11434/v1" } },
-    { providerID: "clank-or", endpoint: { baseURL: "https://openrouter.ai/api/v1" } },
-    { providerID: "clank-box", endpoint: { baseURL: "https://gpu.example.com/v1", hosting: "self" } },
-    { providerID: "clank-lan", endpoint: { baseURL: "http://192.168.1.9:1234/v1", hosting: "remote" } },
-    { providerID: "clank-empty", endpoint: { baseURL: "" } },
-  ]
-  assert.deepEqual(JSON.parse(contextTrimFile({ strategy: "trim" }, endpoints)), { strategy: "trim", local: ["clank", "clank-box"], budget: 24000, promptBudget: 300000, efficient: [], replay: {} })
-  assert.equal(JSON.parse(contextTrimFile({}, [])).strategy, "auto")
-
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-trimfile-"))
+test("reasoning replay: kept per model of a remote endpoint, asked again at a new address", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-replay-"))
   const s = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, log: {} })
-  s.setEndpoints({ endpoints: [{ name: "Ollama", baseURL: "http://ollama:11434/v1", models: [{ id: "qwen" }] }, { id: "or", name: "OR", baseURL: "https://openrouter.ai/api/v1", models: [{ id: "x" }] }] })
-  const read = () => JSON.parse(fs.readFileSync(`${dir}/config/clank/context.json`, "utf8"))
-  assert.deepEqual(read(), { strategy: "auto", local: ["clank"], budget: 24000, promptBudget: 300000, efficient: [], replay: {} })
-  s.setCompaction({ strategy: "summarize" })
-  assert.deepEqual(read(), { strategy: "summarize", local: ["clank"], budget: 24000, promptBudget: 300000, efficient: [], replay: {} })
-})
-
-test("input budgets: validated, 0 turns one off, and the server's file carries them", async () => {
-  const { normalizeCompaction, contextTrimFile } = await import("../gateway/features.mjs")
-  const current = defaults().compaction
-  assert.equal(current.budget, 24000)
-  assert.equal(current.promptBudget, 300000)
-  for (const ok of [0, 8000, 48000, "32000", 1000000]) assert.equal(normalizeCompaction({ budget: ok }, current).budget, Number(ok))
-  for (const bad of [7999, 1000001, -1, 24000.5, "lots", null]) assert.throws(() => normalizeCompaction({ budget: bad }, current), /Input per request/)
-  for (const ok of [0, 20000, 300000, 20000000]) assert.equal(normalizeCompaction({ promptBudget: ok }, current).promptBudget, ok)
-  for (const bad of [19999, 20000001, -5, "x"]) assert.throws(() => normalizeCompaction({ promptBudget: bad }, current), /Input per prompt/)
-  assert.deepEqual(JSON.parse(contextTrimFile({ strategy: "auto", budget: 0, promptBudget: 0 }, [])), { strategy: "auto", local: [], budget: 0, promptBudget: 0, efficient: [], replay: {} })
-  // Settings saved before the budgets existed get the defaults.
-  assert.equal(JSON.parse(contextTrimFile({ strategy: "auto" }, [])).budget, 24000)
-
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-budget-"))
-  const s = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, log: {} })
-  s.setCompaction({ budget: 32000, promptBudget: 0 })
-  const file = JSON.parse(fs.readFileSync(`${dir}/config/clank/context.json`, "utf8"))
-  assert.equal(file.budget, 32000)
-  assert.equal(file.promptBudget, 0)
-})
-
-test("efficiency mode: per endpoint, off by default; the server's file names its endpoints, their replay and the reader", async () => {
-  const { contextTrimFile, readerModel } = await import("../gateway/features.mjs")
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-efficiency-"))
-  const s = createSettings({ stateDir: `${dir}/state`, configDir: `${dir}/config`, egressDir: `${dir}/egress`, sandboxUrl: "http://clank-gateway:8090", log: {} })
-  const read = () => JSON.parse(fs.readFileSync(`${dir}/config/clank/context.json`, "utf8"))
-  const opencode = () => JSON.parse(fs.readFileSync(`${dir}/config/opencode/opencode.json`, "utf8"))
-  const limit = () => JSON.parse(fs.readFileSync(`${dir}/config/clank/subagents.json`, "utf8")).max
-  const endpoints = [
-    { name: "Paid", baseURL: "https://api.example.com/v1", models: [{ id: "deepseek-v4", context: 393216 }, { id: "glm" }] },
-    { id: "box", name: "Box", baseURL: "http://ollama:11434/v1", models: [{ id: "qwen-coder", context: 32768 }] },
-  ]
-  s.setEndpoints({ endpoints })
-  assert.equal(s.endpoints()[0].efficiency, false)
-  assert.deepEqual(read().efficient, [])
-  // Turned on: the endpoint is named; no replay until the gateway asked.
-  s.setEndpoints({ endpoints: [{ ...endpoints[0], id: "clank", efficiency: true }, endpoints[1]] })
-  assert.deepEqual(read().efficient, ["clank"])
-  assert.deepEqual(read().replay, {})
-  // Per model: each answers for itself.
+  const read = () => JSON.parse(fs.readFileSync(`${dir}/config/clank/context.json`, "utf8")).replay
+  const paid = { id: "clank", name: "Paid", baseURL: "https://api.example.com/v1", models: [{ id: "deepseek-v4", context: 393216 }, { id: "glm" }] }
+  const box = { id: "box", name: "Box", baseURL: "http://ollama:11434/v1", models: [{ id: "qwen" }] }
+  s.setEndpoints({ endpoints: [paid, box] })
+  assert.deepEqual(read(), {})
   s.setReplay("clank", "deepseek-v4", { mode: "placeholder", reason: "the endpoint refused empty" })
   s.setReplay("clank", "glm", { mode: "empty", reason: "the endpoint took it" })
-  assert.deepEqual(read().replay, { "clank/deepseek-v4": "placeholder", "clank/glm": "empty" })
-  assert.equal(s.endpoints()[0].replay["deepseek-v4"].mode, "placeholder")
+  s.setReplay("box", "qwen", { mode: "empty" })
+  assert.deepEqual(read(), { "clank/deepseek-v4": "placeholder", "clank/glm": "empty" }, "a self-hosted model gets its reasoning back whole")
   assert.throws(() => s.setReplay("clank", "glm", { mode: "lots" }), /empty, placeholder or full/)
   assert.throws(() => s.setReplay("clank", "nope", { mode: "full" }), /No such model/)
   assert.throws(() => s.setReplay("nope", "glm", { mode: "full" }), /No such endpoint/)
-  // Saving the endpoint again (efficiency not sent) keeps both; a model that goes takes its answer; a new URL asks again.
-  s.setEndpoints({ endpoints: [{ ...endpoints[0], id: "clank", models: [{ id: "deepseek-v4", context: 393216 }] }, endpoints[1]] })
-  assert.equal(s.endpoints()[0].efficiency, true)
+  s.setEndpoints({ endpoints: [{ ...paid, models: [{ id: "deepseek-v4", context: 393216 }] }, box] })
   assert.deepEqual(Object.keys(s.endpoints()[0].replay), ["deepseek-v4"])
-  s.setEndpoints({ endpoints: [{ ...endpoints[0], id: "clank", baseURL: "https://api2.example.com/v1" }, endpoints[1]] })
+  s.setEndpoints({ endpoints: [{ ...paid, baseURL: "https://api2.example.com/v1" }, box] })
   assert.equal(s.endpoints()[0].replay, undefined)
-  // The reader: a self-hosted endpoint's model only.
-  assert.throws(() => s.setCompaction({ reader: "clank/deepseek-v4" }), /self-hosted/)
-  assert.equal(read().reader, undefined)
-  assert.equal(limit(), 0)
-  s.setCompaction({ reader: "clank-box/qwen-coder" })
-  assert.deepEqual(read().reader, { baseURL: "http://clank-gateway:8090/llm/clank-box", model: "qwen-coder", context: 32768 })
-  assert.equal(opencode().agents.explore.model, "clank-box/qwen-coder")
-  assert.equal(limit(), 2, "explore may run with subagents off")
-  // Turned off: everything as before, the reader too.
-  s.setEndpoints({ endpoints: [{ ...endpoints[0], id: "clank", efficiency: false }, endpoints[1]] })
-  assert.deepEqual(read().efficient, [])
-  assert.equal(read().reader, undefined)
-  assert.equal(opencode().agents?.explore, undefined)
-  assert.equal(limit(), 0)
-  assert.equal(readerModel({ reader: "clank-box/qwen-coder" }, []), undefined)
-  assert.deepEqual(JSON.parse(contextTrimFile({}, [{ providerID: "x", endpoint: { baseURL: "", efficiency: true } }])).efficient, [])
 })
 
 test("settings: a runtime window from the endpoint shrinks a stored context, never grows it", () => {
@@ -1943,7 +1787,7 @@ test("a skill that requires a connector says what's missing until it's set up", 
   assert.equal(s.list().find((p) => p.id === "pm").skills[1].needs, undefined, "a skill without requires is as it was")
 })
 
-test("Code agents: 0.4.31's denies of the rarely needed clank tools are taken back (efficiency mode drops them per request); explore runs on the reader", async () => {
+test("Code agents: 0.4.31's denies of the rarely needed clank tools are taken back, and so is explore running with subagents off", async () => {
   const { featureConfig, CODE_DROPPED } = await import("../gateway/features.mjs")
   const deny = (action) => ({ action, resource: "*", effect: "deny" })
   const base = {
@@ -1962,23 +1806,71 @@ test("Code agents: 0.4.31's denies of the rarely needed clank tools are taken ba
   assert.deepEqual(featureConfig(once, opts), once)
   assert.ok(!CODE_DROPPED.includes("clank_share_file") && !CODE_DROPPED.includes("clank_env_status") && !CODE_DROPPED.includes("clank_file_outline"))
 
-  // With a reader (efficiency mode), explore runs on it, allowed even with subagents off; general stays denied.
-  const reader = { ref: "clank-ollama/qwen-coder", providerID: "clank-ollama", model: "qwen-coder", baseURL: "http://x/llm/clank-ollama", context: 32768 }
-  const withReader = featureConfig(base, { ...opts, reader })
-  assert.equal(withReader.agents.explore.model, "clank-ollama/qwen-coder")
-  assert.equal(withReader.agents.general, undefined)
-  assert.deepEqual(
-    withReader.permissions.filter((r) => r.action === "subagent"),
-    [deny("subagent"), { action: "subagent", resource: "explore", effect: "allow" }],
-  )
-  assert.deepEqual(featureConfig(withReader, { ...opts, reader }), withReader)
-  // Turned off again: the allow and the model go.
-  const off = featureConfig(withReader, opts)
-  assert.deepEqual(off.permissions.filter((r) => r.action === "subagent"), [deny("subagent")])
-  assert.equal(off.agents.explore, undefined)
-  // Subagents on with their own model: general keeps it, explore takes the reader.
-  const on = featureConfig(base, { ...opts, subagents: { enabled: true, model: "clank/big" }, reader, refs: ["clank/big"] })
+  // 0.4.31 to 0.4.36 allowed explore on a self-hosted reader with subagents off: the allow goes.
+  const before = { ...base, permissions: [deny("subagent"), { action: "subagent", resource: "explore", effect: "allow" }] }
+  assert.deepEqual(featureConfig(before, opts).permissions.filter((r) => r.action === "subagent"), [deny("subagent")])
+  const on = featureConfig(base, { ...opts, subagents: { enabled: true, model: "clank/big" }, refs: ["clank/big"] })
   assert.equal(on.agents.general.model, "clank/big")
-  assert.equal(on.agents.explore.model, "clank-ollama/qwen-coder")
   assert.ok(!(on.permissions ?? []).some((r) => r.action === "subagent"))
+})
+
+test("search returns the newest 50 in stable order without loading older history", async () => {
+  const data = Array.from({ length: 200 }, (_, i) => ({ id: String(i), time: { updated: Math.floor(i / 2) } }))
+  let active = 0, peak = 0, reads = 0
+  const search = createSearch({
+    async request(method, path) {
+      if (path === "/api/session") return { data }
+      reads++
+      peak = Math.max(peak, ++active)
+      await new Promise(resolve => setImmediate(resolve))
+      active--
+      return { data: [{ type: "user", text: "A.LITERAL" }] }
+    },
+  })
+  const { results } = await search(" .literal ")
+  assert.deepEqual(results.map(r => r.id), data.slice().sort((a,b) => b.time.updated - a.time.updated).slice(0,50).map(s => s.id))
+  assert.ok(peak > 1 && peak <= 6)
+  assert.ok(reads >= 50 && reads <= 55)
+  await search(".literal")
+  assert.ok(reads <= 55)
+})
+
+test("search checks privacy across pages, shares reads, follows message cursors and invalidates edits", async () => {
+  const child = { id: "child", parentID: "secret", time: { updated: 2 } }
+  const visible = { id: "visible", time: { updated: 1 } }
+  let reads = 0
+  const search = createSearch({
+    async request(method, path, { query }) {
+      if (path === "/api/session") return query.cursor
+        ? { data: [{ id: "secret", metadata: { clankIncognito: true } }] }
+        : { data: [visible, ...Array(199).fill(child)], cursor: { next: "two" } }
+      assert.equal(path, "/api/session/visible/message")
+      reads++
+      if (!query.cursor) return { data: Array(200).fill({ text: "other" }), cursor: { next: "more" } }
+      return { data: [{ type: "assistant", content: [{ type: "text", text: "Hi    there" }] }] }
+    },
+  })
+  const [a,b] = await Promise.all([search("HI"), search("there")])
+  assert.deepEqual(a, b)
+  assert.equal(a.results[0].snippet, "Hi there")
+  assert.equal(reads, 2)
+  visible.time.updated++
+  await search("there")
+  assert.equal(reads, 4)
+})
+
+test("search retries failed reads and stops scheduling work on disconnect", async () => {
+  let reads = 0
+  const search = createSearch({
+    async request(method, path) {
+      if (path === "/api/session") return { data: Array.from({length: 20}, (_, id) => ({ id, time: { updated: id } })) }
+      if (++reads === 1) throw new Error("offline")
+      return { data: [{ text: "ok" }] }
+    },
+  })
+  await assert.rejects(search("ok"), /offline/)
+  await search("ok", () => reads > 6)
+  assert.equal(reads, 7)
+  assert.equal((await search("ok")).results.length, 20)
+  assert.equal(reads, 21)
 })

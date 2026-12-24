@@ -2,9 +2,10 @@
 // their output in the transcript, the Terminal panel, a Markdown export, a text file preview, the
 // cards built from a repo's config, and the gateway's own warnings.
 //
-// The model is not filtered. It is the one that has to use a credential the user gave it, so the
-// conversation it sees keeps the plain text; the copies the user, the logs and an export can reach
-// do not. That is why this runs in the web UI and here, never on the wire to the endpoint.
+// The chat's model is not filtered. It is the one that has to use a credential the user gave it, so
+// the conversation it sees keeps the plain text; the copies the user, the logs and an export can
+// reach do not. The one exception on the wire is a summary written by a model on another service
+// (`redactChat`): it only has to describe the work, never to use a credential.
 //
 // Keep the block below in step with web/src/lib/redact.ts: tests/redact.test.mjs compares them.
 
@@ -54,4 +55,56 @@ const SHAPES = [
 /** True when a text looks like it carries a token, a key or a password. */
 export function looksSecret(text) {
   return typeof text === "string" && SHAPES.some((re) => re.test(text))
+}
+
+const SECRET_KEY = /password|passwd|secret|token|api[_-]?key|access[_-]?key|authorization|private[_-]?key/i
+// Cut-off keys and tokens, which the display rules let through: here a false alarm costs nothing.
+const CUT_OFF = [
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*$/, "[redacted private key]"],
+  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.?/g, "eyJ[redacted]"],
+]
+const strict = (text) => CUT_OFF.reduce((out, [re, to]) => out.replace(re, to), redact(text))
+
+function walk(value, key = "") {
+  if (typeof value === "string") {
+    // {"token": "abc123def"}: only the name says what it is. A number of tokens is not a secret.
+    if (SECRET_KEY.test(key) && /[A-Za-z]/.test(value) && /^\S{6,}$/.test(value)) return MASK
+    return strict(value)
+  }
+  if (Array.isArray(value)) return value.map((item) => walk(item, key))
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, k)]))
+  return value
+}
+
+/** A tool call's arguments, JSON in a string: masked inside, so it still parses. */
+function redactArguments(text) {
+  try {
+    return JSON.stringify(walk(JSON.parse(text)))
+  } catch {
+    return strict(text)
+  }
+}
+
+/**
+ * A chat completions request with every secret we can recognise masked and its pictures left out
+ * (nothing here can look inside one). Message structure and tool call ids stay as they were.
+ */
+export function redactChat(body) {
+  const content = (value) =>
+    typeof value === "string"
+      ? strict(value)
+      : Array.isArray(value)
+        ? value.map((part) => (part?.type === "text" ? { ...part, text: strict(part.text) } : { type: "text", text: "[attachment left out]" }))
+        : value
+  const messages = (Array.isArray(body?.messages) ? body.messages : []).map((m) => ({
+    ...m,
+    ...(m.content !== undefined ? { content: content(m.content) } : {}),
+    ...(typeof m.reasoning_content === "string" ? { reasoning_content: strict(m.reasoning_content) } : {}),
+    ...(typeof m.reasoning === "string" ? { reasoning: strict(m.reasoning) } : {}),
+    ...(Array.isArray(m.tool_calls)
+      ? { tool_calls: m.tool_calls.map((c) => ({ ...c, function: { ...c.function, arguments: redactArguments(String(c.function?.arguments ?? "")) } })) }
+      : {}),
+  }))
+  for (const m of messages) delete m.reasoning_details
+  return { ...body, messages }
 }

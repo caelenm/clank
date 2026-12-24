@@ -50,9 +50,6 @@ export async function modelInfo(list, { get, base, maxProbes = 40 }) {
     if (Number(m.top_provider?.max_completion_tokens) > 0) x.output = Number(m.top_provider.max_completion_tokens)
     const p = m.pricing
     if (p && (p.prompt !== undefined || p.completion !== undefined)) {
-      // Missing, malformed or variable prices must not become an automatic free classification.
-      if (![p.prompt, p.completion].every(v => (typeof v === "number" || typeof v === "string" && v.trim()) && Number.isFinite(Number(v)) && Number(v) >= 0)
-        || [p.request, p.internal_reasoning].some(v => v !== undefined && Number(v) !== 0)) x.helperPriceUncertain = true
       x.rates = { input: perMillion(p.prompt), output: perMillion(p.completion), cacheRead: perMillion(p.input_cache_read), cacheWrite: perMillion(p.input_cache_write) }
       x.ratesSource = "endpoint"
     }
