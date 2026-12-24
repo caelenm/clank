@@ -101,11 +101,13 @@ export type Settings = {
   sandbox: string[]
   resources: { memory: string; cpus: string; pids: string; editable?: boolean }
   workspace: string
+  /** False while the optional speech container is missing: built-in voice can't run yet. */
+  speechInstalled?: boolean
   tts?: { provider: "off" | "builtin" | "external"; voice: string; speed: number; baseURL: string; model: string; externalVoice: string; hasKey: boolean }
   personalization?: { name: string; avatar?: string; useMemories: boolean; agentMemories: boolean }
   subagents?: { enabled: boolean; max: number; model: string; explore?: string; reviewer?: string }
   search?: { provider: "builtin" | "searxng"; searxngURL: string; chosen?: boolean }
-  /** The Windows or Mac app (local sign-in instead of Umbrel's). */
+  /** The Windows or Mac app (clank signs you in itself). */
   desktop?: boolean
   /** Which one (names the computer in Settings → Folders). */
   hostOS?: "windows" | "mac" | "linux"

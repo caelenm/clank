@@ -1,5 +1,5 @@
 #!/bin/bash
-# Prints the sandbox's state to the app log on every start (Umbrel has no shell, but its
+# Prints the sandbox's state to the app log on every start (some hosts, like Umbrel, have no shell, but their
 # Troubleshoot page shows these lines). Never fails the start.
 say() { printf 'CLANK-SELFCHECK: %s\n' "$*"; }
 

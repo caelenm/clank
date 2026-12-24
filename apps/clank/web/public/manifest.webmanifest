@@ -2,7 +2,7 @@
   "id": "/",
   "name": "clank",
   "short_name": "clank",
-  "description": "A coding agent in your browser, sandboxed on your Umbrel.",
+  "description": "A coding agent in your browser, sandboxed on your own server.",
   "lang": "en",
   "dir": "ltr",
   "start_url": "/",

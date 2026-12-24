@@ -112,7 +112,7 @@ RUN (userdel -r ubuntu 2>/dev/null || true) \
     && test -z "$(find / -xdev -perm /6000 -type f)"
 USER 1000:1000
 # The CUDA libraries from the nvidia-* wheels (x86-64); the driver's own libcuda comes from the
-# NVIDIA container runtime when Umbrel grants clank the GPU.
+# NVIDIA container runtime when clank is given the GPU.
 ENV LD_LIBRARY_PATH=/opt/speech/venv/lib/python3.12/site-packages/nvidia/cuda_runtime/lib:/opt/speech/venv/lib/python3.12/site-packages/nvidia/cublas/lib:/opt/speech/venv/lib/python3.12/site-packages/nvidia/cudnn/lib:/opt/speech/venv/lib/python3.12/site-packages/nvidia/cufft/lib:/opt/speech/venv/lib/python3.12/site-packages/nvidia/curand/lib:/opt/speech/venv/lib/python3.12/site-packages/nvidia/cuda_nvrtc/lib:/opt/speech/venv/lib/python3.12/site-packages/nvidia/nvjitlink/lib
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 CLANK_SPEECH_MODELS=/models PORT=8000
 EXPOSE 8000

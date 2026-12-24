@@ -97,7 +97,7 @@ test("a launch goes to the network, and only a failure falls back to the offline
   const offline = { request: w.request("/s/abc", "navigate") }
   const page = await w.run("fetch", offline)
   assert.equal(page.status, 200)
-  assert.match(await page.text(), /clank can't reach your Umbrel/)
+  assert.match(await page.text(), /clank can't reach its server/)
 })
 
 test("hashed assets are served from cache after the first fetch", async () => {

@@ -1,11 +1,11 @@
 ---
 name: kiwix
-description: Look up facts in the offline English Wikipedia on this Umbrel (Kiwix) with clank_kiwix_search; it reads the best article, or the top 3 when the first match is weak.
+description: Look up facts in the offline English Wikipedia on the user's own Kiwix server with clank_kiwix_search; it reads the best article, or the top 3 when the first match is weak.
 ---
 
 # Offline Wikipedia (Kiwix)
 
-Lookups read the English Wikipedia book loaded in the Kiwix app on the Umbrel, and nothing else in the library. Nothing goes to the web, so it works in fully offline mode (Settings → Internet & sandbox) and in Chat with Search off.
+Lookups read the English Wikipedia book loaded in the user's Kiwix server, and nothing else in the library. Nothing goes to the web, so it works in fully offline mode (Settings → Internet & sandbox) and in Chat with Search off.
 
 ## When to use it
 

@@ -152,7 +152,7 @@ export async function copyText(text: string) {
   try {
     await navigator.clipboard.writeText(text)
   } catch {
-    // http://umbrel.local is not a secure context, so the Clipboard API may be missing.
+    // Plain http on a LAN address is not a secure context, so the Clipboard API may be missing.
     const area = document.createElement("textarea")
     area.value = text
     area.style.position = "fixed"

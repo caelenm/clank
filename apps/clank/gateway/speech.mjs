@@ -16,7 +16,7 @@ export const SPEECH_MODELS = JSON.parse(fs.readFileSync(new URL("./speech-models
 
 /** What to say when a data folder belongs to root (an update that predates the pre-start hook). */
 export const notWritable = (dir) =>
-  `clank can't write to ${dir}: the folder belongs to root. Restart clank (its pre-start hook fixes this), or run in the Umbrel terminal: sudo chown 1000:1000 ~/umbrel/app-data/caelen-clank/data/${dir.split("/").filter(Boolean).at(-1)}`
+  `clank can't write to ${dir}: the folder belongs to root. Restart clank, which fixes this. If it comes back, see Settings → Doctor.`
 
 export function createSpeechModels({ dir, manifest = SPEECH_MODELS, baseUrl = "https://huggingface.co", log = console, fetchImpl = fetch }) {
   const jobs = new Map() // id -> { done, total, file, error, controller }
@@ -136,11 +136,20 @@ export function createSpeechModels({ dir, manifest = SPEECH_MODELS, baseUrl = "h
   }
 }
 
+/** Whether this install includes the speech container. The Windows, Mac, Linux and Docker installs
+ *  leave it out until it's asked for (compose profile `voice`); Umbrel, which has no profiles,
+ *  always has it. */
+export const speechInstalled = (profiles) => !profiles || profiles.split(",").some((p) => ["voice", "*"].includes(p.trim()))
+
 /** Calls to the speech container. */
-export function createSpeechClient({ url }) {
+export function createSpeechClient({ url, installed = true }) {
   async function call(pathname, init = {}, timeout = 180_000) {
+    if (!installed) throw Object.assign(new UserError("Local speech isn't installed yet. Settings → Voice says how to finish.", 503), { notInstalled: true })
     const res = await fetch(url.replace(/\/+$/, "") + pathname, { ...init, signal: AbortSignal.timeout(timeout) }).catch((e) => {
-      throw new UserError(`The speech service isn't reachable: ${e.cause?.code ?? e.message}`, 502)
+      const code = e.cause?.code ?? e.message
+      // No such name, or nothing listening: the container is stopped, not slow.
+      const down = ["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED"].includes(code)
+      throw new UserError(down ? `clank's speech container isn't running (${code}). Start clank again; if that doesn't help, its log says why.` : `The speech service isn't reachable: ${code}`, 502)
     })
     if (!res.ok) {
       const json = await res.json().catch(() => ({}))

@@ -969,6 +969,35 @@ test("doctor: the GPU row says what Umbrel granted, and never asks for a host co
   assert.match(none.detail, /No GPU/)
 })
 
+test("local speech that isn't installed says so, instead of a DNS error", async () => {
+  const http = await import("node:http")
+  const { createSpeechClient, speechInstalled } = await import("../gateway/speech.mjs")
+  const { runDoctor } = await import("../gateway/doctor.mjs")
+  assert.deepEqual(["core", "", undefined, "voice", "core,voice", "core, voice", "*", "invoice"].map(speechInstalled), [false, true, true, true, true, true, true, false])
+
+  const absent = createSpeechClient({ url: "http://clank-speech.invalid:8000", installed: false })
+  await assert.rejects(absent.speak({ text: "hi" }), (e) => e.status === 503 && /isn't installed yet/.test(e.message) && !/ENOTFOUND/.test(e.message))
+  // Installed, but nothing listens there
+  await assert.rejects(createSpeechClient({ url: "http://127.0.0.1:1" }).health(), (e) => e.status === 502)
+  const stopped = http.createServer()
+  await new Promise((r) => stopped.listen(0, "127.0.0.1", r))
+  const port = stopped.address().port
+  await new Promise((r) => stopped.close(r))
+  await assert.rejects(createSpeechClient({ url: `http://127.0.0.1:${port}` }).health(), /speech container isn't running \(ECONNREFUSED\)/)
+
+  const doctor = async (provider) =>
+    (await runDoctor({
+      settings: { get: () => ({ endpoint: { baseURL: "" }, egress: "off", stt: { provider: "off" }, tts: { provider } }) },
+      packs: { doctor: async () => [] },
+      speech: absent,
+      shell: async () => ({ exit: 0, output: "" }),
+    })).find((r) => r.id === "speech")
+  assert.deepEqual([(await doctor("off")).status, (await doctor("off")).fix], ["ok", undefined])
+  const on = await doctor("builtin")
+  assert.equal(on.status, "warn")
+  assert.equal(on.fix.page, "voice")
+})
+
 test("chat with Search off keeps the offline library, and still has no web", () => {
   const config = JSON.parse(fs.readFileSync(new URL("../server/etc-opencode/opencode.json", import.meta.url), "utf8"))
   // Last matching rule wins, as in opencode: the list starts with a deny-all.

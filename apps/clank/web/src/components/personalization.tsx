@@ -164,7 +164,7 @@ export function PersonalizationPage() {
             <button class="btn small" onClick={() => void setPrefs({ avatar: "" })}>Remove</button>
           </Show>
         </div>
-        <span class="hint">Stays on this Umbrel; it isn't sent to the model.</span>
+        <span class="hint">Stays on your own server; it isn't sent to the model.</span>
       </div>
       <div class="card">
         <div class="row" style={{ "justify-content": "space-between", "flex-wrap": "nowrap" }}>

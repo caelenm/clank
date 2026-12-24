@@ -239,7 +239,7 @@ export function allowlistParts(settings) {
   // Every model endpoint (Settings → Model endpoints), then every git remote.
   const all = [settings.endpoint, ...(settings.endpoints ?? [])].filter((e) => e?.baseURL)
   const endpoints = all.map((e) => e.baseURL)
-  // The kill switch keeps only self-hosted endpoints (Ollama on the LAN or on Umbrel).
+  // The kill switch keeps only self-hosted endpoints (Ollama on the LAN or this machine).
   const selfHosted = mergeEntries(all.filter((e) => endpointHosting(e) === "self").map((e) => hostEntry(e.baseURL)).filter(Boolean))
   const configured = [...endpoints, ...settings.remotes.map((r) => r.baseURL)].map(hostEntry).filter(Boolean)
   for (const host of settings.mcpHosts ?? []) configured.push({ host, port: 443 })
@@ -376,7 +376,7 @@ export function egressRules({ clients, allow, requested = [], internet, mode = i
   // service name and by port), and never clank's own containers (the gateway, egress itself).
   if (docker)
     lines.push(
-      "# Other Umbrel apps' containers (<app>_<service>_<n>), as web apps: never a tunnel to a port",
+      "# Other apps' containers (<app>_<service>_<n>), as web apps: never a tunnel to a port",
       "# other than 443, never their databases, Docker daemons or wallets; never clank's own.",
       "acl clank_self dstdom_regex -i ^caelen-clank_",
       "http_access deny clank_self",
@@ -390,9 +390,9 @@ export function egressRules({ clients, allow, requested = [], internet, mode = i
       ...(socks ? ["always_direct allow docker_apps"] : []),
     )
   // Everything below was not typed in by the user: never a tunnel to another port, and never a
-  // private address (LAN, the Umbrel host, other apps), whatever a host name resolves to.
+  // private address (LAN, the host, other apps), whatever a host name resolves to.
   lines.push(
-    "# Nothing below reaches a private address (LAN, Umbrel, other apps) or tunnels to a port other than 443.",
+    "# Nothing below reaches a private address (LAN, this machine, other apps) or tunnels to a port other than 443.",
     "http_access deny CONNECT !tls_port",
     "http_access deny private_dst",
   )
