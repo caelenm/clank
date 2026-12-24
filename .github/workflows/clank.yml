@@ -62,6 +62,10 @@ jobs:
         run: |
           docker run --rm -v "$PWD/apps/clank:/w" -w /w node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 \
             node --test tests/gateway.test.mjs tests/storage.test.mjs tests/kiwix.test.mjs tests/outline.test.mjs tests/usage.test.mjs tests/compact.test.mjs tests/efficiency.test.mjs tests/eval.test.mjs tests/browser-view.test.mjs tests/pwa.test.mjs tests/redact.test.mjs tests/localauth.test.mjs tests/sandboxproxy.test.mjs tests/mcp-isolation.test.mjs tests/mcp-oauth.test.mjs tests/import.test.mjs tests/htmlbundle.test.mjs tests/preview.test.mjs
+      - name: SOCKS5 forwarder
+        run: |
+          docker run --rm -v "$PWD/apps/clank/egress:/w:ro" -w /w/socks golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 \
+            sh -c 'go vet ./... && go test ./...'
       - name: Installer behavior without a registry
         run: bash apps/clank/tests/test-installer.sh
       - name: Windows launcher digest and rollback fixture
@@ -99,6 +103,8 @@ jobs:
           docker build --target gateway -t clank-gateway:local caelen-clank/hooks/image
           docker build --target speech -t clank-speech:local caelen-clank/hooks/image
           docker build --target server -t clank:local caelen-clank/hooks/image
+      - name: SOCKS5 proxy setting, with the real egress image
+        run: bash apps/clank/tests/test-socks.sh
       - name: Verify lean server and portable backup
         run: |
           docker build --target server-core -t clank-server-core:local caelen-clank/hooks/image

@@ -138,7 +138,7 @@ export function Chips(props: { sessionID?: string; chat?: boolean }) {
   const searchOn = () => (session() ? (session() as any).agent !== "chat_offline" : app.prefs.chatSearch)
   const searchNote = () => {
     const st = app.settings()
-    if (st?.search?.provider === "searxng") return "Search with your SearXNG"
+    if (st?.search?.provider === "searxng") return st.internet ? "Search with your SearXNG" : "Search with your SearXNG (opening the pages it finds needs Internet on, or your OK for each site)"
     return st?.internet ? "Search the web" : "Search the web (needs Internet on in Settings, or your SearXNG)"
   }
   const offline = () => Boolean(app.settings()?.offline)

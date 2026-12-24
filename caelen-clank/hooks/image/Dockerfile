@@ -67,7 +67,13 @@ EXPOSE 8080
 CMD ["node", "/app/gateway.mjs"]
 
 # ---------------------------------------------------------------------------------------------
-# egress: Squid as uid 1000. Rules come from /etc/clank-egress (written by the gateway).
+# egress: Squid as uid 1000, and clank-socks for the SOCKS5 setting. Rules come from
+# /etc/clank-egress (written by the gateway).
+FROM ${GO_IMAGE} AS socks
+WORKDIR /src
+COPY egress/socks/ ./
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags='-s -w' -o /clank-socks .
+
 FROM ${UBUNTU_IMAGE} AS egress
 COPY build/apt-install.sh /usr/local/sbin/apt-install
 RUN --mount=type=secret,id=extra_ca,required=false apt-install squid ca-certificates \
@@ -77,6 +83,7 @@ RUN --mount=type=secret,id=extra_ca,required=false apt-install squid ca-certific
 COPY egress/squid.conf /etc/squid/clank.conf
 COPY egress/default-rules.conf /etc/squid/clank-default-rules.conf
 COPY egress/entrypoint.sh /usr/local/bin/clank-egress
+COPY --from=socks /clank-socks /usr/local/bin/clank-socks
 RUN chmod 0755 /usr/local/bin/clank-egress
 USER 1000:1000
 EXPOSE 3128

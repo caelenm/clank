@@ -36,7 +36,8 @@ import { createRequests } from "./requests.mjs"
 import { detectProject } from "./detect.mjs"
 import { createMemories } from "./memories.mjs"
 import { sq } from "./server-api.mjs"
-import { installKillSwitch } from "./killswitch.mjs"
+import { KillSwitchError, installKillSwitch } from "./killswitch.mjs"
+import { normalizeSocks, testSocks } from "./socks.mjs"
 import { createIncognito, isIncognito } from "./incognito.mjs"
 import { createLocalAuth, hostAllowed, parseAllowedHosts, LOCKED_HTML, PAIR_HTML, PAIR_JS } from "./localauth.mjs"
 import { createFolders } from "./folders.mjs"
@@ -279,6 +280,7 @@ function publicSettings() {
     endpointLocal: isLocalHost(s.endpoint?.baseURL),
     searchLocal: s.search?.provider === "searxng" && isLocalHost(s.search?.searxngURL),
     localServices: s.localServices,
+    socks: { ...s.socks, hasPassword: Boolean(settings.socksPassword()) },
     kiwix: s.kiwix,
     registries: [...REGISTRIES, ...settings.packRegistries()],
     endpoint: s.endpoint,
@@ -612,6 +614,20 @@ route("PUT", /^\/clank\/api\/egress$/, async (req) => {
 route("PUT", /^\/clank\/api\/offline$/, async (req) => {
   settings.setOffline(Boolean((await readJson(req)).on))
   return publicSettings()
+})
+
+route("PUT", /^\/clank\/api\/socks$/, async (req) => {
+  settings.setSocks(await readJson(req))
+  return publicSettings()
+})
+// Tests what is typed. The saved password goes only to the saved proxy and username.
+route("POST", /^\/clank\/api\/socks\/test$/, async (req) => {
+  if (settings.get().offline) throw new KillSwitchError("the SOCKS5 proxy")
+  const input = await readJson(req)
+  const saved = settings.get().socks
+  const next = normalizeSocks({ ...input, enabled: true }, saved)
+  const same = next.host === saved.host && next.port === saved.port && next.username === saved.username
+  return testSocks({ ...next, password: typeof input.password === "string" ? input.password : same ? settings.socksPassword() : "" })
 })
 
 route("PUT", /^\/clank\/api\/local-services$/, async (req) => {

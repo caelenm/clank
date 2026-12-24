@@ -25,6 +25,10 @@ trim() {
 
 stamp() { [ -f "$RULES" ] && cksum < "$RULES" || echo none; }
 
+# Squid's way to the user's SOCKS5 proxy (Settings → Internet & sandbox), on loopback. It always runs
+# and refuses everything until the gateway has written socks.json.
+while :; do clank-socks || true; sleep 1; done &
+
 render
 squid -N -f "$CONF" &
 pid=$!

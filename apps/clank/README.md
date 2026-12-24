@@ -72,7 +72,7 @@ browser ─▶ Umbrel app proxy (login) ─▶ gateway:8080 ─▶ server:4096 (
 | `gateway` | gateway | clank's own settings, memories, trusted repos, and the secrets the agent must not read: model endpoint keys, git tokens, speech keys, remote MCP servers' headers and sign-in tokens (`oauth/`) |
 | `mcp-secrets` | gateway (rw), mcp (ro) | local MCP servers' secrets and the list of servers the mcp container runs |
 | `mcp-home` | mcp | `/home/oc` of the mcp container: its npm and uv caches |
-| `egress` | gateway (rw), egress (ro) | Squid's rules. The server never sees this folder |
+| `egress` | gateway (rw), egress (ro) | Squid's rules, and the SOCKS5 proxy's address and password while it is on. The server never sees this folder |
 | `speech` | gateway (rw), speech (ro) | downloaded speech models (not backed up) |
 | `memory` | gateway (rw), server (ro, `/etc/clank-memory`) | memories as the model sees them |
 | `policy` | gateway (rw), server (ro, `/etc/clank-policy`) | rules the agent follows but can't change: the trusted repos |
@@ -83,10 +83,10 @@ browser ─▶ Umbrel app proxy (login) ─▶ gateway:8080 ─▶ server:4096 (
 | Path | What |
 |---|---|
 | `Dockerfile` | One file, four targets. Clones `UPSTREAM`, checks the commit, applies `patches/`, adds `web/` as `packages/clank-web`, installs only the CLI and web workspaces with Bun |
-| `patches/` | The changes to opencode: `0001` cost source (see Cost), `0002` repo config only when trusted (see Tools), `0003` subagent limit, `0004` compaction target, `0005` image count (see Cowork), `0006` only the gateway may use the API (see The sandbox), `0007` context trimming (see Context strategy), `0008` input per request, `0009` input per prompt, `0010` fresh tool output and subagent reports sized to the budget, `0011` input token efficiency mode: the per-endpoint switch for 0008 to 0010, reasoning replay, the reader model, step-saving instructions (see Input token efficiency mode) |
+| `patches/` | The changes to opencode: `0001` cost source (see Cost), `0002` repo config only when trusted (see Tools), `0003` subagent limit, `0004` compaction target, `0005` image count (see Cowork), `0006` only the gateway may use the API (see The sandbox), `0007` context trimming (see Context strategy), `0008` input per request, `0009` input per prompt, `0010` fresh tool output and subagent reports sized to the budget, `0011` input token efficiency mode: the per-endpoint switch for 0008 to 0010, reasoning replay, the reader model, step-saving instructions (see Input token efficiency mode), `0019` a page the egress proxy refused says so and how to ask for it |
 | `web/` | The UI: Solid + Vite on upstream's generated client and Solid data layer (`@opencode/client`, `@opencode/client/solid`) |
 | `gateway/` | Node, no dependencies: proxy, static files, Settings routes, git through the server's shell API, Auto mode, sandbox detection |
-| `egress/` | Squid config and the entrypoint that reloads it when the rules change |
+| `egress/` | Squid config and the entrypoint that reloads it when the rules change; `socks/` is clank-socks (Go, standard library only), Squid's way to a SOCKS5 proxy |
 | `server/clank-preview*.mjs` | The Preview tab's dev servers, and the agent's tool for them |
 | `packs/` | Pack manifests (Settings → Packs) and the format |
 | `speech/` | The speech service (`server.py`, stdlib HTTP around sherpa-onnx) and its hash-pinned requirements |
@@ -125,6 +125,14 @@ are opt-in, in Settings → Internet & sandbox: Off (the default), Registries on
   the Umbrel host stay closed, and CONNECT to the internet is for 443 only, so SSH and databases
   never go out. Flip it from the globe on the Container chip or in Settings; Squid reloads
   within a second, no restart.
+- **SOCKS5 proxy** (optional, off by default): sends the agent's public web traffic (pages, package
+  downloads, hosts you allowed) through your proxy, with a username and password if it needs one.
+  Squid still decides what is allowed, then hands the request to `clank-socks` in the same container.
+  If the proxy is down or refuses, those requests fail; they never go out directly. Model endpoints,
+  git hosts, remote MCP servers, SearXNG, Kiwix, local services, other Umbrel apps and the gateway's
+  own downloads don't use it. Site names are looked up by this machine's DNS, not by the proxy: that
+  keeps private addresses blocked, but your DNS server still sees the names, and `.onion` names don't
+  work.
 - **Network kill switch** (true offline mode): only *self-hosted* model endpoints (Ollama) stay
   reachable, whatever Internet says. Git hosts (Gitea, GitHub), Kiwix, SearXNG, other apps, local
   services, remote models and the web are cut, for the agent (the egress rules) and for the
@@ -782,6 +790,7 @@ CI (`.github/workflows/clank.yml`) does all of this on every change.
 | Milestone | Covered by | Not covered here |
 |---|---|---|
 | 1 Container and sandbox | `test-sandbox.sh` (46 checks, including Tailscale and cross-site origins and another app's `server` on Umbrel's network) | Real internet, which the test machine doesn't have; a fake public host stands in |
+| SOCKS5 proxy | `test-socks.sh` with the real egress image: public http and https through the proxy, SearXNG direct, private addresses and the proxy itself refused, nothing sent out when the proxy is down or refuses; `egress/socks` Go tests; gateway tests; `clank-blocked` in the patches' own tests | A real provider's proxy |
 | 2 Umbrel install | `test-stack.sh` on the real compose file | Install, restart and update on an actual Umbrel |
 | 3 Web UI | `e2e-ui.cjs`, opened by a non-localhost name: edit → test → fix loop, permission answers, second tab, phone layout | |
 | Installable (PWA) | `pwa.test.mjs`: what the service worker caches and what it never touches, the offline page, the cap on cached files; `e2e-ui.cjs`: the manifest and its 192, 512 and maskable icons, the iOS PNG, the worker registering over a secure address, the offline page when the Umbrel can't be reached | Install on a real Android and iPhone over HTTPS (it needs a secure address and a certificate browsers accept, which the test stack doesn't have) |

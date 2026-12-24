@@ -713,6 +713,95 @@ test("features: subagents off deny the tool; on set the model; searxng swaps the
   assert.equal(back.websearch, undefined)
 })
 
+test("socks: settings are checked, the password stays out of settings.json and the rules", async () => {
+  const { normalizeSocks } = await import("../gateway/socks.mjs")
+  const current = { enabled: false, host: "", port: 1080, username: "" }
+  assert.throws(() => normalizeSocks({ enabled: true }, current), /host first/)
+  assert.throws(() => normalizeSocks({ host: "socks5://10.0.0.2:1080" }, current), /no socks5/)
+  assert.throws(() => normalizeSocks({ host: "bad\nhttp_access allow all" }, current), /SOCKS5 host/)
+  for (const host of ["localhost", "127.0.0.1", "[::1]"]) assert.throws(() => normalizeSocks({ host }, current), /own container/)
+  assert.throws(() => normalizeSocks({ port: 0 }, current), /1 to 65535/)
+  assert.throws(() => normalizeSocks({ password: "x" }, current), /username/)
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-socks-"))
+  const dirs = { stateDir: path.join(dir, "state"), configDir: path.join(dir, "config"), egressDir: path.join(dir, "egress"), log: {} }
+  const s = createSettings(dirs)
+  s.setClients(["10.9.0.0/24"])
+  const read = (...p) => fs.readFileSync(path.join(dir, ...p), "utf8")
+  const egressFile = path.join(dir, "egress", "socks.json")
+  assert.ok(!read("egress", "rules.conf").includes("cache_peer"), "off by default")
+  s.setSocks({ host: "192.168.1.20", port: 9050, username: "me", password: "s3cret-pw", enabled: true })
+  assert.deepEqual(JSON.parse(fs.readFileSync(egressFile, "utf8")), { host: "192.168.1.20", port: 9050, username: "me", password: "s3cret-pw" })
+  if (process.platform !== "win32") for (const f of [egressFile, path.join(dir, "state", "socks-password")]) assert.equal(fs.statSync(f).mode & 0o777, 0o600)
+  assert.match(read("egress", "rules.conf"), /never_direct allow all/)
+  for (const f of [["egress", "rules.conf"], ["state", "settings.json"], ["config", "clank", "status.json"]]) assert.ok(!read(...f).includes("s3cret-pw"), f.join("/"))
+  assert.equal(JSON.parse(read("config", "clank", "status.json")).socks, true)
+  s.setSocks({ port: 9051 })
+  assert.equal(JSON.parse(fs.readFileSync(egressFile, "utf8")).password, "s3cret-pw", "a password left out is kept")
+  assert.equal(createSettings(dirs).get().socks.port, 9051, "survives a restart")
+  s.setOffline(true)
+  assert.ok(!read("egress", "rules.conf").includes("cache_peer"), "the kill switch leaves no way out through it")
+  s.setOffline(false)
+  s.setSocks({ enabled: false })
+  assert.ok(!fs.existsSync(egressFile), "off removes the proxy's address and password from the egress container")
+  assert.ok(!read("egress", "rules.conf").includes("never_direct"))
+  s.setSocks({ username: "" })
+  assert.equal(s.socksPassword(), "", "no username, no password")
+})
+
+test("socks rules: public traffic is never direct, typed-in addresses and Umbrel apps are", () => {
+  const base = { clients: ["10.9.0.0/24"], allow: [{ host: "searxng-web", ports: [8080] }], requested: [{ host: "docs.example.com", ports: [443] }], local: [{ host: "192.168.1.9", port: 8085 }], mode: "on" }
+  const rules = egressRules({ ...base, socks: { host: "192.168.1.20", port: 1080 } })
+  const direct = rules.split("\n").filter((l) => l.startsWith("always_direct"))
+  assert.deepEqual(direct, ["always_direct allow allow0_host allow0_port", "always_direct allow local0_host local0_port", "always_direct allow docker_apps"])
+  assert.match(rules, /never_direct allow all/)
+  assert.ok(rules.indexOf("http_access deny socks_host socks_port") < rules.indexOf("http_access allow"), "the agent can't use the proxy itself")
+  // What is allowed doesn't change: the same http_access lines, but for that deny.
+  const access = (text) => text.split("\n").filter((l) => l.startsWith("http_access") && !l.includes("socks_host"))
+  assert.deepEqual(access(rules), access(egressRules(base)))
+  assert.ok(!/always_direct|never_direct|cache_peer/.test(egressRules(base)))
+})
+
+test("socks test button: signs in, asks for an address, and says what went wrong", async () => {
+  const net = await import("node:net")
+  const { testSocks } = await import("../gateway/socks.mjs")
+  const lookup = async () => ({ address: "93.184.216.34" })
+  let asked
+  const listen = (onData) =>
+    new Promise((resolve) => {
+      const server = net.createServer((c) => {
+        c.on("error", () => {})
+        let step = 0
+        c.on("data", (d) => onData(c, d, step++))
+      }).listen(0, "127.0.0.1", () => resolve(server))
+    })
+  const proxy = await listen((c, d, step) => {
+    if (step === 0) c.write(Buffer.from([5, d[2] === 2 ? 2 : 255]))
+    else if (step === 1) c.write(Buffer.from([1, d.toString("latin1") === "\x01\x02me\x02pw" ? 0 : 1]))
+    else {
+      asked = [...d]
+      c.write(Buffer.from([5, 0, 0]))
+      c.write(Buffer.from([1, 0, 0, 0, 0, 0, 0]))
+    }
+  })
+  const web = await listen((c) => c.end("HTTP/1.1 400 Bad Request\r\n\r\n"))
+  const at = (server) => ({ host: "127.0.0.1", port: server.address().port })
+  try {
+    assert.equal((await testSocks({ ...at(proxy), username: "me", password: "pw" }, { lookup })).ok, true)
+    assert.deepEqual(asked, [5, 1, 0, 1, 93, 184, 216, 34, 1, 187])
+    await assert.rejects(testSocks({ ...at(proxy), username: "me", password: "no" }, { lookup }), /refused the username or password/)
+    await assert.rejects(testSocks(at(proxy), { lookup }), /needs a username/)
+    await assert.rejects(testSocks(at(web), { lookup }), /not as a SOCKS5 proxy/)
+    const noExample = async (h) => (h === "example.com" ? Promise.reject(new Error("ENOTFOUND")) : lookup())
+    assert.equal((await testSocks({ ...at(proxy), username: "me", password: "pw" }, { lookup: noExample })).site, "github.com")
+    await assert.rejects(testSocks(at(proxy), { lookup: () => Promise.reject(new Error("ENOTFOUND")) }), /DNS doesn't answer/)
+    await assert.rejects(testSocks({ host: "127.0.0.1", port: 1 }, { lookup }), /Could not reach 127\.0\.0\.1:1/)
+  } finally {
+    proxy.close()
+    web.close()
+  }
+})
+
 test("features: settings validate, SearXNG joins the allowlist, the limit file follows", async () => {
   const { normalizeSearch, normalizeSubagents, subagentLimitFile } = await import("../gateway/features.mjs")
   assert.throws(() => normalizeSubagents({ max: 9 }, { enabled: false, max: 4, model: "" }), /subagents/)

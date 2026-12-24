@@ -7,12 +7,14 @@
 //   /config/opencode/opencode.json  provider blocks pointing at the gateway, model and small_model
 //   /config/gitconfig               url.insteadOf to the gateway, safe.directory, commit identity
 //   /egress/rules.conf              Squid rules: who may use the proxy and where they may go
+//   /egress/socks.json              the SOCKS5 proxy public web traffic goes through, when it is on
 //
 // The server container mounts /config but never /state or /egress, so the agent can't read a key
 // or widen its own network access. (Without a sandbox URL, in tests, keys and git credentials are
 // in /config as before 0.4.25.)
 import fs from "node:fs"
 import { REPLAY_MODES } from "./efficiency.mjs"
+import { SOCKS_DEFAULT, normalizeSocks } from "./socks.mjs"
 import { contextTrimFile, featureConfig, normalizeCompaction, normalizeSearch, normalizeSubagents, readerModel, subagentLimitFile } from "./features.mjs"
 import path from "node:path"
 import crypto from "node:crypto"
@@ -81,6 +83,8 @@ export const defaults = () => ({
   // Settings → Internet & sandbox: the network kill switch. Only self-hosted model endpoints
   // (Ollama) stay reachable: no git hosts, Kiwix, SearXNG, local services or public web.
   offline: false,
+  // The SOCKS5 proxy the agent's public web traffic goes through. Its password is in /state/socks-password.
+  socks: { ...SOCKS_DEFAULT },
   // Docker-network addresses (such as kiwix_web_1:8080) reachable whenever the kill switch is off.
   localServices: [],
   // Offline library (Kiwix) for the /kiwix and /wiki skills: where the agent reaches it, and
@@ -160,6 +164,7 @@ export function hostEntry(text) {
 
 // Underscores are allowed: Docker names containers like gitea_server_1.
 const HOST_RE = /^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*$/
+export const isHostName = (h) => HOST_RE.test(h)
 const isIPv4 = (h) => /^\d{1,3}(\.\d{1,3}){3}$/.test(h)
 
 /** A local service for fully offline mode: a host (container name or IP) and its port. */
@@ -312,8 +317,10 @@ export const DOCKER_BACKEND_PORTS = [22, 2375, 2376, 2379, 2380, 3306, 5432, 567
  * kiwix_web_1:8080) and other Umbrel apps' web services are reachable in every mode.
  * `offline` (the network kill switch) keeps only `selfHosted` (self-hosted model endpoints)
  * reachable and closes everything else, whatever `mode` is.
+ * `socks` ({ host, port }) sends what is public through the user's SOCKS5 proxy (clank-socks, this
+ * Squid's parent). Addresses typed into Settings and other Umbrel apps are still reached directly.
  */
-export function egressRules({ clients, allow, requested = [], internet, mode = internet ? "on" : "off", registries = [], temporary = [], offline = false, local = [], selfHosted = [], docker = true }) {
+export function egressRules({ clients, allow, requested = [], internet, mode = internet ? "on" : "off", registries = [], temporary = [], offline = false, local = [], selfHosted = [], docker = true, socks }) {
   const lines = ["# Written by the clank gateway. Edits here are overwritten.", `# internet: ${mode}`]
   if (!clients.length) {
     lines.push("# The sandbox network is not known yet: nothing goes out.", "http_access deny all")
@@ -325,7 +332,11 @@ export function egressRules({ clients, allow, requested = [], internet, mode = i
       isIPv4(entry.host) ? `acl ${prefix}_host dst ${entry.host}` : `acl ${prefix}_host dstdomain ${entry.host}`,
       `acl ${prefix}_port port ${ports.join(" ")}`,
       `http_access allow ${prefix}_host ${prefix}_port`,
+      ...(socks && !offline ? [`always_direct allow ${prefix}_host ${prefix}_port`] : []),
     )
+  }
+  const publicRule = (prefix, entry, ports) => {
+    lines.push(`acl ${prefix}_host dstdomain ${entry.host}`, `acl ${prefix}_port port ${ports.join(" ")}`, `http_access allow ${prefix}_host ${prefix}_port`)
   }
   // The kill switch: the self-hosted model endpoints and nothing else.
   if (offline) {
@@ -336,6 +347,21 @@ export function egressRules({ clients, allow, requested = [], internet, mode = i
     })
     lines.push("http_access deny all")
     return lines.join("\n") + "\n"
+  }
+  if (socks) {
+    lines.push(
+      "# SOCKS5 proxy on: only the always_direct hosts below are reached directly. Everything else goes",
+      "# through clank-socks or fails; it never falls back to a direct connection.",
+      "cache_peer 127.0.0.1 parent 3129 0 no-query no-digest no-netdb-exchange default name=clank_socks connect-fail-limit=1000000",
+      "never_direct allow all",
+    )
+    // The agent uses the proxy through Squid's rules only, never on its own.
+    if (HOST_RE.test(socks.host) || isIPv4(socks.host))
+      lines.push(
+        isIPv4(socks.host) ? `acl socks_host dst ${socks.host}` : `acl socks_host dstdomain ${socks.host}`,
+        `acl socks_port port ${Number(socks.port)}`,
+        "http_access deny socks_host socks_port",
+      )
   }
   // Addresses the user typed into Settings, on their own ports: these may be private.
   allow.forEach((entry, i) => {
@@ -366,6 +392,7 @@ export function egressRules({ clients, allow, requested = [], internet, mode = i
       "http_access deny docker_apps docker_backends",
       "http_access deny docker_apps docker_backend_ports",
       "http_access allow docker_apps",
+      ...(socks ? ["always_direct allow docker_apps"] : []),
     )
   // Everything below was not typed in by the user: never a tunnel to another port, and never a
   // private address (LAN, the Umbrel host, other apps), whatever a host name resolves to.
@@ -376,7 +403,7 @@ export function egressRules({ clients, allow, requested = [], internet, mode = i
   )
   requested.forEach((entry, i) => {
     if (!HOST_RE.test(entry.host) || isIPv4(entry.host)) return
-    hostRule(`req${i}`, entry, [80, 443])
+    publicRule(`req${i}`, entry, [80, 443])
   })
   const open = (hosts, name, why) => {
     const valid = [...new Set(hosts)].filter((h) => HOST_RE.test(h)).sort()
@@ -636,12 +663,14 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
   const keyFileFor = (id) => (!id || id === PROVIDER_ID ? keyFile : path.join(secretDir, `llm-api-key-${id}`))
   const sttKeyFile = path.join(stateDir, "stt-api-key")
   const ttsKeyFile = path.join(stateDir, "tts-api-key")
+  const socksPasswordFile = path.join(stateDir, "socks-password")
   const credFile = sandboxUrl ? path.join(stateDir, "git-credentials") : path.join(configDir, "git-credentials")
   if (sandboxUrl) moveSecrets(configDir, stateDir, log)
   const gitFile = path.join(configDir, "gitconfig")
   const identityDir = path.join(configDir, "git")
   const opencodeFile = path.join(configDir, "opencode", "opencode.json")
   const rulesFile = path.join(egressDir, "rules.conf")
+  const socksFile = path.join(egressDir, "socks.json")
   const statusFile = path.join(configDir, "clank", "status.json")
   const subagentsFile = path.join(configDir, "clank", "subagents.json")
   const contextFile = path.join(configDir, "clank", "context.json")
@@ -685,6 +714,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
   state.ui = { ...defaults().ui, ...state.ui }
   state.ciWatch = { ...(state.ciWatch ?? {}) }
   state.offline = Boolean(state.offline)
+  state.socks = { ...SOCKS_DEFAULT, ...state.socks }
   // A hand-edited file may hold bad entries: keep the valid ones, drop the rest rather than fail.
   state.localServices = (Array.isArray(state.localServices) ? state.localServices : [])
     .flatMap((x) => {
@@ -699,8 +729,13 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
 
   const save = () => writeFileAtomic(file, JSON.stringify(state, null, 2) + "\n", 0o600)
 
+  const socksPassword = () => (fs.existsSync(socksPasswordFile) ? fs.readFileSync(socksPasswordFile, "utf8") : "")
+
   function writeEgress() {
     const parts = allowlistParts(state)
+    const socks = state.socks.enabled ? state.socks : undefined
+    // Before the rules that need it. With the setting off the file goes, password and all.
+    if (socks) writeFileAtomic(socksFile, JSON.stringify({ host: socks.host, port: socks.port, username: socks.username, password: socks.username ? socksPassword() : "" }) + "\n", 0o600)
     writeFileAtomic(
       rulesFile,
       egressRules({
@@ -713,9 +748,11 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
         offline: state.offline,
         local: state.localServices,
         selfHosted: parts.selfHosted,
+        socks,
       }),
       0o644,
     )
+    if (!socks) fs.rmSync(socksFile, { force: true })
     // What the agent's env_status tool reports (read-only information; the rules above decide).
     writeFileAtomic(
       statusFile,
@@ -723,6 +760,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
         {
           internet: state.offline ? "off" : state.egress,
           offline: state.offline,
+          socks: Boolean(socks) && !state.offline,
           localServices: state.offline ? [] : state.localServices.map((s) => `${s.host}:${s.port}`),
           dockerApps: !state.offline,
           alwaysReachable: allowlist(state).map((a) => a.host),
@@ -904,6 +942,18 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
       writeEgress()
       log.info?.(`fully offline ${state.offline ? "on" : "off"}`)
     },
+    /** Settings → Internet & sandbox: the SOCKS5 proxy. An empty password clears it; none keeps it. */
+    setSocks(input) {
+      const next = normalizeSocks(input, state.socks)
+      if (!next.username) fs.rmSync(socksPasswordFile, { force: true })
+      else if (input.password) writeFileAtomic(socksPasswordFile, input.password, 0o600)
+      else if (input.password === "") fs.rmSync(socksPasswordFile, { force: true })
+      state.socks = next
+      save()
+      writeEgress()
+      log.info?.(`SOCKS5 proxy ${next.enabled ? "on" : "off"}`)
+    },
+    socksPassword,
     /** Settings → Internet & sandbox: the local services fully offline mode may reach. */
     setLocalServices(list) {
       state.localServices = normalizeLocalServices(list)

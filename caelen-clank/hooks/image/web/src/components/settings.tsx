@@ -744,6 +744,88 @@ async function setEgress(mode: EgressMode) {
   }
 }
 
+function SocksCard() {
+  const s = () => app.settings()?.socks ?? { enabled: false, host: "", port: 1080, username: "", hasPassword: false }
+  const [host, setHost] = createSignal(s().host)
+  const [port, setPort] = createSignal(String(s().port))
+  const [username, setUsername] = createSignal(s().username)
+  // undefined: not touched, so the saved password stays.
+  const [password, setPassword] = createSignal<string>()
+  const [busy, setBusy] = createSignal(false)
+  const [msg, setMsg] = createSignal<{ ok: boolean; text: string }>()
+  const form = () => ({ host: host().trim(), port: Number(port()), username: username().trim(), ...(password() === undefined ? {} : { password: password() }) })
+  async function run(fn: () => Promise<string>) {
+    setBusy(true)
+    setMsg(undefined)
+    try {
+      setMsg({ ok: true, text: await fn() })
+    } catch (e) {
+      setMsg({ ok: false, text: errorText(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
+  const save = (enabled: boolean) =>
+    run(async () => {
+      app.setSettings(await gateway.setSocks({ ...form(), enabled }))
+      setPassword(undefined)
+      return enabled ? "On. New connections to the public web go through the proxy." : "Saved. The proxy is off: public web traffic goes out directly."
+    })
+  const test = () =>
+    run(async () => {
+      const r = await gateway.testSocks(form())
+      return `The proxy works: it reached ${r.site} in ${r.ms} ms.`
+    })
+  return (
+    <div class="card">
+      <div class="row" style={{ "justify-content": "space-between", "flex-wrap": "nowrap" }}>
+        <div style={{ "min-width": 0 }}>
+          <b style={{ "font-size": "14px" }}>SOCKS5 proxy</b>
+          <div class="muted" style={{ "font-size": "13px" }}>
+            Sends the agent's public web traffic (pages, package downloads, sites you allowed) through your proxy. The Internet setting above still decides
+            what is allowed. If the proxy is down, those requests fail; they never go out directly.
+          </div>
+        </div>
+        <Switch label="SOCKS5 proxy" on={s().enabled} onChange={(on) => void save(on)} />
+      </div>
+      <div class="grid2" style={{ "margin-top": "8px" }}>
+        <div class="field">
+          <label for="socks-host">Host</label>
+          <input id="socks-host" value={host()} placeholder="192.168.1.20" onInput={(e) => setHost(e.currentTarget.value)} />
+        </div>
+        <div class="field">
+          <label for="socks-port">Port</label>
+          <input id="socks-port" type="number" min="1" max="65535" value={port()} onInput={(e) => setPort(e.currentTarget.value)} />
+        </div>
+        <div class="field">
+          <label for="socks-user">Username (optional)</label>
+          <input id="socks-user" autocomplete="off" value={username()} onInput={(e) => setUsername(e.currentTarget.value)} />
+        </div>
+        <div class="field">
+          <label for="socks-password">Password (optional)</label>
+          <input
+            id="socks-password"
+            type="password"
+            autocomplete="new-password"
+            value={password() ?? ""}
+            placeholder={s().hasPassword && password() === undefined ? "Saved" : ""}
+            onInput={(e) => setPassword(e.currentTarget.value)}
+          />
+        </div>
+      </div>
+      <div class="muted" style={{ "font-size": "12px" }}>
+        Not sent through it: model endpoints, git hosts, remote MCP servers, SearXNG, Kiwix, local services and clank's own downloads. Site names are looked up
+        by this machine's DNS, not by the proxy, so clank can keep private addresses blocked.
+      </div>
+      <Notice msg={msg()} />
+      <div class="row" style={{ "justify-content": "flex-end" }}>
+        <button class="btn" disabled={busy() || !host().trim()} onClick={() => void test()}>Test</button>
+        <button class="btn primary" disabled={busy()} onClick={() => void save(s().enabled)}>Save</button>
+      </div>
+    </div>
+  )
+}
+
 function LocalServicesCard() {
   const services = () => app.settings()?.localServices ?? []
   const [host, setHost] = createSignal("")
@@ -894,6 +976,7 @@ function InternetPage() {
           <div class="muted mono" style={{ "font-size": "12px", "margin-top": "6px" }}>{s().registries.join(", ")}</div>
         </Show>
       </div>
+      <SocksCard />
       <LocalServicesCard />
       <KiwixCard />
       <div class="card">
