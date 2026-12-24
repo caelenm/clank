@@ -621,7 +621,7 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
           </div>
         </Show>
         <div class="composer-row">
-          <button class="icon-btn" title="Attach files, commands" onClick={(e) => setPlusAnchor(e.currentTarget)}>
+          <button class="icon-btn" title="Attach files, commands" aria-expanded={!!plusAnchor()} onClick={(e) => setPlusAnchor(plusAnchor() ? undefined : e.currentTarget)}>
             <Icon name="plus" />
           </button>
           <textarea

@@ -1,4 +1,4 @@
-import { createResource, createSignal, For, Match, onMount, Show, Switch as SwitchCase } from "solid-js"
+import { createEffect, createResource, createSignal, For, Match, onMount, Show, Switch as SwitchCase } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import { app, errorText } from "../lib/state"
 import { gateway, opencode, type CiSupport, type Endpoint, type InputBreakdown, type Remote, type Replay } from "../lib/api"
@@ -43,21 +43,37 @@ const PAGES: { id: Page; label: string; icon: string }[] = [
 ]
 
 export function SettingsHost() {
+  let body: HTMLDivElement | undefined
+  let nav: HTMLElement | undefined
+  const pages = () => PAGES.filter(x => x.id !== "folders" || app.settings()?.folders)
+  createEffect(() => {
+    if (!page()) {
+      nav = body = undefined
+      return
+    }
+    queueMicrotask(() => {
+      if (body) body.scrollTop = 0
+      nav?.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" })
+    })
+  })
   return (
     <Show when={app.settings() && page()}>
       {(p) => (
         <Modal label="Settings" onClose={() => setPage(undefined)}>
-          <nav class="modal-nav">
+          <select class="settings-picker input" aria-label="Settings section" onChange={e => setPage(e.currentTarget.value as Page)}>
+            <For each={pages()}>{x => <option value={x.id} selected={p() === x.id}>{x.label}</option>}</For>
+          </select>
+          <nav ref={nav} class="modal-nav" aria-label="Settings sections">
             <h2>Settings</h2>
-            <For each={PAGES.filter((x) => x.id !== "folders" || app.settings()?.folders)}>
+            <For each={pages()}>
               {(x) => (
-                <button class={`sb-item ${p() === x.id ? "primary" : ""}`} style={{ "font-size": "14px" }} onClick={() => setPage(x.id)}>
+                <button aria-current={p() === x.id ? "page" : undefined} class={`sb-item ${p() === x.id ? "primary" : ""}`} style={{ "font-size": "14px" }} onClick={() => setPage(x.id)}>
                   <Icon name={x.icon} size={16} /> {x.label}
                 </button>
               )}
             </For>
           </nav>
-          <div class="modal-body">
+          <div ref={body} class="modal-body">
             <div style={{ display: "flex", "justify-content": "flex-end", "margin-top": "-8px", "margin-right": "-12px" }}>
               <button class="icon-btn" title="Close" onClick={() => setPage(undefined)}><Icon name="x" /></button>
             </div>

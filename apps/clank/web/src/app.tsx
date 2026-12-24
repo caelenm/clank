@@ -1,5 +1,5 @@
 import { createMediaQuery } from "./lib/media"
-import { createEffect, For, Match, onMount, Switch } from "solid-js"
+import { createEffect, For, Match, onCleanup, onMount, Switch } from "solid-js"
 import { app, sessionTitle } from "./lib/state"
 import { Sidebar } from "./components/sidebar"
 import { EmptyState } from "./components/empty"
@@ -15,6 +15,14 @@ export function App() {
   onMount(() => {
     // Phones start with the drawer closed.
     if (narrow()) app.setPrefs({ collapsed: true })
+    const escape = (e: KeyboardEvent) => {
+      if (narrow() && !app.prefs.collapsed && e.key === "Escape" && !e.defaultPrevented && !e.isComposing) {
+        closeOnNarrow()
+        document.querySelector<HTMLElement>('.topbar [title="Open sidebar"]')?.focus()
+      }
+    }
+    document.addEventListener("keydown", escape)
+    onCleanup(() => document.removeEventListener("keydown", escape))
     void app.start()
     watchRequests()
   })
@@ -28,11 +36,11 @@ export function App() {
   const closeOnNarrow = () => narrow() && app.setPrefs({ collapsed: true })
   return (
     <div class={`app ${app.prefs.collapsed ? "collapsed" : ""}`}>
-      <aside class="sidebar" aria-label="Sessions">
+      <aside inert={app.prefs.collapsed} class="sidebar" aria-label="Sessions">
         <Sidebar onNavigate={closeOnNarrow} />
       </aside>
       <div class="scrim" onClick={() => app.setPrefs({ collapsed: true })} />
-      <main class="main">
+      <main inert={narrow() && !app.prefs.collapsed} class="main">
         <Switch>
           <Match when={app.route().name === "session" && (app.route() as { id: string }).id} keyed>
             {(id) => <SessionView id={id} />}
