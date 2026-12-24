@@ -2,7 +2,7 @@
   "id": "chromium",
   "version": "153.0.8010.12",
   "title": "Chromium (headless)",
-  "description": "The headless Chromium that Playwright 1.63 drives (Chrome for Testing), with the libraries it needs from conda-forge. For browser tests and the Playwright tool.",
+  "description": "The headless Chromium that Playwright 1.63 drives (Chrome for Testing), with the libraries it needs from conda-forge. For the side panel's Preview tab, browser tests and the Playwright tool.",
   "size": "about 380 MB",
   "detect": [
     "playwright.config.*",

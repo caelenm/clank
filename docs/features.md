@@ -8,9 +8,13 @@ Each session gets its own git worktree and branch, so two sessions on one repo n
 
 ![A Code session: the agent runs the tests, finds the bug, fixes it and shows the diff](screenshots/session.png)
 
+## See your app running
+
+The side panel's **Preview** tab starts the project's dev server in the sandbox and shows the app live. Click and type in it, try it at phone size, read its console, and send a screenshot or an error to the chat. It reads the same `.claude/launch.json` as Claude Code, or detects what to run. Details are in [App preview](../apps/clank/README.md#app-preview).
+
 ## Work alongside the agent
 
-Open the side panel to watch the agent's terminal, browse files, or follow the browser it drives.
+Open the side panel to watch the agent's terminal, browse files, or use the app it is building.
 
 ![The side panel with the agent's terminal next to the conversation](screenshots/panel.png)
 

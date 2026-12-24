@@ -2,6 +2,7 @@
 //   opencode's API (/api/*) through the generated @opencode/client, with no password (the gateway adds it)
 //   the gateway's own Settings routes (/clank/api/*)
 import { OpenCode } from "@opencode/client"
+import type { PreviewAction } from "./preview"
 
 /** How long histories are kept short: see gateway/features.mjs. */
 export type ContextStrategy = "auto" | "trim" | "summarize"
@@ -198,6 +199,8 @@ export type FileEntry = {
 /** URL of a workspace file, served by the gateway with safe headers. */
 export const fileUrl = (path: string, download = false) =>
   `/clank/api/files/raw?path=${encodeURIComponent(path)}${download ? "&download=1" : ""}`
+/** Where a file is looked at: a web page with its scripts running, shut off from clank and the network (gateway/files.mjs). */
+export const openUrl = (path: string) => (/\.html?$/i.test(path) ? `/clank/api/files/view?path=${encodeURIComponent(path)}` : fileUrl(path))
 
 export type SpeechModel = {
   id: string
@@ -274,6 +277,18 @@ export type DoctorRow = {
   denials?: { time: number; method: string; host: string; url: string }[]
 }
 
+/** The Preview tab (gateway/preview.mjs): what can be started in a project, and what is running. */
+export type PreviewConfig = { name: string; command: string; source: string; port?: number; install?: string; needs: string[] }
+export type PreviewServer = { id: string; dir: string; name: string; command: string; status: "starting" | "ready" | "exited"; exit: number | null; started: number; port?: number; ports: number[]; url?: string; here?: boolean }
+export type Preview = {
+  dir: string
+  configs: PreviewConfig[]
+  warning?: string
+  servers: PreviewServer[]
+  browser: { installed: boolean; size: string }
+  agentTool: boolean
+  job?: { id: string; action: string; status: "running" | "done" | "failed"; error?: string; log: string[] }
+}
 export type McpEntry = {
   id: string
   title: string
@@ -402,6 +417,16 @@ export const gateway = {
   clearMemories: () => call<Memories>("DELETE", "/memories"),
   setPersonalization: (p: Partial<NonNullable<Settings["personalization"]>>) => call<Memories & { settings: Settings }>("PUT", "/personalization", p),
   display: () => call<{ running: boolean }>("GET", "/display"),
+  preview: (dir: string) => call<Preview>("GET", `/preview?dir=${encodeURIComponent(dir)}`),
+  previewLogs: (id: string) => call<{ server: PreviewServer; log: string }>("GET", `/preview/logs?id=${encodeURIComponent(id)}`),
+  previewSetup: (needs: string[]) => call<{ installing: string[] }>("POST", "/preview/setup", { needs }),
+  previewInstall: (dir: string, name: string) => call<{ installing: boolean }>("POST", "/preview/install", { dir, name }),
+  previewStart: (b: { dir: string; name?: string; command?: string; port?: number }) => call<{ server: PreviewServer }>("POST", "/preview/start", b),
+  previewStop: (id: string) => call<{ stopped: string }>("POST", "/preview/stop", { id }),
+  browserOpen: (url: string) => call<{ target?: string }>("POST", "/browser/open", { url }),
+  browserClose: (target: string) => call<{ closed: string }>("POST", "/browser/close", { target }),
+  /** Clicks, keys and the rest on the page a stream shows (gateway/browser.mjs). */
+  browserInput: (view: string, events: PreviewAction[]) => call<{ text?: string; image?: string }>("POST", "/browser/input", { view, events }),
   setSubagents: (s: Partial<NonNullable<Settings["subagents"]>>) => call<Settings>("PUT", "/subagents", s),
   setSearch: (s: Partial<NonNullable<Settings["search"]>>) => call<Settings>("PUT", "/search", s),
   setCompaction: (s: Partial<NonNullable<Settings["compaction"]>>) => call<Settings>("PUT", "/compaction", s),

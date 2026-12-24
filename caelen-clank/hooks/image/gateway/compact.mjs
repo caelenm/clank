@@ -324,7 +324,7 @@ export function createCompactor({ settings, usage, fetchImpl = fetch, now = Date
     for (const p of pending) {
       p.promise = cached(p.key) ? Promise.resolve("cached") : schedule(p.job, helper.dest)
     }
-    if (!helper && source.compactor) meta.reason = !source.helperApproval ? "Approve the summarizer in Model endpoints" :
+    if (!helper && source.compactor) meta.reason = !source.helperApproval ? "Summarizer is off. Turn it back on in Settings → Model endpoints" :
       settings.get().offline ? "Remote summarization is offline" : "Select a different approved local or verified free summarizer"
     const budget = settings.get().compaction?.budget ?? 24000
     const projected = !unified && pending.length && mode.wait ? tokens(JSON.stringify(body)) : 0

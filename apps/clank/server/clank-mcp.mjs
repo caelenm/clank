@@ -24,6 +24,7 @@ import crypto from "node:crypto"
 import readline from "node:readline"
 import { execFileSync } from "node:child_process"
 import { proxiedGet } from "./proxied.mjs"
+import { bundleHtml } from "../gateway/htmlbundle.mjs"
 import { DEFAULT_SOURCE, SOURCES, kiwixList, kiwixSearch } from "./kiwix.mjs"
 import { outline } from "./outline.mjs"
 
@@ -243,7 +244,28 @@ function renderPreview({ path: input, pages, dpi }) {
   }
 }
 
-function share({ path: input, title, note }, sessionID) {
+/** A web page with everything it loads put in it: alone in another folder, it would open without them. */
+async function selfContained(real) {
+  const until = Date.now() + 60_000
+  // Through the proxy, so only what the sandbox may reach.
+  const fetchRemote = async (url, hops = 0) => {
+    if (Date.now() > until) return undefined
+    // Font services answer by browser: an unknown one gets older, bigger files.
+    const r = await proxiedGet(url, { raw: true, timeout: 10_000, max: 15 * 1024 * 1024, headers: { accept: "*/*", "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36" } })
+    if (r.status >= 300 && r.status < 400 && r.headers.location && hops < 4) return fetchRemote(new URL(r.headers.location, url).href, hops + 1)
+    return r.status === 200 ? { body: r.body, type: r.headers["content-type"] } : undefined
+  }
+  return bundleHtml(fs.readFileSync(real, "utf8"), {
+    file: real,
+    readLocal: async (p) => {
+      const file = fs.realpathSync(p)
+      return file.startsWith(fs.realpathSync(WORKSPACE) + path.sep) && fs.statSync(file).isFile() ? fs.readFileSync(file) : undefined
+    },
+    fetchRemote,
+  })
+}
+
+async function share({ path: input, title, note }, sessionID) {
   if (typeof input !== "string" || !input.trim()) throw new Error("path is required")
   const given = path.isAbsolute(input) ? input : path.join(WORKSPACE, input)
   let real
@@ -264,19 +286,24 @@ function share({ path: input, title, note }, sessionID) {
   let name = `${base}${ext}`
   for (let i = 2; fs.existsSync(path.join(SHARED, name)); i++) name = `${base}-${i}${ext}`
   const target = path.join(SHARED, name)
-  if (real !== target) fs.copyFileSync(real, target)
+  let missing = []
+  if (/^\.html?$/i.test(ext) && stat.size < 20 * 1024 * 1024) {
+    const page = await selfContained(real)
+    missing = page.missing
+    fs.writeFileSync(target, page.html)
+  } else if (real !== target) fs.copyFileSync(real, target)
   const entry = {
     name,
     path: target,
     source: real,
-    size: stat.size,
+    size: fs.statSync(target).size,
     title: typeof title === "string" && title.trim() ? title.trim().slice(0, 200) : undefined,
     note: typeof note === "string" && note.trim() ? note.trim().slice(0, 500) : undefined,
     sessionID,
     time: Date.now(),
   }
   fs.appendFileSync(INDEX, JSON.stringify(entry) + "\n")
-  return { text: `Shared ${entry.name} (${entry.size} bytes) with the user. It is in the chat and in clank's Files list.`, structured: entry }
+  return { text: `Shared ${entry.name} (${entry.size} bytes) with the user. It is in the chat and in clank's Files list.${missing.length ? ` But opened there it can't load ${missing.slice(0, 10).join(", ")}: put that inside the file (for example as data: URIs) and share it again.` : ""}`, structured: entry }
 }
 
 function packs() {
@@ -465,7 +492,7 @@ const text = (t, structured, isError = false) => ({ content: [{ type: "text", te
 async function call(name, args, sessionID) {
   switch (name) {
     case "share_file": {
-      const r = share(args, sessionID)
+      const r = await share(args, sessionID)
       return text(r.text, r.structured)
     }
     case "render_preview":

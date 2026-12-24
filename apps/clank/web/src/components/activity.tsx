@@ -1,16 +1,17 @@
-// The side panel beside a session: watch the agent work. Browser (a live view of its headless
-// Chromium), Files (what it read and changed, with the diff) and Terminal (its commands and their
-// output). It follows the newest activity until you pick a tab or a file yourself.
+// The side panel beside a session. Preview (the app you're building, live: preview.tsx), Files
+// (what the agent read and changed, with the diff) and Terminal (its commands and their output).
+// It follows the agent's newest activity until you pick a tab or a file, or use the page yourself.
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show, Switch } from "solid-js"
-import { app } from "../lib/state"
+import { app, surfaceOf } from "../lib/state"
 import { activities, type Activity } from "../lib/activity"
 import { Icon } from "./icons"
 import { Diff } from "./tools"
 import { FilePreview } from "./files"
+import { PreviewTab } from "./preview"
 
 export type PanelTab = "browser" | "files" | "terminal"
 const TABS: { id: PanelTab; label: string; icon: string }[] = [
-  { id: "browser", label: "Browser", icon: "globe" },
+  { id: "browser", label: "Preview", icon: "globe" },
   { id: "files", label: "Files", icon: "file" },
   { id: "terminal", label: "Terminal", icon: "terminal" },
 ]
@@ -36,47 +37,6 @@ export function useActivity(sessionID: () => string) {
     }
     return all.sort((a, b) => a.time - b.time)
   })
-}
-
-function BrowserTab(props: { active: boolean }) {
-  const [frame, setFrame] = createSignal<string>()
-  const [page, setPage] = createSignal<{ url: string; title: string }>()
-  const [idle, setIdle] = createSignal<string>()
-  createEffect(() => {
-    if (!props.active) return
-    const es = new EventSource("/clank/api/browser/stream")
-    es.addEventListener("frame", (e) => {
-      const d = JSON.parse((e as MessageEvent).data)
-      if (typeof d.data === "string" && d.data.startsWith("/9j/")) setFrame(`data:image/jpeg;base64,${d.data}`)
-      setIdle(undefined)
-    })
-    es.addEventListener("page", (e) => setPage(JSON.parse((e as MessageEvent).data)))
-    es.addEventListener("idle", (e) => {
-      setIdle(JSON.parse((e as MessageEvent).data).reason)
-      setFrame(undefined)
-    })
-    onCleanup(() => es.close())
-  })
-  return (
-    <div class="ap-browser">
-      <div class="ap-url mono" title={page()?.url}>
-        <Icon name="globe" size={13} /> {page()?.url || "about:blank"}
-      </div>
-      <Show
-        when={frame()}
-        fallback={
-          <div class="ap-empty">
-            <Show when={idle()} fallback={<span class="spinner" />}>
-              <b>No browser running</b>
-              <span>The agent's browser shows here, live, when it uses the Playwright browser tool (Settings → Tools; it needs the Chromium pack).</span>
-            </Show>
-          </div>
-        }
-      >
-        <img class="ap-screen" src={frame()} alt={`The agent's browser: ${page()?.title || page()?.url || ""}`} />
-      </Show>
-    </div>
-  )
 }
 
 function FilesTab(props: { items: Activity[]; follow: boolean; onPick: () => void }) {
@@ -158,6 +118,21 @@ export function ActivityPanel(props: { sessionID: string; onClose: () => void })
   const items = useActivity(() => props.sessionID)
   const [tab, setTab] = createSignal<PanelTab>((app.prefs.panelTab as PanelTab) ?? "terminal")
   const [follow, setFollow] = createSignal(true)
+  const dir = () => {
+    const s = app.data.session.get(props.sessionID)
+    const d = s?.location.directory
+    return d && surfaceOf(s as never) === "code" && d !== (app.settings()?.workspace ?? "/workspace") ? d : undefined
+  }
+  let panel!: HTMLElement
+  /** Drags the panel's edge: a wider page, or more room for the chat. */
+  function resize(e: PointerEvent & { currentTarget: HTMLElement }) {
+    const bar = e.currentTarget
+    const right = panel.getBoundingClientRect().right
+    bar.setPointerCapture(e.pointerId)
+    const move = (m: PointerEvent) => app.setPrefs({ panelWidth: Math.round(Math.min(window.innerWidth * 0.7, Math.max(380, right - m.clientX))) })
+    bar.addEventListener("pointermove", move)
+    bar.addEventListener("lostpointercapture", () => bar.removeEventListener("pointermove", move), { once: true })
+  }
   // Follow the newest activity: switch to its tab.
   createEffect(
     on(
@@ -175,7 +150,8 @@ export function ActivityPanel(props: { sessionID: string; onClose: () => void })
     app.setPrefs({ panelTab: t })
   }
   return (
-    <aside class="activity-panel" aria-label="What the agent is doing">
+    <aside class="activity-panel" aria-label="Preview, files and terminal" ref={panel} style={app.prefs.panelWidth ? { "--panel-w": `${app.prefs.panelWidth}px` } : {}}>
+      <div class="ap-resize" title="Drag to resize; double-click to reset" onPointerDown={resize} onDblClick={() => app.setPrefs({ panelWidth: undefined })} />
       <div class="ap-head">
         <div class="seg" role="tablist">
           <For each={TABS}>
@@ -194,7 +170,7 @@ export function ActivityPanel(props: { sessionID: string; onClose: () => void })
       </div>
       <div class="ap-body">
         <Switch>
-          <Match when={tab() === "browser"}><BrowserTab active={tab() === "browser"} /></Match>
+          <Match when={tab() === "browser"}><PreviewTab dir={dir()} active={tab() === "browser"} agentUsed={items().some((a) => a.kind === "browser")} onUse={() => setFollow(false)} /></Match>
           <Match when={tab() === "files"}><FilesTab items={items()} follow={follow()} onPick={() => setFollow(false)} /></Match>
           <Match when={tab() === "terminal"}><TerminalTab items={items()} /></Match>
         </Switch>
