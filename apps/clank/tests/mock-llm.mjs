@@ -44,9 +44,25 @@ const safeParse = (text) => {
 /** Tool steps the checkpoint at the start of a conversation says are done (written by `summary` below). */
 const doneBefore = (messages) => Number(/^- tool steps done: (\d+)$/m.exec(text(messages.find((m) => m.role === "user")?.content ?? ""))?.[1] ?? 0)
 const summarizing = (body) => /structured summary that will be given to another agent|Update the existing checkpoint/.test(text((body.messages ?? []).at(-1)?.content ?? ""))
+/**
+ * How many of the task's directives are done: by the newest one already called when every directive is distinct (steps
+ * can be left out by trimming, or be in both a summary and the messages after it), else by the count of results.
+ */
+function doneSteps(directives, after, before) {
+  const key = (name, args) => `${name} ${JSON.stringify(typeof args === "string" ? safeParse(args) : args)}`
+  const keys = directives.map((d) => key(d.name, d.args))
+  if (new Set(keys).size === keys.length && keys.length > 1) {
+    const called = after.flatMap((m) => m.tool_calls ?? []).map((c) => key(c.function?.name, c.function?.arguments ?? "{}"))
+    const newest = Math.max(-1, ...called.map((c) => keys.indexOf(c)))
+    if (newest >= 0) return newest + 1
+  }
+  return before + after.filter((m) => m.role === "tool").length
+}
+const directivesIn = (user) => [...user.matchAll(/^#tool\s+(\S+)\s*(.*)$/gm)].map((m) => ({ name: m[1], args: m[2] || "{}" }))
 function summary(body) {
   const messages = body.messages ?? []
-  const steps = doneBefore(messages) + messages.filter((m) => m.role === "tool").length
+  const task = messages.findLastIndex((m) => m.role === "user" && directivesIn(text(m.content)).length)
+  const steps = doneSteps(directivesIn(text(messages[task]?.content ?? "")), messages.slice(task + 1), doneBefore(messages))
   return `## Objective\n- summary by ${body.model} of ${messages.length} messages\n\n## Work State\n### Completed\n- tool steps done: ${steps}`
 }
 
@@ -57,7 +73,7 @@ function plan(body) {
   const user = lastUser >= 0 ? text(messages[lastUser].content) : ""
   const after = messages.slice(lastUser + 1)
   const toolResults = after.filter((m) => m.role === "tool")
-  const directives = [...user.matchAll(/^#tool\s+(\S+)\s*(.*)$/gm)].map((m) => ({ name: m[1], args: m[2] || "{}" }))
+  const directives = directivesIn(user)
   const think = /^#think\b/m.test(user)
   const has = /^#has\s+(\S+)/m.exec(user)?.[1]
   if (has) {
@@ -75,17 +91,7 @@ function plan(body) {
     directives.unshift({ name: asked, args: JSON.stringify({ text: "hello" }) })
   // Requests without tools (session titles, summaries) just get text.
   if (!(body.tools ?? []).length) return { think, text: `echo: ${user.replace(/[#<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 60)}` }
-  // Which directives are done: by count of tool results, or, when every directive is distinct, by the newest one
-  // already called. Context trimming can leave older steps out of the request, so counting alone would start over.
-  const before = user.includes("<conversation-checkpoint>") ? doneBefore(messages) : 0
-  let done = before + toolResults.length
-  const key = (name, args) => `${name} ${JSON.stringify(typeof args === "string" ? safeParse(args) : args)}`
-  const keys = directives.map((d) => key(d.name, d.args))
-  if (new Set(keys).size === keys.length && keys.length > 1) {
-    const called = after.flatMap((m) => m.tool_calls ?? []).map((c) => key(c.function?.name, c.function?.arguments ?? "{}"))
-    const newest = Math.max(-1, ...called.map((c) => keys.indexOf(c)))
-    if (newest >= 0) done = newest + 1
-  }
+  const done = doneSteps(directives, after, user.includes("<conversation-checkpoint>") ? doneBefore(messages) : 0)
   if (done < directives.length) {
     const d = directives[done]
     return { think, tool: d }

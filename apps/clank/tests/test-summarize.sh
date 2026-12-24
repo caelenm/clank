@@ -3,7 +3,8 @@
 # against the running test stack. The mock's summaries carry a count of the steps done, as a real
 # one carries the state of the work, so a task that loses its place repeats a step and fails here.
 #   - a remote Code task of 24 reads, several times longer than its limit, is summarized on the way and
-#     finishes: every read once, in order, every request near the limit, your message word for word
+#     finishes: every read once, in order, every request near the limit, your message word for word and the
+#     last steps after the summary as the tool calls and results they were
 #   - by the chat's own model unless another is picked; a picked one that fails gives way to the
 #     chat's own, and the checkpoint says so; the calls show in Usage under the model that made them
 #   - a summarizer on someone else's service gets nothing until its address is approved
@@ -109,7 +110,10 @@ out(largest < limit * 1.15, `every step near the limit or under it (largest ${la
 const at = all.indexOf(sums[0])
 out(JSON.stringify(sums[0].messages.slice(0, -1)).startsWith(JSON.stringify(all[at - 1].messages).slice(0, -1)) && JSON.stringify(sums[0].tools) === JSON.stringify(all[at - 1].tools), "the summarizer gets the last request whole and unchanged, so its cached start is reused")
 const next = all[at + 1].messages
-out(next.some((m) => text(m.content).includes("<conversation-checkpoint>") && text(m.content).includes("<recent-context>")), "the next step starts from the summary and the latest work")
+const from = next.findIndex((m) => text(m.content).includes("<conversation-checkpoint>"))
+const kept = next.slice(from + 1)
+out(from >= 0 && kept.length >= 2 && kept[0].role === "assistant" && !text(next[from].content).includes("<recent-context>"), `the next step starts from the summary and the last ${kept.filter((m) => m.role === "tool").length} steps, as real steps`)
+out(kept.some((m) => m.role === "tool" && m.tool_call_id === sums[0].messages.at(-2).tool_call_id && text(m.content) === text(sums[0].messages.at(-2).content)), "the newest of them whole")
 out(size(all[at + 1]) < limit * 0.75, `with room to go on (${size(all[at + 1])} tokens)`)
 const ids = (b, f) => b.messages.flatMap(f).sort().join()
 out(steps.every((b) => ids(b, (m) => (m.tool_calls ?? []).map((c) => c.id)) === ids(b, (m) => m.role === "tool" ? [m.tool_call_id] : [])), "every tool call has its result in every request")

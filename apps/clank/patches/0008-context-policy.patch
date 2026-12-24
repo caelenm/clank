@@ -158,10 +158,18 @@ index a191920..5c1a218 100644
        const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
        if (!terms.length) return []
 diff --git a/packages/core/src/session/compaction.ts b/packages/core/src/session/compaction.ts
-index e63034b..bc84795 100644
+index e63034b..ef6e594 100644
 --- a/packages/core/src/session/compaction.ts
 +++ b/packages/core/src/session/compaction.ts
-@@ -208,6 +208,85 @@ export const CompactionTarget = {
+@@ -30,6 +30,7 @@ import type { SessionContext } from "./context.js"
+ import { ContextTrim } from "./context-trim.js"
+ import { SessionEvent } from "./event.js"
+ import { SessionHistory } from "./history.js"
++import { KeptSteps } from "./kept-steps.js"
+ import type { SessionMessage } from "./message.js"
+ import { SessionModelRequest } from "./model-request.js"
+ import { SessionRunnerModel } from "./runner/model.js"
+@@ -208,6 +209,98 @@ export const CompactionTarget = {
  const keepFor = CompactionTarget.keep
  const summaryTarget = CompactionTarget.summary
  
@@ -170,6 +178,8 @@ index e63034b..bc84795 100644
 +/** clank (patches/0008): of the context limit, the recent work kept word for word: 12k tokens of 64k. */
 +const LIMIT_KEEP_SHARE = 0.1875
 +const LIMIT_KEEP_MAX = 20_000
++/** Of that, the most characters one tool output keeps for every token of it: half, at four characters a token. */
++const STEP_OUTPUT_CHARS = 2
 +/** ...and what the summary is asked to stay under: 4k tokens of 64k. */
 +const LIMIT_SUMMARY_SHARE = 0.0625
 +const LIMIT_SUMMARY_MAX = 8_000
@@ -199,6 +209,7 @@ index e63034b..bc84795 100644
 +  const shown = kept.filter((item) => item.shown)
 +  return {
 +    all: kept.map((item) => item.text),
++    shown: shown.map((item) => item.text),
 +    text: shown.length ? [USER_MESSAGES, ...shown.map((item) => `<user-message>\n${item.text}\n</user-message>`)].join("\n") : "",
 +  }
 +}
@@ -212,18 +223,28 @@ index e63034b..bc84795 100644
 +}
 +
 +/** A summary with the user's messages after it, and a note for the chat when something other than the plan happened. */
-+const withUserMessages = (context: SessionContext.Loaded, result: Result, note?: string): Result => {
++const withUserMessages = (context: SessionContext.Loaded, result: Result, cap?: number, note?: string): Result => {
 +  if (result.native) return result
 +  const limit = ContextTrim.windowFor(context.model.ref.providerID, inputWindow(context.model.limit))
 +  const keepID = result.metadata?.keepID
 +  const user = userMessages(context.messages, typeof keepID === "string" ? keepID : undefined, Math.floor(limit * LIMIT_USER_SHARE))
 +  // The model saw the last checkpoint's copy of these and may have repeated it.
 +  const at = result.text.indexOf(USER_MESSAGES)
-+  const summary = (at < 0 ? result.text : result.text.slice(0, at)).trim()
++  const summary = (at < 0 ? result.text : result.text.slice(0, at))
++    .trim()
++    // The prompt's own tags, which some models copy.
++    .replace(/^<template>\s*/, "")
++    .replace(/\s*<\/template>$/, "")
 +  return {
 +    ...result,
 +    text: user.text ? `${summary}\n\n${user.text}` : summary,
-+    metadata: { ...result.metadata, clankUser: user.all, clankProviders: providersOf(context.messages), ...(note ? { clankNote: note } : {}) },
++    metadata: {
++      ...result.metadata,
++      // Kept steps bring their own user messages back; a text record doesn't.
++      ...(cap ? { clankSteps: cap, clankUser: user.shown } : { clankUser: user.all }),
++      clankProviders: providersOf(context.messages),
++      ...(note ? { clankNote: note } : {}),
++    },
 +  }
 +}
 +
@@ -247,7 +268,7 @@ index e63034b..bc84795 100644
  const SUMMARY_TEMPLATE = `You MUST use this format for your response (you may omit sections that aren't applicable). Do not include the <template> tags in your response.
  <template>
  ## Objective
-@@ -317,14 +396,16 @@ export const layer = Layer.effect(
+@@ -317,14 +410,16 @@ export const layer = Layer.effect(
        context: SessionContext.Loaded,
        buffer: Settings["buffer"],
        native: boolean,
@@ -268,7 +289,7 @@ index e63034b..bc84795 100644
              })
              .pipe(Effect.orElseSucceed(() => undefined)))) ??
          context.model
-@@ -353,9 +434,10 @@ export const layer = Layer.effect(
+@@ -353,9 +448,10 @@ export const layer = Layer.effect(
          return { status: "skipped" }
        if (
          trigger.reason === "auto" &&
@@ -280,7 +301,7 @@ index e63034b..bc84795 100644
        const held = precomputed.get(context.session.id)
        precomputed.delete(context.session.id)
        const native = context.model.compaction?.type === "native"
-@@ -371,20 +453,79 @@ export const layer = Layer.effect(
+@@ -371,20 +467,85 @@ export const layer = Layer.effect(
        // opens here, before any wait, so a background summary still being written shows as a running compaction.
        if (trigger.reason !== "manual")
          yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto" })
@@ -294,6 +315,10 @@ index e63034b..bc84795 100644
 +      const length = share
 +        ? Math.max(500, Math.min(LIMIT_SUMMARY_MAX, Math.floor(share * LIMIT_SUMMARY_SHARE)))
 +        : summaryTarget(context.model.limit)
++      // The latest work stays as real steps (kept-steps.ts), sized as they will be sent. A chat that trims keeps the text
++      // record: its summary is only a list for when nothing else fits.
++      const cap = share && ContextTrim.policyFor(context.model.ref.providerID)?.mode === "summarize" ? keep * STEP_OUTPUT_CHARS : undefined
++      const steps = cap === undefined ? undefined : { keepID: splitSteps(context, keep, cap, trigger.reason === "manual") }
        const swapped = held
 -        ? yield* usePrecomputed(selected, held, budget, native, heldTailLimit(budget, context.model.limit, keepFor(context.model.limit, settings.keep)))
 +        ? yield* usePrecomputed(selected, held, budget, native, heldTailLimit(budget, context.model.limit, keep))
@@ -309,7 +334,7 @@ index e63034b..bc84795 100644
 -          onSuccess: (result) => publish(selected, result),
 -          onFailure: (failure) => publish(selected, failure),
 -        }),
-+          : summarize(selected, budget, keep, undefined, length)
++          : summarize(selected, budget, keep, undefined, length, steps)
 +      const policy = ContextTrim.policyFor(context.model.ref.providerID)
 +      if (!policy || native)
 +        return yield* compaction.pipe(
@@ -336,6 +361,7 @@ index e63034b..bc84795 100644
 +          withUserMessages(
 +            context,
 +            first.success,
++            cap,
 +            why,
 +          ),
 +        )
@@ -344,17 +370,17 @@ index e63034b..bc84795 100644
 +      if (model.context !== context) {
 +        const own = yield* selectModel(context, settings.buffer, native, true)
 +        const second = yield* Effect.result(
-+          summarize({ ...trigger, context }, Math.min(budget, own.cap), keep, undefined, length),
++          summarize({ ...trigger, context }, Math.min(budget, own.cap), keep, undefined, length, steps),
 +        )
 +        if (Result.isSuccess(second))
 +          return yield* publish(
 +            { ...trigger, context },
-+            withUserMessages(context, second.success, `The summarizer failed (${reason}), so the chat's own model wrote this summary.`),
++            withUserMessages(context, second.success, cap, `The summarizer failed (${reason}), so the chat's own model wrote this summary.`),
 +          )
 +        reason = second.failure.error.message
 +      }
 +      const limit = ContextTrim.windowFor(context.model.ref.providerID, inputWindow(context.model.limit))
-+      const keepID = splitConversation(context.messages, keep)?.keepID
++      const keepID = steps ? steps.keepID : splitConversation(context.messages, keep)?.keepID
 +      return yield* publish(
 +        { ...trigger, context },
 +        withUserMessages(
@@ -363,12 +389,13 @@ index e63034b..bc84795 100644
 +            text: ContextTrim.digest(transcript(context, context.messages).messages, limit),
 +            metadata: { ...(keepID ? { keepID } : {}), clankTrimmed: true },
 +          },
++          cap,
 +          `No model could write a summary (${reason}), so older steps were cut to a list of what was done.`,
 +        ),
        )
      })
  
-@@ -407,7 +548,9 @@ export const layer = Layer.effect(
+@@ -407,7 +568,9 @@ export const layer = Layer.effect(
        const context = yield* load
        if (context.model.compaction?.type === "native") return
        // clank (patches/0007): no background summary for a trimmed provider; its compaction needs no model call.
@@ -379,7 +406,17 @@ index e63034b..bc84795 100644
        // An unknown window has an infinite ceiling (a fixed one with a target, patches/0004). Past it it still starts: at the
        // end of a turn, the next prompt then swaps it in instead of waiting for a summary.
        const ceiling = calculateCeiling(context.model.limit, settings.buffer)
-@@ -501,6 +644,36 @@ export const layer = Layer.effect(
+@@ -495,12 +658,46 @@ export const layer = Layer.effect(
+       // A compaction just completed; let the runner rebuild the request from it first.
+       const last = messages.at(-1)
+       if (last?.type === "compaction" && last.status === "completed") return false
++      // clank (patches/0008): the same when real steps follow the checkpoint. Nothing has measured the new request yet.
++      const checkpoint = previousCompaction(messages)
++      if (checkpoint && KeptSteps.capOf(checkpoint) && !messages.some((message) => hasMeasuredPrompt(message, context.model.ref)))
++        return false
+       // An encrypted native window estimates as nothing, so wait for a response to measure it.
+       const measured = messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
+       if (measured < messages.findLastIndex(SessionHistory.isNativeCompaction)) return false
        return total(estimate ?? estimatePrompt(context)) >= ceiling
      }
  
@@ -416,7 +453,20 @@ index e63034b..bc84795 100644
      /**
       *   first:  [E1 … E8][E9 E10]                  →  [S1 + "E9 E10"]
       *   again:  [S1 + "E9 E10"][E11 … E18][E19]    →  [S2 + "E19"]      S2 covers the whole current conversation
-@@ -1010,7 +1183,12 @@ export const layer = Layer.effect(
+@@ -527,10 +724,11 @@ export const layer = Layer.effect(
+       keep: number,
+       background?: Background,
+       summaryTokens?: number,
++      steps?: { readonly keepID: SessionMessage.ID | undefined },
+     ): Effect.fn.Return<Result, Failure> {
+       const context = trigger.context
+       const messages = background?.messages ?? context.messages
+-      const split = splitConversation(messages, keep)
++      const split = splitConversation(messages, keep) && (steps ?? splitConversation(messages, keep))
+       if (split === undefined) return yield* Effect.fail(NOTHING_TO_COMPACT)
+       // A background summary covers all of its messages; what follows them is kept when it is swapped in.
+       const keepID = background ? undefined : split.keepID
+@@ -1010,7 +1208,12 @@ export const layer = Layer.effect(
                ? Effect.void
                : publish(trigger, { error: { type: "compaction.interrupted", message: "Compaction was interrupted" } }),
            ),
@@ -430,6 +480,37 @@ index e63034b..bc84795 100644
          ),
        precompute,
      })
+@@ -1085,6 +1288,30 @@ const splitConversation = (messages: ReadonlyArray<SessionMessage.Info>, keep: n
+   }
+ }
+ 
++/**
++ * clank (patches/0008): where the steps kept as they were start, within `keep` tokens as they will be sent. The newest
++ * one stays even when it takes up to twice that: it is what the model was doing. Undefined when nothing is kept.
++ */
++const splitSteps = (
++  context: SessionContext.Loaded,
++  keep: number,
++  cap: number,
++  manual: boolean,
++): SessionMessage.ID | undefined => {
++  const work = context.messages.filter(KeptSteps.belongs)
++  const size = (message: SessionMessage.Info) =>
++    toLLMMessages([KeptSteps.shown(message, cap)], context.model.ref).reduce((sum, part) => sum + estimateMessage(part), 0)
++  const start = oldestToDrop(work, size, keep)
++  if (start === work.length && start > 0 && size(work[start - 1]!) <= keep * 2) return work[start - 1]!.id
++  if (start > 0) return work[start]?.id
++  // Everything fits: keep the latest exchange, or with a single one its steps. The user can ask for less with /compact,
++  // between tasks; in the middle of one the model must not lose the step it is on.
++  const latestUser = work.findLastIndex((message) => message.type === "user")
++  if (latestUser > 0) return work[latestUser]!.id
++  if (previousCompaction(context.messages)) return work[0]?.id
++  return manual ? undefined : work[latestUser + 1]?.id
++}
++
+ /** The request without the retained tail, which starts at the message with ID `from`. */
+ const withoutTail = (request: LLMRequest, from: SessionMessage.ID | undefined) => {
+   const index = from === undefined ? -1 : request.messages.findIndex((message) => message.id === from)
 diff --git a/packages/core/src/session/context-trim.ts b/packages/core/src/session/context-trim.ts
 index d7a2b41..0fcbac2 100644
 --- a/packages/core/src/session/context-trim.ts
@@ -817,20 +898,92 @@ index 0000000..cc5f859
 +- Run the build and the tests in one command that prints only failures and errors.
 +- After meaningful results, briefly note findings, changed paths and lines, decisions, tests, exact unresolved errors and the next step. Older tool output may be removed.
 +- When the same problem survives three attempts, stop repeating variations: say what you know, then try a simpler approach or ask the user.`
-diff --git a/packages/core/src/session/recent-text.ts b/packages/core/src/session/recent-text.ts
-index dd188a8..6484dec 100644
---- a/packages/core/src/session/recent-text.ts
-+++ b/packages/core/src/session/recent-text.ts
-@@ -3,7 +3,8 @@ export * as SessionRecentText from "./recent-text.js"
- import type { SessionMessage } from "./message.js"
- import type { SessionStored } from "./stored.js"
- 
--const TOOL_OUTPUT_MAX_CHARS = 1_250
-+// clank (patches/0008): 1,250 upstream, which cuts most file reads the next step still needs.
-+const TOOL_OUTPUT_MAX_CHARS = 4_000
- 
- /**
-  * The text of the messages a summary compaction kept verbatim. History rebuilds it from `metadata.keepID`;
+diff --git a/packages/core/src/session/history.ts b/packages/core/src/session/history.ts
+index 8fa5232..7448e67 100644
+--- a/packages/core/src/session/history.ts
++++ b/packages/core/src/session/history.ts
+@@ -11,6 +11,7 @@ import type { SessionSchema } from "./schema.js"
+ import { Instructions } from "../instructions/index.js"
+ import { InstructionState } from "./instruction-state.js"
+ import { SessionBlob } from "./blob.js"
++import { KeptSteps } from "./kept-steps.js"
+ import { SessionRecentText } from "./recent-text.js"
+ import { SessionMessageTable, SessionPartTable } from "./sql.js"
+ import { SessionStored } from "./stored.js"
+@@ -273,6 +274,18 @@ const withRecentText = Effect.fnUntraced(function* (
+     .orderBy(asc(SessionMessageTable.seq))
+     .all()
+     .pipe(Effect.orDie)
++  // clank (patches/0008): the kept work as the messages it was, after the summary. An older checkpoint in between is
++  // covered by this one.
++  const cap = KeptSteps.capOf(compaction)
++  if (cap !== undefined) {
++    const seqs = new Map(rows.map((row) => [row.id, row.seq]))
++    const steps = (yield* decodeMessageRows(db, rows)).filter(KeptSteps.belongs)
++    return [
++      first,
++      ...steps.map((message) => ({ seq: seqs.get(message.id) ?? first.seq, message: KeptSteps.shown(message, cap) })),
++      ...entries.slice(1),
++    ]
++  }
+   // The recent text names attachments by mime and name only, so their bytes are never read.
+   const kept = yield* Effect.forEach(yield* withParts(db, rows), decodeStoredRow, { concurrency: 1 })
+   const recent = kept.map(SessionRecentText.messageToText).filter(Boolean).join("\n\n")
+diff --git a/packages/core/src/session/kept-steps.ts b/packages/core/src/session/kept-steps.ts
+new file mode 100644
+index 0000000..fee3d47
+--- /dev/null
++++ b/packages/core/src/session/kept-steps.ts
+@@ -0,0 +1,49 @@
++export * as KeptSteps from "./kept-steps.js"
++
++/**
++ * clank (patches/0008): the latest work a summary keeps, as the messages it was: tool calls and their results, not a
++ * text record of them inside the checkpoint. A model that gets text loses its place. With the same summary at the same
++ * moment, qwen4 took the right next step in 5 of 10 tries after text and in 12 of 12 after real steps.
++ *
++ * A checkpoint made this way has `metadata.clankSteps`: the most characters one tool output keeps. History puts the
++ * messages from `metadata.keepID` up to the checkpoint after it (history.ts). The rows themselves stay whole.
++ */
++
++import { SessionMessage } from "./message.js"
++import { SessionRecentText } from "./recent-text.js"
++
++/** The output cap a checkpoint was made with; undefined for one that keeps its recent part as text. */
++export const capOf = (message: SessionMessage.CompactionCompleted) => {
++  const cap = message.metadata?.clankSteps
++  return typeof cap === "number" && cap > 0 ? cap : undefined
++}
++
++/** Whether a message can be part of the kept work: what the text record would show too. */
++export const belongs = (message: SessionMessage.Info) => SessionRecentText.messageToText(message) !== ""
++
++const shorten = (text: string, cap: number) => {
++  if (text.length <= cap) return text
++  const chars = Array.from(text)
++  const head = Math.floor((cap * 2) / 3)
++  const tail = cap - head
++  if (chars.length <= cap) return text
++  return `${chars.slice(0, head).join("")}\n[… ${chars.length - cap} characters left out of this copy to save room. The tool returned them, and they were read, when it ran …]\n${chars.slice(-tail).join("")}`
++}
++
++/**
++ * A message as it is sent after the checkpoint. Its token count is dropped: it measured the request before the summary,
++ * and would set off the next one. The same message and cap always give the same result, so the prompt stays cached.
++ */
++export function shown(message: SessionMessage.Info, cap: number): SessionMessage.Info {
++  if (message.type !== "assistant") return message
++  return {
++    ...message,
++    tokens: undefined,
++    content: message.content.map((part) => {
++      if (part.type !== "tool" || part.state.status !== "completed") return part
++      const [first, ...rest] = part.state.content
++      const cut = (item: typeof first) => (item.type === "text" ? { ...item, text: shorten(item.text, cap) } : item)
++      return { ...part, state: { ...part.state, content: [cut(first), ...rest.map(cut)] as const } }
++    }),
++  }
++}
 diff --git a/packages/core/src/session/runner/llm.ts b/packages/core/src/session/runner/llm.ts
 index 77ecc97..3e4b089 100644
 --- a/packages/core/src/session/runner/llm.ts
@@ -1733,10 +1886,10 @@ index 0000000..b8109d7
 +})
 diff --git a/packages/core/test/clank-summarize.test.ts b/packages/core/test/clank-summarize.test.ts
 new file mode 100644
-index 0000000..b87f893
+index 0000000..bf483ef
 --- /dev/null
 +++ b/packages/core/test/clank-summarize.test.ts
-@@ -0,0 +1,299 @@
+@@ -0,0 +1,399 @@
 +// clank (patches/0008): opencode's compaction at an endpoint's context limit, by the picked summarizer, with fallbacks.
 +import { afterAll, beforeEach, expect } from "bun:test"
 +import fs from "node:fs"
@@ -1758,10 +1911,12 @@ index 0000000..b87f893
 +import { SessionMessage } from "@opencode/core/session/message"
 +import { SessionProjector } from "@opencode/core/session/projector"
 +import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-+import { SessionTable } from "@opencode/core/session/sql"
++import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
++import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 +import { SessionStore } from "@opencode/core/session/store"
 +import { LayerNode } from "@opencode/util/effect/layer-node"
 +import { DateTime, Effect, Layer, Schema, Stream } from "effect"
++import { desc, eq } from "drizzle-orm"
 +import { testEffect } from "./lib/effect"
 +
 +const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-summarize-"))
@@ -1788,6 +1943,8 @@ index 0000000..b87f893
 +let requests: LLMRequest[] = []
 +/** Models whose calls fail. */
 +let broken = new Set<string>()
++/** Whether the model copies the prompt's <template> tags. */
++let wrapped = false
 +const modelNamed = (provider: string, id: string, context: number) =>
 +  SessionRunnerModel.resolved(LanguageModel.make({ id, provider, route: OpenAIChat.route }), {
 +    capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -1803,7 +1960,7 @@ index 0000000..b87f893
 +    if (broken.has(request.model.id))
 +      return Stream.fail(new AIError({ reason: new InvalidRequestError({ message: "model is down" }) }))
 +    return Stream.make(
-+      LLMEvent.textDelta({ id: "summary", text: `## Objective\n- by ${request.model.id}\n\n## User messages, word for word\n<user-message>copied</user-message>` }),
++      LLMEvent.textDelta({ id: "summary", text: wrapped ? "<template>\n## Objective\n- x\n</template>" : `## Objective\n- by ${request.model.id}\n\n## User messages, word for word\n<user-message>copied</user-message>` }),
 +      LLMEvent.finish({ reason: { normalized: "stop" } }),
 +    )
 +  },
@@ -1850,7 +2007,7 @@ index 0000000..b87f893
 +  })
 +const run = (count: number, last: number) => Array.from({ length: count }, (_, n) => work(n, n === count - 1 ? last : 9_000 + n))
 +
-+const start = Effect.fnUntraced(function* (messages: readonly SessionMessage.Info[], directory = "/project") {
++const start = Effect.fnUntraced(function* (messages: readonly SessionMessage.Info[], directory = "/project", keep = false) {
 +  const db = (yield* Database.Service).db
 +  const store = yield* SessionStore.Service
 +  const id = Session.ID.create()
@@ -1867,6 +2024,17 @@ index 0000000..b87f893
 +    .pipe(Effect.orDie)
 +  const session = yield* store.get(id)
 +  if (!session) return yield* Effect.die("no session")
++  const save = Effect.fnUntraced(function* (rows: readonly SessionMessage.Info[]) {
++    const last = yield* db.select({ seq: SessionMessageTable.seq }).from(SessionMessageTable).where(eq(SessionMessageTable.session_id, id)).orderBy(desc(SessionMessageTable.seq)).get().pipe(Effect.orDie)
++    let seq = last?.seq ?? 0
++    for (const message of rows) {
++      const { id: messageID, type, ...data } = Schema.encodeSync(SessionMessage.Info)(message)
++      seq += 1
++      yield* db.insert(SessionMessageTable).values({ id: messageID, session_id: id, type, seq, time_created: 0, data } as never).run().pipe(Effect.orDie)
++    }
++    yield* Bus.reserveSequence(db, id, seq)
++  })
++  if (keep) yield* save(messages)
 +  const compaction = yield* SessionCompaction.Service
 +  const context = {
 +    session,
@@ -1883,7 +2051,12 @@ index 0000000..b87f893
 +    if (first?.type !== "compaction" || first.status !== "completed") return yield* Effect.die("no completed compaction")
 +    return first
 +  })
-+  return { compact, stored }
++  /** The history the next step gets, and automatic compaction run on it. */
++  const history = store.context(id)
++  const compactNow = (reason: "auto" | "manual", rows: readonly SessionMessage.Info[]) =>
++    compaction.compact({ reason, context: { ...context, messages: rows }, inputID: SessionMessage.ID.create() } as never)
++  /** Later messages, after everything the session has. */
++  return { compact, stored, history, compactNow, add: save }
 +})
 +
 +it.effect("runs at the endpoint's limit, not near the end of a large window", () =>
@@ -1995,7 +2168,7 @@ index 0000000..b87f893
 +    expect(long.all.at(-1)).toContain("Wish 49")
 +    expect(long.all.length).toBeLessThan(12)
 +    expect(SessionCompaction.userMessages([say("y".repeat(50_000))], undefined, 3_000).text.length).toBeLessThan(5_000)
-+    expect(SessionCompaction.userMessages([], undefined, 3_000)).toEqual({ all: [], text: "" })
++    expect(SessionCompaction.userMessages([], undefined, 3_000)).toEqual({ all: [], shown: [], text: "" })
 +  }),
 +)
 +
@@ -2036,6 +2209,86 @@ index 0000000..b87f893
 +    expect(requests.at(-1)!.model.id as string).toBe("small-model")
 +  }),
 +)
++
++const calls = (messages: readonly SessionMessage.Info[]) =>
++  messages.flatMap((m) => (m.type === "assistant" ? m.content.flatMap((p) => (p.type === "tool" ? [p.id] : [])) : []))
++
++it.effect("the latest work follows the summary as real steps, and doesn't set off another one", () =>
++  Effect.gen(function* () {
++    const session = yield* start([say("Build a horse page"), ...run(60, 70_000)], "/project", true)
++    yield* session.compact("auto")
++    const after = yield* session.history
++    const [checkpoint, ...steps] = after
++    expect(checkpoint?.type).toBe("compaction")
++    // About 12k tokens of them, up to the last, each whole and with its result.
++    const ids = calls(steps)
++    expect(ids.at(-1)).toBe("call_59")
++    expect(ids).toEqual(Array.from({ length: ids.length }, (_, n) => `call_${60 - ids.length + n}`))
++    expect(ids.length).toBeGreaterThan(5)
++    const sent = toLLMMessages(after, chat.ref)
++    expect(sent.map((m) => m.role)).toEqual(["user", ...ids.flatMap(() => ["assistant", "tool"] as const)])
++    expect(JSON.stringify(sent[0])).not.toContain("<recent-context>")
++    // Their counts measured the request before the summary: 70k would start the next one at once.
++    expect(steps.every((m) => m.type !== "assistant" || m.tokens === undefined)).toBe(true)
++    expect(yield* session.compactNow("auto", after)).toEqual({ status: "skipped" })
++    expect(requests).toHaveLength(1)
++  }),
++)
++
++it.effect("a long output is shortened in the copy, says so, and always the same way", () =>
++  Effect.gen(function* () {
++    const long = work(1, 70_000)
++    const text = `first line\n${"x".repeat(60_000)}\nlast line`
++    const big = { ...long, content: long.content.map((p) => (p.type === "tool" ? { ...p, state: { ...p.state, content: [{ type: "text" as const, text }] } } : p)) } as typeof long
++    const session = yield* start([say("Build a horse page"), ...run(5, 9_000), big], "/project", true)
++    yield* session.compact("auto")
++    const [once, twice] = [yield* session.history, yield* session.history]
++    const shown = JSON.stringify(once.at(-1))
++    expect(shown).toContain("first line")
++    expect(shown).toContain("last line")
++    expect(shown).toContain("characters left out of this copy to save room")
++    expect(shown.length).toBeLessThan(26_000)
++    expect(once).toEqual(twice)
++    // The rest of a short task is there too; only /compact between tasks keeps nothing but the summary.
++    expect(calls(once)).toHaveLength(6)
++    const short = yield* start([say("Hello"), work(0, 9_000)], "/project", true)
++    yield* short.compact("manual")
++    expect(yield* short.history).toHaveLength(1)
++  }),
++)
++
++it.effect("a second summary can keep steps from before the first, once and in order", () =>
++  Effect.gen(function* () {
++    const session = yield* start([say("Build a horse page"), ...run(60, 70_000)], "/project", true)
++    yield* session.compact("auto")
++    const kept = calls(yield* session.history)
++    const more = [say("Make it blue"), work(60, 71_000)]
++    yield* session.add(more)
++    const before = yield* session.history
++    yield* session.compactNow("manual", before)
++    const after = yield* session.history
++    const ids = calls(after)
++    expect(after.filter((m) => m.type === "compaction")).toHaveLength(1)
++    expect(new Set(ids).size).toBe(ids.length)
++    expect(ids.at(-1)).toBe("call_60")
++    expect(ids).toEqual([...kept, "call_60"].slice(-ids.length))
++    // What the user said is there once: in the kept steps when it is recent, else in the summary.
++    const everything = JSON.stringify(toLLMMessages(after, chat.ref))
++    for (const wish of ["Build a horse page", "Make it blue"]) expect(everything.split(wish)).toHaveLength(2)
++  }),
++)
++
++it.effect("the prompt's template tags don't end up in the summary", () =>
++  Effect.gen(function* () {
++    wrapped = true
++    const session = yield* start([say("Build a horse page"), ...run(30, 70_000)])
++    yield* session.compact("auto")
++    wrapped = false
++    const { summary } = yield* session.stored
++    expect(summary).toStartWith("## Objective")
++    expect(summary).not.toContain("template>")
++  }),
++)
 diff --git a/packages/core/test/plugin/provider-chatgpt.test.ts b/packages/core/test/plugin/provider-chatgpt.test.ts
 index baf747e..a6d0784 100644
 --- a/packages/core/test/plugin/provider-chatgpt.test.ts
@@ -2049,30 +2302,6 @@ index baf747e..a6d0784 100644
    //   Effect.gen(function* () {
    //     const catalog = yield* Provider.Service
    //     const models = yield* Model.Service
-diff --git a/packages/core/test/session-compaction.test.ts b/packages/core/test/session-compaction.test.ts
-index 576431a..facd592 100644
---- a/packages/core/test/session-compaction.test.ts
-+++ b/packages/core/test/session-compaction.test.ts
-@@ -158,16 +158,16 @@ it.effect("compaction describes tool media without embedding base64", () =>
- 
- it.effect("compaction truncation does not split surrogate pairs", () =>
-   Effect.gen(function* () {
--    const prefix = "a".repeat(1_249)
-+    const prefix = "a".repeat(3_999)
-     const split = yield* recentWithToolOutput(Session.ID.make("ses_truncate_split"), [
-       { type: "text", text: `${prefix}😀suffix` },
-     ])
-     const whole = yield* recentWithToolOutput(Session.ID.make("ses_truncate_whole"), [
--      { type: "text", text: "😀".repeat(1_250) },
-+      { type: "text", text: "😀".repeat(4_000) },
-     ])
- 
-     expect(split).toEndWith(`[Tool result]: ${prefix}😀\n[truncated]`)
--    expect(whole).toEndWith(`[Tool result]: ${"😀".repeat(1_250)}`)
-+    expect(whole).toEndWith(`[Tool result]: ${"😀".repeat(4_000)}`)
-   }),
- )
- 
 diff --git a/packages/core/test/session-context-trim.test.ts b/packages/core/test/session-context-trim.test.ts
 index ffddacd..65c8b66 100644
 --- a/packages/core/test/session-context-trim.test.ts

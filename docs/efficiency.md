@@ -16,7 +16,7 @@ At the limit the summarizer reads the whole conversation and records the goal, y
 
 - that summary, up to about 4,000 tokens
 - your own messages, word for word, up to about 6,000 tokens. The first and the newest stay when they don't all fit.
-- the latest work, about 12,000 tokens, with long tool output shortened
+- the latest work, about 12,000 tokens, as the tool calls and results it was. A very long result is shortened, with a note that says so.
 
 Those sizes are for a 64,000 limit and scale with it. The next summary updates the last one. The chat shows a line where it happened, with the model that did it; click it to read the summary. Your full history stays in the chat, and the agent can search it with `context_recall`. `/compact` summarizes right away.
 
@@ -27,6 +27,16 @@ If the summarizer fails, the chat's own model does it. If that fails too, older 
 **Size.** A summarizer that holds less than the context limit can't read a whole conversation, so the oldest parts are cut first. Settings warns about that and offers a limit that fits.
 
 **Cost.** A summarizer is billed like any other model and shows under its own name in **Settings → Usage**. The chat's own model can read most of the conversation from the provider's prompt cache; another model reads it at full price, once per summary.
+
+**Why real steps.** opencode puts the latest work into the summary as text. On 2026-12-23 the moment after a real summary was replayed on qwen4 (56B, Ollama), with one file of six still to read. This counts how often the model went straight to that file:
+
+| What it was given | Right next step |
+|---|---:|
+| The whole conversation, no summary | 12 of 12 |
+| Summary, latest work as text | 5 of 10 |
+| Same summary, latest work as real steps | 12 of 12 |
+
+With text it mostly read files again. Twice in about 20 tries, counting a variant with clearer notes, it made up the value it had not read yet. This is one model at one moment of one task.
 
 ## Trimming
 

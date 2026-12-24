@@ -302,7 +302,8 @@ that), and starts it. Nothing starts by itself.
   writes them to `OPENCODE_CONTEXT_TRIM_FILE`; the server does the work.
   - *Summarize* is opencode's own compaction, started at the limit (`patches/0008`). The summarizer,
     the chat's own model unless you pick another, gets the whole conversation. What goes on is the
-    summary, your messages word for word and the latest ~12,000 tokens of work. A summarizer that
+    summary, your messages word for word and the latest ~12,000 tokens of work as real tool calls and
+    results (`session/kept-steps.ts` in the patch), not opencode's text record of them. A summarizer that
     fails or can't be used is replaced by the chat's own model, and that by a list written without a
     model, so a summary never stops the work. One on someone else's service gets the conversation
     with secrets masked (`gateway/redact.mjs`) and without the system prompt, and never a chat that
