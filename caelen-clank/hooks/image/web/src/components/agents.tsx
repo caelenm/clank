@@ -145,7 +145,7 @@ export function SearchPage() {
             <button class="btn" disabled={testing() || !url().trim()} onClick={() => void test()}>{testing() ? "Testing…" : "Test"}</button>
           </div>
           <span class="hint">
-            On Umbrel the SearXNG app answers at http://searxng-web:8080; clank finds it and uses it by itself until you pick a search here. Changes save when you leave the field. JSON
+            A SearXNG container named searxng-web on clank's Docker network (http://searxng-web:8080) is found and used by itself until you pick a search here. Changes save when you leave the field. JSON
             results must be on: add json under search.formats in its settings.yml.
           </span>
         </div>

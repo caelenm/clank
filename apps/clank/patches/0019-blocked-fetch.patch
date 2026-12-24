@@ -1,0 +1,130 @@
+diff --git a/packages/core/src/tool/clank-blocked.ts b/packages/core/src/tool/clank-blocked.ts
+new file mode 100644
+index 0000000..da78d18
+--- /dev/null
++++ b/packages/core/src/tool/clank-blocked.ts
+@@ -0,0 +1,51 @@
++// clank: says why a page fetch failed when clank's egress proxy is the reason. Without this the model
++// reads only "Transport error (GET …)" for a host the user hasn't allowed, and can't tell that from
++// a site that is down, so it never asks for access.
++import { HttpClientError } from "effect/http"
++
++const hostOf = (url: string) => {
++  try {
++    return new URL(url).hostname
++  } catch {
++    return url
++  }
++}
++
++/** The status the proxy itself answered with; undefined when the failure is the site's own. */
++const proxyStatus = (error: HttpClientError.HttpClientError) => {
++  const reason = error.reason
++  // https: Bun's fetch fails when the proxy refuses the CONNECT tunnel, and the status is in its message.
++  if (reason._tag === "TransportError") {
++    let cause: unknown = reason.cause
++    for (let depth = 0; depth < 5 && cause && typeof cause === "object"; depth++) {
++      const { code, message } = cause as { code?: unknown; message?: unknown }
++      if (code === "ERR_PROXY_TUNNEL") return Number(/\b([45]\d\d)\b/.exec(String(message))?.[1]) || undefined
++      cause = (cause as { cause?: unknown }).cause
++    }
++    return undefined
++  }
++  // http: Squid answers with an error page of its own, marked with this header.
++  if (reason._tag === "StatusCodeError" && reason.response.headers["x-squid-error"]) return reason.response.status
++  return undefined
++}
++
++/** A message for the model when the proxy refused or couldn't reach the host; undefined otherwise. */
++export const describe = (error: unknown): string | undefined => {
++  if (!HttpClientError.isHttpClientError(error)) return undefined
++  const status = proxyStatus(error)
++  if (!status) return undefined
++  const host = hostOf(error.reason.request.url)
++  if (status === 403)
++    return (
++      `Blocked by clank's sandbox: the user's Internet setting doesn't allow ${host}. The site itself was not contacted. ` +
++      `If the task needs this page, ask the user to allow it by calling clank_egress_request with host "${host}", then fetch again. ` +
++      `If that tool isn't available or they decline, tell them it is blocked and that Settings → Internet & sandbox changes it. ` +
++      `Private and local network addresses always stay blocked.`
++    )
++  return (
++    `clank's sandbox proxy allows ${host} but couldn't connect to it (${status}). The site may be down or its name wrong, ` +
++    `or the SOCKS5 proxy in Settings → Internet & sandbox, if one is on, isn't answering. Asking for access won't help.`
++  )
++}
++
++export * as ClankBlocked from "./clank-blocked.js"
+diff --git a/packages/core/src/tool/plugin/webfetch.ts b/packages/core/src/tool/plugin/webfetch.ts
+index 465e95b..288db37 100644
+--- a/packages/core/src/tool/plugin/webfetch.ts
++++ b/packages/core/src/tool/plugin/webfetch.ts
+@@ -8,6 +8,7 @@ import { Parser } from "htmlparser2"
+ import { Mime } from "../../mime.js"
+ import { Permission } from "../../permission.js"
+ import { convertHTMLToMarkdown, MAX_MARKDOWN_BYTES } from "../html-markdown.js"
++import { ClankBlocked } from "../clank-blocked.js"
+ import { collectBoundedResponseBody } from "../http-body.js"
+ 
+ export const name = "webfetch"
+@@ -165,6 +166,10 @@ export const Plugin = {
+                   })
+                 const response = yield* execute(http, check, url, input.format).pipe(
+                   Effect.catchIf(isCloudflareChallenge, () => execute(http, check, url, input.format, "opencode")),
++                  Effect.mapError((error) => {
++                    const blocked = ClankBlocked.describe(error)
++                    return blocked ? new Error(blocked) : error
++                  }),
+                 )
+                 const contentType = response.headers["content-type"] || ""
+                 const mime = mimeFrom(contentType)
+diff --git a/packages/core/test/clank-blocked.test.ts b/packages/core/test/clank-blocked.test.ts
+new file mode 100644
+index 0000000..027e907
+--- /dev/null
++++ b/packages/core/test/clank-blocked.test.ts
+@@ -0,0 +1,44 @@
++import { describe, expect, test } from "bun:test"
++import { ClankBlocked } from "@opencode/core/tool/clank-blocked"
++import { Effect } from "effect"
++import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
++
++/** Fetches `url` with a stand-in fetch and returns the failure. */
++const failure = (url: string, fetch: () => Promise<Response>) =>
++  Effect.gen(function* () {
++    const http = yield* HttpClient.HttpClient
++    return yield* http.execute(HttpClientRequest.get(url)).pipe(Effect.flatMap(HttpClientResponse.filterStatusOk), Effect.flip)
++  }).pipe(
++    Effect.provide(FetchHttpClient.layer),
++    Effect.provideService(FetchHttpClient.Fetch, fetch as unknown as typeof globalThis.fetch),
++    Effect.runPromise,
++  )
++
++const tunnel = (status: string) => () =>
++  Promise.reject(Object.assign(new Error(`Proxy refused to open a tunnel: ${status}`), { code: "ERR_PROXY_TUNNEL" }))
++const page = (status: number, headers: Record<string, string> = {}) => () => Promise.resolve(new Response("x", { status, headers }))
++
++describe("clank: why a fetch failed", () => {
++  test("https to a host the user hasn't allowed names the host and the way to ask", async () => {
++    const text = ClankBlocked.describe(await failure("https://www.example.org/a?b=c", tunnel("403 Forbidden")))
++    expect(text).toContain("doesn't allow www.example.org")
++    expect(text).toContain('clank_egress_request with host "www.example.org"')
++  })
++
++  test("http: Squid's own 403 counts, a site's doesn't", async () => {
++    const squid = await failure("http://example.org/", page(403, { "x-squid-error": "ERR_ACCESS_DENIED 0" }))
++    expect(ClankBlocked.describe(squid)).toContain("Blocked by clank's sandbox")
++    expect(ClankBlocked.describe(await failure("http://example.org/", page(403)))).toBeUndefined()
++  })
++
++  test("a proxy that can't connect isn't a missing permission", async () => {
++    const text = ClankBlocked.describe(await failure("https://example.org/", tunnel("503 Service Unavailable")))
++    expect(text).toContain("couldn't connect")
++    expect(text).not.toContain("clank_egress_request")
++  })
++
++  test("other failures keep their own message", async () => {
++    expect(ClankBlocked.describe(await failure("https://example.org/", () => Promise.reject(new Error("ECONNRESET"))))).toBeUndefined()
++    expect(ClankBlocked.describe(new Error("Request timed out"))).toBeUndefined()
++  })
++})

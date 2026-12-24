@@ -69,9 +69,20 @@ through the proxy or VPN on the same machine.
 | `CLANK_BIND` | `0.0.0.0` | The address it's published on (`127.0.0.1` for this machine only) |
 | `CLANK_ALLOWED_HOSTS` | this server's names | `name:port` for each way you open it, comma-separated |
 | `CLANK_MEM_LIMIT`, `CLANK_CPUS`, `CLANK_PIDS_LIMIT` | `4g`, `2`, `512` | Limits for the agent's container |
+| `COMPOSE_PROFILES` | `core` | `voice` adds the local speech container |
 | `TZ` | the server's | The agent's time zone |
 
 Run `./clank.sh` after editing it.
+
+## Local speech
+
+New installs leave out the speech container (several GB). To add it, choose **Settings → Voice →
+Built-in → Install local speech**, then run `./clank.sh` again on the server.
+
+If you start clank another way (your own Compose project, a stack manager), that request is never
+read. Set `COMPOSE_PROFILES=voice` in clank's `.env` and bring it up again with
+`docker compose up -d`. Restarting the containers isn't enough. Afterwards, download a voice model
+in **Settings → Voice**.
 
 ## What's different from the desktop apps
 

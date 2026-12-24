@@ -33,7 +33,7 @@ export function readDenials(file, limit = 20) {
     })
 }
 
-export async function runDoctor({ settings, endpointModels, shell, packs, speech, mcp, denialsFile, dataDirs }) {
+export async function runDoctor({ settings, endpointModels, shell, packs, speech, mcp, denialsFile, dataDirs, local = false }) {
   const s = settings.get()
   const rows = []
   const endpoints = settings.endpoints?.() ?? []
@@ -65,7 +65,7 @@ export async function runDoctor({ settings, endpointModels, shell, packs, speech
     }
   })
   if (unwritable.length)
-    rows.push(row("folders", "Data folders", "error", `Not writable by clank (owned by root): ${unwritable.join(", ")}. Speech downloads and memories fail until this is fixed. Restarting clank fixes it; or run this in the Umbrel terminal.`, {
+    rows.push(row("folders", "Data folders", "error", `Not writable by clank (owned by root): ${unwritable.join(", ")}. Speech downloads and memories fail until this is fixed. Restarting clank fixes it${local ? "." : "; or run this in the Umbrel terminal."}`, local ? undefined : {
       label: "Copy command",
       command: `sudo chown 1000:1000 ${unwritable.map((d) => `~/umbrel/app-data/caelen-clank/data/${d.split("/").filter(Boolean).at(-1)}`).join(" ")}`,
     }))
@@ -86,7 +86,7 @@ export async function runDoctor({ settings, endpointModels, shell, packs, speech
   const denials = readDenials(denialsFile)
   const mode = s.offline
     ? "Kill switch on: only self-hosted model endpoints"
-    : { off: "Off: model endpoints, your git hosts and services on Umbrel's network", registries: "Registries only", on: "On: the web on ports 80 and 443" }[s.egress]
+    : { off: "Off: model endpoints, your git hosts and other apps on clank's Docker network", registries: "Registries only", on: "On: the web on ports 80 and 443" }[s.egress]
   const recent = (denials ?? []).filter((d) => Date.now() - d.time < 3_600_000)
   rows.push({
     ...row(
@@ -110,7 +110,7 @@ export async function runDoctor({ settings, endpointModels, shell, packs, speech
   }
 
   const sp = await safely(() => speech.health())
-  // The GPU Umbrel granted (permissions: GPU): NVIDIA through nvidia-smi, Intel/AMD through /dev/dri.
+  // The GPU clank was given at start (on Umbrel, permissions: GPU): NVIDIA through nvidia-smi, Intel/AMD through /dev/dri.
   const gpu = await safely(() => shell("/workspace", "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null; echo ---; ls /dev/dri 2>/dev/null | tr '\\n' ' '"))
   const [nv = "", dri = ""] = gpu instanceof Error ? [] : gpu.output.split("---").map((x) => x.trim())
   const voiceOn = sp && !(sp instanceof Error) && sp.provider === "cuda"
@@ -118,7 +118,7 @@ export async function runDoctor({ settings, endpointModels, shell, packs, speech
     rows.push(row("gpu", "GPU", "ok", `The agent can use ${nv.split("\n").map((l) => l.split(",").map((x) => x.trim()).join(", ")).join("; ")}. Voice runs ${voiceOn ? "on it" : "on the CPU"}.`))
   else if (dri)
     rows.push(row("gpu", "GPU", "ok", `The agent can use the graphics device in /dev/dri (${dri.trim()}) through VA-API or Vulkan. Voice runs on the CPU (it uses NVIDIA GPUs only).`))
-  else rows.push(row("gpu", "GPU", "ok", "No GPU. If this machine has one, Umbrel gives it to clank at start when its drivers are installed; nothing to do in clank."))
+  else rows.push(row("gpu", "GPU", "ok", "No GPU. If this machine has one, clank gets it at start once the host's drivers (and for NVIDIA, its container toolkit) are installed; nothing to do in clank."))
 
   // Packs and their host actions
   const pd = await safely(() => packs.doctor())
@@ -173,7 +173,9 @@ export async function runDoctor({ settings, endpointModels, shell, packs, speech
   // Speech
   const wanted = s.stt.provider === "builtin" || s.tts?.provider === "builtin"
   rows.push(
-    sp instanceof Error
+    sp?.notInstalled
+      ? row("speech", "Speech service", wanted ? "warn" : "ok", wanted ? "Voice is on, but local speech isn't installed yet." : "Not installed (optional).", wanted ? { label: "Finish in Voice settings", page: "voice" } : undefined)
+      : sp instanceof Error
       ? row("speech", "Speech service", wanted ? "error" : "warn", sp.message, wanted ? { label: "Voice settings", page: "voice" } : undefined)
       : row("speech", "Speech service", "ok", wanted ? "Answering." : "Answering (not in use)."),
   )

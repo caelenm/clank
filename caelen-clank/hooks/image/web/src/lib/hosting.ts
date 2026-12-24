@@ -1,7 +1,7 @@
 // Where a model endpoint runs: "self" (your own hardware: green) or "remote" (someone else's
 // service: yellow). The gateway guesses the same way (gateway/settings.mjs endpointHosting).
 
-/** A private address or a Docker/Umbrel name means self-hosted; anything else remote. */
+/** A private address or a Docker name means self-hosted; anything else remote. */
 export function guessHosting(url: string): "self" | "remote" {
   let host = ""
   try {

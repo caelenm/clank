@@ -83,7 +83,7 @@ The desktop installers set up Docker if needed and add clank to your apps. On a 
 
 ### Optional components
 
-Starting with the 0.4.34 development build, new desktop and Docker installations start with a smaller server. Upgrades keep existing components. Use **Settings → Packs** to schedule LaTeX or **Settings → Voice** to schedule local speech. Restart through the launcher or run the Docker host launcher again, then choose a speech model. Office, Chromium, Java and Android remain separate packs.
+Starting with the 0.4.34 development build, new desktop and Docker installations start with a smaller server. Upgrades keep existing components. Use **Settings → Packs** to schedule LaTeX or **Settings → Voice** to schedule local speech. Then close and reopen the app, or run `./clank.sh` again on a Docker host, and choose a speech model. If you start Clank with your own Compose setup or a stack manager, use the manual settings below instead: the scheduled request is read only by Clank's launchers. Office, Chromium, Java and Android remain separate packs.
 
 For manual configuration, set `CLANK_SERVER_IMAGE=server` for LaTeX or `COMPOSE_PROFILES=voice` for speech in Clank's `.env`.
 Keep this file private because it also contains credentials.

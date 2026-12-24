@@ -73,7 +73,7 @@ function PackCard(props: { pack: Pack; busy: boolean; onInstall: (keep: boolean)
           <div class="host-action">
             <div style={{ "font-size": "13px" }}>
               <b>Host action{h.optional ? " (optional)" : ""}:</b> {h.why}. A container can't do this for itself; add to the <span class="mono">server</span> service in{" "}
-              <span class="mono">apps/clank/umbrel/docker-compose.yml</span>, then reinstall clank:
+              clank's <span class="mono">docker-compose.yml</span>, then recreate its containers:
             </div>
             <pre class="tool-pre" style={{ margin: "6px 0 0" }}>{hostActionLines(h.id)}</pre>
           </div>

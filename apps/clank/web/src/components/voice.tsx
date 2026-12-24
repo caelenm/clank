@@ -6,13 +6,14 @@ import { app, errorText } from "../lib/state"
 import { gateway, type SpeechModel, type SpeechModels } from "../lib/api"
 import { formatSize } from "./files"
 import { confirm } from "./ui"
+import { onDockerHost } from "../lib/voice"
 
 type Provider = "off" | "builtin" | "external"
 
 /** Why the browser won't give us the microphone here, or undefined when it will. */
 export function micBlocked(): string | undefined {
   if (!window.isSecureContext)
-    return "Browsers allow the microphone only over HTTPS or on localhost, and this page is plain http. Open clank over HTTPS, for example with Tailscale Serve (https://<your-umbrel>.<tailnet>.ts.net), and the mic works."
+    return "Browsers allow the microphone only over HTTPS or on localhost, and this page is plain http. Open clank over HTTPS, for example with Tailscale Serve (https://<your-server>.<tailnet>.ts.net), and the mic works."
   if (!navigator.mediaDevices?.getUserMedia) return "This browser can't record audio."
   return undefined
 }
@@ -51,10 +52,32 @@ export async function refreshSpeech() {
   }
 }
 
+/** The container is missing until clank is started again in a way that adds it. */
+const missing = () => app.settings()?.speechInstalled === false
+
+/** The step only the owner can take: nothing in clank may start containers on the host. */
+function FinishInstall() {
+  return (
+    <div class="notice" style={{ margin: "8px 0" }}>
+      <Show when={onDockerHost(app.settings())} fallback={<>Local speech isn't installed yet. Close clank and open it again: it downloads speech as it starts, which can take a while.</>}>
+        <b>One step left, on the server that runs clank</b>
+        <ul style={{ margin: "6px 0", "padding-left": "18px" }}>
+          <li>If you start clank with <span class="mono">clank.sh</span>: run <span class="mono">./clank.sh</span> again.</li>
+          <li>
+            If you start it with Docker Compose or another tool: set <span class="mono">COMPOSE_PROFILES=voice</span> in clank's <span class="mono">.env</span>, then bring it up
+            again (<span class="mono">docker compose up -d</span>).
+          </li>
+        </ul>
+        Restarting the containers, or updating without that setting, doesn't add speech. Then download a voice model here.
+      </Show>
+    </div>
+  )
+}
+
 /** Every built-in model of a kind. With an NVIDIA GPU the larger ones are recommended. */
 export function ModelCard(props: { kind: "stt" | "tts" }) {
   async function requestVoice() {
-    if (!await confirm({title:"Install local speech?",body:"Clank will download the speech image on its next launcher start. It can use several GB of disk space. Voice models are downloaded separately.",ok:"Schedule install"})) return
+    if (!await confirm({title:"Install local speech?",body:`${onDockerHost(app.settings()) ? "Then finish on the server: the next step is shown here." : "Clank will download the speech image the next time you open it."} It can use several GB of disk space. Voice models are downloaded separately.`,ok:"Schedule install"})) return
     try {
       await gateway.installVoice()
       await refreshSpeech()
@@ -70,7 +93,7 @@ export function ModelCard(props: { kind: "stt" | "tts" }) {
         </div>
       </Show>
       <Show when={!speech()?.service.optional} fallback={
-        <Show when={!speech()?.service.pending} fallback={<p>Installation scheduled. Close and reopen Clank through the launcher, or run the Docker host launcher again.</p>}>
+        <Show when={!speech()?.service.pending} fallback={<FinishInstall />}>
           <p class="muted">{speech()?.service.error}</p>
           <button class="btn small primary" onClick={requestVoice}>Install local speech</button>
         </Show>
@@ -197,7 +220,7 @@ function SttCard() {
     try {
       app.setSettings(await gateway.saveStt({ provider: provider(), baseURL: baseURL(), model: model(), ...(key() ? { apiKey: key() } : {}) }))
       setKey("")
-      setMsg({ ok: true, text: provider() === "off" ? "Saved. The mic button is hidden." : "Saved. The mic button is in the composer." })
+      setMsg({ ok: true, text: provider() === "off" ? "Saved. The mic button is hidden." : provider() === "builtin" && missing() ? "Saved. The mic button appears once local speech is installed." : "Saved. The mic button is in the composer." })
     } catch (e) {
       setMsg({ ok: false, text: errorText(e) })
     }
@@ -219,12 +242,12 @@ function SttCard() {
       setTesting(undefined)
     }
   }
-  const saved = () => app.settings()!.stt.provider === provider() && provider() !== "off"
+  const saved = () => app.settings()!.stt.provider === provider() && provider() !== "off" && !(provider() === "builtin" && missing())
   return (
     <div class="card">
       <b style={{ "font-size": "15px" }}>Speech to text</b>
       <p class="muted" style={{ "font-size": "13px", margin: "4px 0 0" }}>Dictate into the composer with the mic button.</p>
-      <ProviderPicker value={provider()} onChange={setProvider} builtin="NVIDIA Parakeet, on this Umbrel's CPU" />
+      <ProviderPicker value={provider()} onChange={setProvider} builtin="NVIDIA Parakeet, on this server's CPU" />
       <Show when={provider() === "builtin"}>
         <ModelCard kind="stt" />
         <p class="muted" style={{ "font-size": "12.5px" }}>
@@ -248,7 +271,7 @@ function SttCard() {
       <Show when={testing()}>{(t) => <div class="notice ok">{t()}</div>}</Show>
       <Show when={msg()}>{(m) => <div class={`notice ${m().ok ? "ok" : "err"}`}>{m().text}</div>}</Show>
       <div class="row" style={{ "justify-content": "flex-end" }}>
-        <button class="btn" disabled={!saved() || Boolean(testing())} onClick={test} title={saved() ? "Record 3 seconds and transcribe" : "Save first"}>Test</button>
+        <button class="btn" disabled={!saved() || Boolean(testing())} onClick={test} title={saved() ? "Record 3 seconds and transcribe" : provider() === "builtin" && missing() ? "Install local speech first" : "Save first"}>Test</button>
         <button class="btn primary" onClick={save}>Save</button>
       </div>
     </div>
@@ -278,7 +301,7 @@ function TtsCard() {
         await gateway.saveTts({ provider: provider(), voice: voice(), speed: speed(), baseURL: baseURL(), model: model(), externalVoice: externalVoice(), ...(key() ? { apiKey: key() } : {}) }),
       )
       setKey("")
-      if (!quiet) setMsg({ ok: true, text: provider() === "off" ? "Saved. Replies have no speaker icon." : "Saved. Hover a reply and click the speaker to hear it." })
+      if (!quiet) setMsg({ ok: true, text: provider() === "off" ? "Saved. Replies have no speaker icon." : provider() === "builtin" && missing() ? "Saved. The speaker icon appears once local speech is installed." : "Saved. Hover a reply and click the speaker to hear it." })
       return true
     } catch (e) {
       setMsg({ ok: false, text: errorText(e) })
@@ -308,22 +331,24 @@ function TtsCard() {
     <div class="card">
       <b style={{ "font-size": "15px" }}>Text to speech</b>
       <p class="muted" style={{ "font-size": "13px", margin: "4px 0 0" }}>A speaker icon on each reply reads it aloud. Code blocks are skipped.</p>
-      <ProviderPicker value={provider()} onChange={setProvider} builtin="Kokoro, on this Umbrel's CPU" />
+      <ProviderPicker value={provider()} onChange={setProvider} builtin="Kokoro, on this server's CPU" />
       <Show when={provider() === "builtin"}>
         <ModelCard kind="tts" />
-        <div class="grid2">
-          <div class="field">
-            <label>Voice</label>
-            <select value={voice()} disabled={!voices()?.voices.length} onChange={(e) => setVoice(e.currentTarget.value)}>
-              <Show when={!voices()?.voices.length}><option value={voice()}>{voice()}</option></Show>
-              <For each={voices()?.voices}>{(v) => <option value={v.id} selected={v.id === voice()}>{v.name}</option>}</For>
-            </select>
+        <Show when={!missing()}>
+          <div class="grid2">
+            <div class="field">
+              <label>Voice</label>
+              <select value={voice()} disabled={!voices()?.voices.length} onChange={(e) => setVoice(e.currentTarget.value)}>
+                <Show when={!voices()?.voices.length}><option value={voice()}>{voice()}</option></Show>
+                <For each={voices()?.voices}>{(v) => <option value={v.id} selected={v.id === voice()}>{v.name}</option>}</For>
+              </select>
+            </div>
+            <div class="field">
+              <label>Speed {speed().toFixed(2)}×</label>
+              <input type="range" min="0.8" max="1.4" step="0.05" value={speed()} onInput={(e) => setSpeed(Number(e.currentTarget.value))} />
+            </div>
           </div>
-          <div class="field">
-            <label>Speed {speed().toFixed(2)}×</label>
-            <input type="range" min="0.8" max="1.4" step="0.05" value={speed()} onInput={(e) => setSpeed(Number(e.currentTarget.value))} />
-          </div>
-        </div>
+        </Show>
       </Show>
       <Show when={provider() === "external"}>
         <div class="field">
@@ -343,7 +368,7 @@ function TtsCard() {
       </Show>
       <Show when={msg()}>{(m) => <div class={`notice ${m().ok ? "ok" : "err"}`}>{m().text}</div>}</Show>
       <div class="row" style={{ "justify-content": "flex-end" }}>
-        <button class="btn" disabled={provider() === "off" || playing() || (provider() === "builtin" && !ready())} onClick={test}>{playing() ? "Playing…" : "Test"}</button>
+        <button class="btn" disabled={provider() === "off" || playing() || (provider() === "builtin" && (missing() || !ready()))} onClick={test}>{playing() ? "Playing…" : "Test"}</button>
         <button class="btn primary" onClick={() => save()}>Save</button>
       </div>
     </div>
@@ -359,7 +384,7 @@ export function VoicePage() {
   return (
     <>
       <h3>Voice</h3>
-      <p class="lede">Talk to clank, and have it read replies aloud. Built-in models run on this Umbrel, in a container only the gateway can reach; nothing leaves the box.</p>
+      <p class="lede">Talk to clank, and have it read replies aloud. Built-in models run on the machine that runs clank, in a container only the gateway can reach; nothing leaves the box.</p>
       <SttCard />
       <TtsCard />
     </>

@@ -1,7 +1,7 @@
 // clank's service worker: just enough to install the UI as an app, and to say so plainly when
-// the Umbrel can't be reached. It must never strand a browser on an old build, so:
+// its server can't be reached. It must never strand a browser on an old build, so:
 //
-// - Navigations go to the network first. The page, Umbrel's login redirect and every update come
+// - Navigations go to the network first. The page, a login redirect and every update come
 //   from the gateway; only when the network fails is the offline page shown.
 // - /assets/* is cache first. Vite names those files by content hash, so a cached one is always
 //   the right one, and a new build asks for new names.

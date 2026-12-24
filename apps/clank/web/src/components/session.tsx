@@ -12,6 +12,7 @@ import { confirm } from "./ui"
 import { Diff, ToolBlock, type FileDiff, type ToolPart } from "./tools"
 import { Dock } from "./dock"
 import { speaking, toggleSpeak } from "../lib/speech-player"
+import { voiceOn } from "../lib/voice"
 import { redact } from "../lib/redact"
 import { describeModelError, imageUnsupported } from "../lib/errors-text"
 import { latestTodos } from "../lib/tasks"
@@ -266,7 +267,7 @@ export function Transcript(props: { sessionID: string; nested?: boolean; onRetry
                       Retrying (attempt {msg.retry.attempt}): {redact(describeModelError(msg.retry.error as any, (msg as any).model?.id ?? (msg as any).modelID))}
                     </div>
                   </Show>
-                  <Show when={!props.nested && !streaming() && app.settings()?.tts && app.settings()!.tts!.provider !== "off" && replyText(msg)}>
+                  <Show when={!props.nested && !streaming() && voiceOn(app.settings(), "tts") && replyText(msg)}>
                     {(text) => (
                       <div class="msg-actions">
                         <button

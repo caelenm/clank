@@ -1,7 +1,7 @@
 # clank
 
-A personal, educational build of [opencode](https://github.com/anomalyco/opencode) packaged as an
-Umbrel app. opencode's agent, tools and permission engine are unchanged; clank adds a browser UI
+A personal, educational build of [opencode](https://github.com/anomalyco/opencode) that runs
+on your own machine. opencode's agent, tools and permission engine are unchanged; clank adds a browser UI
 laid out like a web agent's Code tab, a sandbox around everything the agent runs, git over HTTPS,
 and a quiet line above the prompt with what the last response cost.
 
@@ -15,40 +15,41 @@ Built from **opencode v2.4.1** (`UPSTREAM`), plus two small patches.
 
 ## Install
 
-Add the store as described in the [store README](../../README.md), then install **clank** from
+For Windows, macOS, Linux and any Docker host, see the [repository README](../../README.md#install).
+On Umbrel, add the store as described in the [store README](../../README.md), then install **clank** from
 **Caelen's Apps**. Umbrel builds the three images on the box: the first install takes several
 minutes and about 6 GB of disk (a little under 7 GB with the full LaTeX set). Open clank and:
 
 1. **Settings → Model endpoints.** Base URL of any OpenAI-compatible server, e.g.
-   `http://umbrel.local:11434/v1` (Ollama) or a hosted `https://…/v1`, and an API key if it needs
+   `http://192.168.1.10:11434/v1` (Ollama) or a hosted `https://…/v1`, and an API key if it needs
    one. **Add endpoint** for more (Ollama and OpenRouter side by side); each keeps its own models,
    key and headers. **Fetch from /models**, pick a default code model across all of them, a default
    chat model if Chat should start on another one (and optionally a small model for titles), **Test tool calling** (opencode needs it), **Save**. Fetching also reads, from the endpoint's
    metadata and never a model call, whether each model takes images and what it costs, when the
    endpoint publishes prices; a cost the endpoint reports per request always wins. Each model can be
    limited to Build, Plan or Auto, for small models that should answer questions only.
-2. **Settings → Git.** Add GitHub and/or the Umbrel's Gitea with a personal access token
+2. **Settings → Git.** Add GitHub and/or your own Gitea with a personal access token
    (fine-grained, limited to the repos you need) and the name and email to commit as.
    **Test connection** shows the account.
 3. **New**, then **Choose environment** to clone a repo (or paste a URL, or start an empty one),
    and describe the task.
 
-Access is `http://umbrel.local:8517` on the LAN, behind Umbrel's login. Use Tailscale for remote
-access.
+Open clank at `http://<server>:8517` on the LAN. On Umbrel its login is in front; everywhere else clank
+signs you in itself. Use Tailscale for remote access.
 
 **As an app.** clank is a PWA: **Android** and **desktop** offer *Install* in the browser's menu
 (or the icon in the address bar), and **iOS** has Share → *Add to Home Screen*. It then opens in
 its own window with the clank icon, and a shortcut for New chat and Files. Android takes the
 maskable icon, iOS the 180px one, both drawn by `dev/make-icons.py` and committed in
-`web/public`. Browsers only install from a secure address, so use Umbrel's
-`https://umbrel.local:8517` or a tailnet name with a real certificate — over plain
-`http://umbrel.local:8517` the app still works but there is no *Install* and no offline page.
-Either way Umbrel's login is in front, and the installed window shows it when the session expires.
+`web/public`. Browsers only install from a secure address, so use
+`localhost`, or an https address such as a tailnet name with a real certificate. Over plain
+`http://<server>:8517` the app still works but there is no *Install* and no offline page. When your
+sign-in expires, the installed window shows the login.
 
 ## What's where
 
 ```
-browser ─▶ Umbrel app proxy (login) ─▶ gateway:8080 ─▶ server:4096 (opencode)
+browser ─▶ login (Umbrel's, or clank's) ─▶ gateway:8080 ─▶ server:4096 (opencode)
                                           │                  │ agent's shell, git, builds
                                           │ Settings          ▼
                                           └─ writes rules ─▶ egress:3128 (Squid) ─▶ endpoint, git hosts,
@@ -72,7 +73,7 @@ browser ─▶ Umbrel app proxy (login) ─▶ gateway:8080 ─▶ server:4096 (
 | `gateway` | gateway | clank's own settings, memories, trusted repos, and the secrets the agent must not read: model endpoint keys, git tokens, speech keys, remote MCP servers' headers and sign-in tokens (`oauth/`) |
 | `mcp-secrets` | gateway (rw), mcp (ro) | local MCP servers' secrets and the list of servers the mcp container runs |
 | `mcp-home` | mcp | `/home/oc` of the mcp container: its npm and uv caches |
-| `egress` | gateway (rw), egress (ro) | Squid's rules. The server never sees this folder |
+| `egress` | gateway (rw), egress (ro) | Squid's rules, and the SOCKS5 proxy's address and password while it is on. The server never sees this folder |
 | `speech` | gateway (rw), speech (ro) | downloaded speech models (not backed up) |
 | `memory` | gateway (rw), server (ro, `/etc/clank-memory`) | memories as the model sees them |
 | `policy` | gateway (rw), server (ro, `/etc/clank-policy`) | rules the agent follows but can't change: the trusted repos |
@@ -83,10 +84,10 @@ browser ─▶ Umbrel app proxy (login) ─▶ gateway:8080 ─▶ server:4096 (
 | Path | What |
 |---|---|
 | `Dockerfile` | One file, four targets. Clones `UPSTREAM`, checks the commit, applies `patches/`, adds `web/` as `packages/clank-web`, installs only the CLI and web workspaces with Bun |
-| `patches/` | The changes to opencode: `0001` cost source (see Cost), `0002` repo config only when trusted (see Tools), `0003` subagent limit, `0004` compaction target, `0005` image count (see Cowork), `0006` only the gateway may use the API (see The sandbox), `0007` context trimming, `0008` the context limit per endpoint: summarizing or trimming at it, the pause after many steps, fresh tool output sized to it and leaner requests to remote endpoints (see Long conversations), `0017` edits that survive a crash, `0018` skills and instruction files of other tools |
+| `patches/` | The changes to opencode: `0001` cost source (see Cost), `0002` repo config only when trusted (see Tools), `0003` subagent limit, `0004` compaction target, `0005` image count (see Cowork), `0006` only the gateway may use the API (see The sandbox), `0007` context trimming, `0008` the context limit per endpoint: summarizing or trimming at it, the pause after many steps, fresh tool output sized to it and leaner requests to remote endpoints (see Long conversations), `0017` edits that survive a crash, `0018` skills and instruction files of other tools, `0019` a page the egress proxy refused says so and how to ask for it |
 | `web/` | The UI: Solid + Vite on upstream's generated client and Solid data layer (`@opencode/client`, `@opencode/client/solid`) |
 | `gateway/` | Node, no dependencies: proxy, static files, Settings routes, git through the server's shell API, Auto mode, sandbox detection |
-| `egress/` | Squid config and the entrypoint that reloads it when the rules change |
+| `egress/` | Squid config and the entrypoint that reloads it when the rules change; `socks/` is clank-socks (Go, standard library only), Squid's way to a SOCKS5 proxy |
 | `server/clank-preview*.mjs` | The Preview tab's dev servers, and the agent's tool for them |
 | `packs/` | Pack manifests (Settings → Packs) and the format |
 | `speech/` | The speech service (`server.py`, stdlib HTTP around sherpa-onnx) and its hash-pinned requirements |
@@ -117,14 +118,22 @@ are opt-in, in Settings → Internet & sandbox: Off (the default), Registries on
 - `sandbox` is `internal: true` with an isolated bridge, so the server has no route anywhere. A
   command that ignores `HTTP(S)_PROXY` gets nowhere.
 - **Internet off** (default): no public web. The proxy allows the model endpoints, each git
-  remote, SearXNG and Kiwix on their ports, the local services you list, and other Umbrel apps'
-  web services by container name (`<app>_<service>_<n>`: HTTP on any port, tunnels to 443 only;
+  remote, SearXNG and Kiwix on their ports, the local services you list, and other apps'
+  web services on clank's Docker network by container name (`<app>_<service>_<n>`: HTTP on any port, tunnels to 443 only;
   never their databases, caches, Docker daemons, Bitcoin/Lightning nodes or Tor, by service name
   and by port, and never clank's own). **Registries only**:
   also the package registries. **On**: also any public host on 80/443. The rest of the LAN and
-  the Umbrel host stay closed, and CONNECT to the internet is for 443 only, so SSH and databases
+  the machine itself stay closed, and CONNECT to the internet is for 443 only, so SSH and databases
   never go out. Flip it from the globe on the Container chip or in Settings; Squid reloads
   within a second, no restart.
+- **SOCKS5 proxy** (optional, off by default): sends the agent's public web traffic (pages, package
+  downloads, hosts you allowed) through your proxy, with a username and password if it needs one.
+  Squid still decides what is allowed, then hands the request to `clank-socks` in the same container.
+  If the proxy is down or refuses, those requests fail; they never go out directly. Model endpoints,
+  git hosts, remote MCP servers, SearXNG, Kiwix, local services, other apps and the gateway's
+  own downloads don't use it. Site names are looked up by this machine's DNS, not by the proxy: that
+  keeps private addresses blocked, but your DNS server still sees the names, and `.onion` names don't
+  work.
 - **Network kill switch** (true offline mode): only *self-hosted* model endpoints (Ollama) stay
   reachable, whatever Internet says. Git hosts (Gitea, GitHub), Kiwix, SearXNG, other apps, local
   services, remote models and the web are cut, for the agent (the egress rules) and for the
@@ -182,8 +191,8 @@ Versions are pinned in the `Dockerfile`'s `ARG`s. What the agent installs later 
 `uv tool install`, `npm i -g`, `cargo install`, `go install`, micromamba) goes to
 `/opt/packages` and survives updates; the preinstalled toolchains themselves are read-only.
 
-**Why no root.** clank's container shares the Umbrel's kernel, so root inside it is one kernel or
-Docker bug away from root on the Umbrel and every other app on it. opencode on a laptop runs as
+**Why no root.** clank's container shares the host's kernel, so root inside it is one kernel or
+Docker bug away from root on that machine and every other app on it. opencode on a laptop runs as
 your user and asks before `sudo`; hosted agents that do run as root use a throwaway VM per
 session, which a home server can't offer. So: a full toolchain at build time, rootless installs
 at run time, no `apt` at run time.
@@ -228,7 +237,7 @@ at run time, no `apt` at run time.
   the file to `/workspace/shared` and the chat shows a card with Preview, Open and Download. The
   **Files** page in the sidebar lists everything shared, newest first, and, on its second tab,
   every file the agent created or changed (from opencode's record of each step, build clutter
-  like `.aux` and `.log` left out), each with a preview. Shared files are also in Umbrel's Files
+  like `.aux` and `.log` left out), each with a preview. On Umbrel, shared files are also in the Files
   app under Apps › caelen-clank › data › workspace › shared. Files are served as untrusted
   content: HTML, SVG and text get a sandbox policy so they can't act as clank, and nothing
   outside `/workspace` (or reached through a symlink) is served. **Web pages run**: Preview and Open
@@ -281,7 +290,7 @@ that), and starts it. Nothing starts by itself.
   worktrees of one repo can both run. Up to 6 at once; one stops when its folder is deleted.
 - **How it's shown**: the gateway streams pictures of the page from Chromium's DevTools and sends back
   a fixed set of checked actions (`gateway/browser.mjs`). No port is published and no page of the
-  app's runs in your browser, so it works the same on a phone, on Umbrel and over Tailscale.
+  app's runs in your browser, so it works the same on a phone, on another computer and over Tailscale.
   DevTools is open to the gateway only (`server/clank-browser-relay.mjs`).
 - **The agent** sees and uses the same page once you press **Let the agent use the preview** (the
   **App preview** tool in Settings → Tools, off by default, `server/clank-preview-mcp.mjs`): start,
@@ -338,7 +347,7 @@ that), and starts it. Nothing starts by itself.
     the conversation, earlier reasoning and tool results, for the last call and the week, and the
     cost popover shows the last call's split.
 - **Search** (Settings → Search): opencode's own web search (needs internet on), or your SearXNG
-  through clank's `web_search` tool. Umbrel's SearXNG app (`http://searxng-web:8080`, or
+  through clank's `web_search` tool. A SearXNG container next to clank (`http://searxng-web:8080`, or
   `searxng_web_1:8080`) is found and used on its own until you pick a search provider yourself; a
   URL you type is saved when you leave the field. A SearXNG host is always reachable, so search works with
   internet off; JSON must be enabled in its `settings.yml` (`search.formats: [html, json]`). Chat
@@ -515,7 +524,7 @@ registries) on ports 80/443, so dependencies install and nothing else does.
 and the rest of the LAN stay closed, and the agent reaches only the model endpoint, your git hosts
 and the **local services** you list by container name and port (`kiwix_web_1:8080`,
 `gitea_server_1:8085`). Anything you didn't list stays closed, other apps' containers and the
-Umbrel host included, and CONNECT goes only to 443 (and to the ports of what you listed). It wins
+machine itself included, and CONNECT goes only to 443 (and to the ports of what you listed). It wins
 over Internet being on, so it is the one switch to flip on a box that should never go out.
 
 In every mode, hosts that you didn't type into Settings (ones the agent asked for and you
@@ -646,7 +655,7 @@ no separate protocol server and no plugin SDK of clank's own.
 **Settings → Voice** turns on speech-to-text (the mic in the composer) with one of:
 
 - **Built-in**: NVIDIA Parakeet TDT 0.6B v3 (int8, CC-BY-4.0, 25 European languages), run on the
-  Umbrel's CPU by sherpa-onnx in clank's `speech` container. **Download** fetches it (670 MB) from
+  machine's CPU by sherpa-onnx in clank's `speech` container. **Download** fetches it (670 MB) from
   Hugging Face at a pinned commit; every file is checked against the sha256 in
   `gateway/speech-models.json`, and a mismatch deletes it. The download goes through the gateway,
   not the agent's egress, and once it's there speech works with internet off. Nothing is loaded
@@ -666,9 +675,9 @@ screens) reads it aloud; click again to stop. Code blocks are skipped, links rea
   OpenAI) with its own model, voice and key. When set, it replaces the built-in voice.
 
 Browsers only give a page the microphone over HTTPS or on localhost, and
-`http://umbrel.local:8517` is neither: the mic explains this instead of recording. Open clank
+`http://<server>:8517` is neither: the mic explains this instead of recording. Open clank
 over HTTPS to use it, for example with [Tailscale Serve](https://tailscale.com/kb/1312/serve)
-(`https://<umbrel>.<tailnet>.ts.net`), which the gateway accepts as the address you opened it by.
+(`https://<server>.<tailnet>.ts.net`), which the gateway accepts as the address you opened it by.
 
 ## Cost
 
@@ -749,9 +758,10 @@ CI (`.github/workflows/clank.yml`) does all of this on every change.
 | Milestone | Covered by | Not covered here |
 |---|---|---|
 | 1 Container and sandbox | `test-sandbox.sh` (46 checks, including Tailscale and cross-site origins and another app's `server` on Umbrel's network) | Real internet, which the test machine doesn't have; a fake public host stands in |
+| SOCKS5 proxy | `test-socks.sh` with the real egress image: public http and https through the proxy, SearXNG direct, private addresses and the proxy itself refused, nothing sent out when the proxy is down or refuses; `egress/socks` Go tests; gateway tests; `clank-blocked` in the patches' own tests | A real provider's proxy |
 | 2 Umbrel install | `test-stack.sh` on the real compose file | Install, restart and update on an actual Umbrel |
 | 3 Web UI | `e2e-ui.cjs`, opened by a non-localhost name: edit → test → fix loop, permission answers, second tab, phone layout | |
-| Installable (PWA) | `pwa.test.mjs`: what the service worker caches and what it never touches, the offline page, the cap on cached files; `e2e-ui.cjs`: the manifest and its 192, 512 and maskable icons, the iOS PNG, the worker registering over a secure address, the offline page when the Umbrel can't be reached | Install on a real Android and iPhone over HTTPS (it needs a secure address and a certificate browsers accept, which the test stack doesn't have) |
+| Installable (PWA) | `pwa.test.mjs`: what the service worker caches and what it never touches, the offline page, the cap on cached files; `e2e-ui.cjs`: the manifest and its 192, 512 and maskable icons, the iOS PNG, the worker registering over a secure address, the offline page when the server can't be reached | Install on a real Android and iPhone over HTTPS (it needs a secure address and a certificate browsers accept, which the test stack doesn't have) |
 | 4 Git | `test-git.sh` with Gitea, internet off: Test connection, repo list, clone, branch, agent commit and push behind a prompt, Push button, no token in transcripts | GitHub (needs a real token) |
 | CI watch | gateway tests with a stubbed API: Gitea's version gate and commit statuses, GitHub's Actions runs for the head sha (several workflows), PR comments, reviews, merge, and what is never news | A real Gitea or GitHub round trip; the watch against the Actions API on GitHub was checked by hand |
 | Secrets | `redact.test.mjs` and `web/src/lib/redact.test.ts`: the same fixtures through both copies, ordinary text left alone, the two rule blocks compared; `e2e-ui.cjs`: a password typed into the composer, its command and its output all read `[redacted]` on screen | The stored transcript, which the model needs as it is; pixel-only surfaces (the Browser panel, downloads) |

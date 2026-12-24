@@ -21,7 +21,7 @@ import { modelInfo } from "./modelinfo.mjs"
 import { testRemote, listRepos, ownerRepo } from "./remotes.mjs"
 import { autoAllowedFor, createAutoApprover, createAutoModes } from "./autoapprove.mjs"
 import { createChangedFiles, createPageViewer, listShared, serveFile, writeZip, zipEntries } from "./files.mjs"
-import { createSpeechClient, createSpeechModels } from "./speech.mjs"
+import { createSpeechClient, createSpeechModels, speechInstalled } from "./speech.mjs"
 import { createPacks } from "./packs.mjs"
 import { createPreview } from "./preview.mjs"
 import { createStorage } from "./storage.mjs"
@@ -35,7 +35,8 @@ import { createRequests } from "./requests.mjs"
 import { detectProject } from "./detect.mjs"
 import { createMemories } from "./memories.mjs"
 import { sq } from "./server-api.mjs"
-import { installKillSwitch } from "./killswitch.mjs"
+import { KillSwitchError, installKillSwitch } from "./killswitch.mjs"
+import { normalizeSocks, testSocks } from "./socks.mjs"
 import { createSearch } from "./search.mjs"
 import { createIncognito, isIncognito } from "./incognito.mjs"
 import { createLocalAuth, hostAllowed, parseAllowedHosts, LOCKED_HTML, PAIR_HTML, PAIR_JS } from "./localauth.mjs"
@@ -108,7 +109,8 @@ const guard = createNetGuard({
 const trustAll = env.CLANK_GATEWAY_TRUST_ALL === "1"
 
 const speechModels = createSpeechModels({ dir: SPEECH_DIR, baseUrl: env.CLANK_HF_URL ?? "https://huggingface.co", log })
-const speech = createSpeechClient({ url: env.CLANK_SPEECH_URL ?? "http://caelen-clank_speech_1:8000" })
+const SPEECH_INSTALLED = speechInstalled(env.CLANK_PROFILES)
+const speech = createSpeechClient({ url: env.CLANK_SPEECH_URL ?? "http://caelen-clank_speech_1:8000", installed: SPEECH_INSTALLED })
 
 const serverApi = createServerApi({ serverUrl: SERVER_URL, password: PASSWORD })
 const git = createGit({ shell: serverApi.shell, workspace: WORKSPACE })
@@ -277,6 +279,7 @@ function publicSettings() {
     endpointLocal: isLocalHost(s.endpoint?.baseURL),
     searchLocal: s.search?.provider === "searxng" && isLocalHost(s.search?.searxngURL),
     localServices: s.localServices,
+    socks: { ...s.socks, hasPassword: Boolean(settings.socksPassword()) },
     kiwix: s.kiwix,
     registries: [...REGISTRIES, ...settings.packRegistries()],
     endpoint: s.endpoint,
@@ -288,6 +291,7 @@ function publicSettings() {
     remotes: s.remotes.map((r) => ({ ...r, hasToken: Boolean(settings.token(r)) })),
     stt: { provider: s.stt.provider, baseURL: s.stt.baseURL, model: s.stt.model, hasKey: s.stt.hasKey },
     tts: s.tts,
+    speechInstalled: SPEECH_INSTALLED,
     newBranchPerSession: s.newBranchPerSession,
     worktreePerSession: s.worktreePerSession !== false,
     allowlist: allowlist(s),
@@ -324,7 +328,7 @@ async function testSearxng(text) {
   return { ok: true, results: json.results.length }
 }
 
-// Umbrel's SearXNG app: used as soon as it answers, until you pick a search provider yourself.
+// A SearXNG app next to clank: used as soon as it answers, until you pick a search provider yourself.
 async function detectSearxng() {
   const search = settings.get().search
   if (search.chosen || search.provider === "searxng" || settings.get().offline) return
@@ -551,6 +555,20 @@ route("PUT", /^\/clank\/api\/offline$/, async (req) => {
   return publicSettings()
 })
 
+route("PUT", /^\/clank\/api\/socks$/, async (req) => {
+  settings.setSocks(await readJson(req))
+  return publicSettings()
+})
+// Tests what is typed. The saved password goes only to the saved proxy and username.
+route("POST", /^\/clank\/api\/socks\/test$/, async (req) => {
+  if (settings.get().offline) throw new KillSwitchError("the SOCKS5 proxy")
+  const input = await readJson(req)
+  const saved = settings.get().socks
+  const next = normalizeSocks({ ...input, enabled: true }, saved)
+  const same = next.host === saved.host && next.port === saved.port && next.username === saved.username
+  return testSocks({ ...next, password: typeof input.password === "string" ? input.password : same ? settings.socksPassword() : "" })
+})
+
 route("PUT", /^\/clank\/api\/local-services$/, async (req) => {
   settings.setLocalServices((await readJson(req)).services)
   return publicSettings()
@@ -700,6 +718,7 @@ route("GET", /^\/clank\/api\/doctor$/, async () => ({
     speech,
     mcp,
     denialsFile: env.CLANK_DENIED_LOG ?? "/egress-log/denied.log",
+    local: LOCAL,
     dataDirs: [env.CLANK_SPEECH_DIR ?? "/speech", env.CLANK_MEMORY_DIR ?? "/memory", env.CLANK_STATE_DIR ?? "/state", env.CLANK_POLICY_DIR ?? "/policy"],
   }),
 }))
@@ -937,13 +956,13 @@ route("POST", /^\/clank\/api\/components\/voice$/, () => {
   fs.writeFileSync(voiceRequest, "voice", { mode: 0o600 })
   return { pending: true }
 })
-if (env.CLANK_PROFILES?.split(",").includes("voice")) {
+if (SPEECH_INSTALLED) {
   try { fs.unlinkSync(voiceRequest) } catch {}
 }
 
 // Local speech models: list (with download progress), download, remove.
 route("GET", /^\/clank\/api\/speech\/models$/, async () => {
-  if (env.CLANK_PROFILES && !env.CLANK_PROFILES.split(",").some(p => p === "voice" || p === "*")) {
+  if (!SPEECH_INSTALLED) {
     return { models: speechModels.list(), service: { ok: false, optional: true, pending: fs.existsSync(voiceRequest), error: "The local speech service needs an additional image download." } }
   }
   const service = await speech.models().then(
@@ -1401,8 +1420,8 @@ async function refusal(req) {
   // Local mode has no app proxy: Docker publishes the port on 127.0.0.1 only, and a session
   // cookie (localAuth) stands in for Umbrel's login.
   if (!LOCAL && !(await guard.fromProxy(from))) {
-    log.warn(`refused ${req.method} ${redact(req.url)} from ${from}: not Umbrel's app proxy (${guard.proxyAddresses().join(", ") || "not found yet"})`)
-    if (!guard.proxyKnown()) return [503, "clank is starting (waiting for Umbrel's app proxy)"]
+    log.warn(`refused ${req.method} ${redact(req.url)} from ${from}: not the app proxy (${guard.proxyAddresses().join(", ") || "not found yet"})`)
+    if (!guard.proxyKnown()) return [503, "clank is starting (waiting for the app proxy)"]
     return [403, "forbidden"]
   }
   return undefined

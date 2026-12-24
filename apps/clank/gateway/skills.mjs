@@ -38,11 +38,11 @@ export const BUILTIN_PLUGIN = {
     },
     {
       name: "kiwix",
-      description: "Look up facts in the offline English Wikipedia on this Umbrel (Kiwix) with clank_kiwix_search; it reads the best article, or the top 3 when the first match is weak.",
+      description: "Look up facts in the offline English Wikipedia on the user's own Kiwix server with clank_kiwix_search; it reads the best article, or the top 3 when the first match is weak.",
     },
     {
       name: "wiki",
-      description: "The same offline Wikipedia lookup as the kiwix skill, under the shorter /wiki name: clank_kiwix_search in the English Wikipedia book on this Umbrel.",
+      description: "The same offline Wikipedia lookup as the kiwix skill, under the shorter /wiki name: clank_kiwix_search in the English Wikipedia book on the user's own Kiwix server.",
     },
     {
       name: "document",

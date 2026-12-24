@@ -1,6 +1,6 @@
 ---
 name: wiki
-description: The same offline Wikipedia lookup as the kiwix skill, under the shorter /wiki name: clank_kiwix_search in the English Wikipedia book on this Umbrel.
+description: The same offline Wikipedia lookup as the kiwix skill, under the shorter /wiki name: clank_kiwix_search in the English Wikipedia book on the user's own Kiwix server.
 ---
 
 # /wiki: offline Wikipedia
