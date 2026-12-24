@@ -63,8 +63,9 @@ class ClankAgent(OpenCodeV2):
         return {
             **self._location_env(),
             "OPENCODE_CONTEXT_TRIM_FILE": _TRIM,
-            "OPENCODE_COMPACTION_TARGET": "25%",
             "OPENCODE_MAX_IMAGES": "8",
+            # server/entrypoint.sh
+            "OPENCODE_FLAGS": "full_codemode,todo",
             "OPENCODE_DISABLE_MODELS_FETCH": "1",
             "OPENCODE_DISABLE_FREE_MODELS": "1",
             "OPENCODE_DISABLE_AUTOUPDATE": "1",

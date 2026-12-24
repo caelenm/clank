@@ -1,6 +1,6 @@
 diff --git a/packages/server/src/peer-allowlist.ts b/packages/server/src/peer-allowlist.ts
 new file mode 100644
-index 0000000..b2da7b8
+index 0000000000000000000000000000000000000000..b2da7b85479e540d82d4691dfb94f3fc30e2f570
 --- /dev/null
 +++ b/packages/server/src/peer-allowlist.ts
 @@ -0,0 +1,66 @@
@@ -71,10 +71,10 @@ index 0000000..b2da7b8
 +  return fromEnv
 +}
 diff --git a/packages/server/src/process.ts b/packages/server/src/process.ts
-index 44a6066..3ad0272 100644
+index 0a43691139c50d2d84ab901446d4e158f288a74c..3090e0eabca26f5ac7da067ef7bcf0c6d70a99d5 100644
 --- a/packages/server/src/process.ts
 +++ b/packages/server/src/process.ts
-@@ -24,6 +24,7 @@ import { withoutParentSpan } from "./request-tracing"
+@@ -29,6 +29,7 @@ import { RemoteAccess } from "./remote-access"
  import { RequestSite } from "./request-site"
  import { createRoutes } from "./routes"
  import { ServerInfo } from "./server-info"
@@ -82,7 +82,7 @@ index 44a6066..3ad0272 100644
  import { Status } from "./service-status"
  import type { ServerOptions } from "./options"
  
-@@ -205,8 +206,12 @@ function dispatch(
+@@ -289,8 +290,12 @@ function dispatch(
    tmp: string,
  ): App {
    const auth = ServerAuth.Config.of({ password: Option.some(password), username: "opencode" })
@@ -92,12 +92,12 @@ index 44a6066..3ad0272 100644
      const request = yield* HttpServerRequest.HttpServerRequest
 +    if (peerAllowed && !(yield* Effect.promise(() => peerAllowed(Option.getOrUndefined(request.peerAddress)))))
 +      return HttpServerResponse.text("Forbidden", { status: 403 })
-     const url = new URL(request.url, "http://localhost")
+     const url = rawRequestURL(request.url)
      const state = yield* status.current
      const app = yield* Ref.get(application)
 diff --git a/packages/server/test/clank-peer-allowlist.test.ts b/packages/server/test/clank-peer-allowlist.test.ts
 new file mode 100644
-index 0000000..25c149f
+index 0000000000000000000000000000000000000000..25c149fed091c8b81249d45381e6ae31faf6bc6d
 --- /dev/null
 +++ b/packages/server/test/clank-peer-allowlist.test.ts
 @@ -0,0 +1,48 @@

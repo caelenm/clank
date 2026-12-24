@@ -25,14 +25,14 @@ services:
 
   # Test packs (tests/fixtures/packs) next to the built-in ones, in both the gateway and the server.
   gateway:
-    image: clank-gateway:local
+    image: ${CLANK_TEST_GATEWAY:-clank-gateway:local}
     container_name: caelen-clank_gateway_1
     environment:
       CLANK_PACKS_EXTRA: /test-packs
     volumes:
       - ../apps/clank/tests/fixtures/packs:/test-packs:ro
   server:
-    image: clank:local
+    image: ${CLANK_TEST_SERVER:-clank:local}
     container_name: caelen-clank_server_1
     environment:
       CLANK_PACKS_EXTRA: /test-packs
@@ -41,15 +41,15 @@ services:
       - ../apps/clank/tests/fixtures/mcp:/test-mcp:ro
   # Local MCP servers with secrets run here (server/clank-mcp-host.mjs); the echo fixture too.
   mcp:
-    image: clank:local
+    image: ${CLANK_TEST_SERVER:-clank:local}
     container_name: caelen-clank_mcp_1
     volumes:
       - ../apps/clank/tests/fixtures/mcp:/test-mcp:ro
   egress:
-    image: clank-egress:local
+    image: ${CLANK_TEST_EGRESS:-clank-egress:local}
     container_name: caelen-clank_egress_1
   speech:
-    image: clank-speech:local
+    image: ${CLANK_TEST_SPEECH:-clank-speech:local}
     container_name: caelen-clank_speech_1
 
   web:

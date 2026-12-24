@@ -1,4 +1,4 @@
-# Backup and recovery for 0.4.34 development builds
+# Backup and recovery
 
 The desktop and Docker launchers compare each downloaded image's local repository digest with the published registry index using Docker Buildx. They remember successful checks by version in the private launcher settings. The first verification needs network access. These are registry integrity checks. They do not independently authenticate the publisher. Explicit local source builds have no registry digest.
 
@@ -26,6 +26,18 @@ python3 docker/clank-backup.py restore "/private/Clank backup"
 5. Start Clank and check sessions, endpoint access, repositories and files. Reconfigure host folders and host-specific addresses. Host launcher files, shared folders, the host model server and external repositories outside Clank volumes are excluded. Retain the old installation until verified.
 
 If the copy stops midway, keep the source and choose another empty destination. The utility never deletes existing data or cleans up partial restores.
+
+## When an update brings a newer opencode
+
+The first start with a newer opencode changes the session database for good. Before that, Clank copies it to `before-upgrade.db` in the server's data directory (`/config/data/opencode`) and keeps the copy until the next such update. If there is no room for the copy, the server stops with a message in its log and changes nothing.
+
+Going back normally needs no copy: opencode 2.4.1 (Clank 0.4.x) opens a database that 2.6.7 (Clank 0.5.0) has changed, sessions from after the update included. If an older version can't read it, stop Clank and put the copy back with the newer version's image, then start the older version:
+
+```sh
+docker run --rm --network none -v clank_config:/config --entrypoint clank-db-backup ghcr.io/caelenm/clank-server-core:0.5.0 --restore
+```
+
+Sessions from after the update are then missing. They stay beside it in `after-upgrade.db`.
 
 ## After a crash or restart
 
