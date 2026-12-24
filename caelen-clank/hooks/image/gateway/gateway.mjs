@@ -31,6 +31,7 @@ import { createImport } from "./import.mjs"
 import { createMcpOAuth, CALLBACK_HTML, CALLBACK_JS } from "./mcpoauth.mjs"
 import { redact } from "./redact.mjs"
 import { createTrust } from "./trust.mjs"
+import { createEditor } from "./editor.mjs"
 import { createRequests } from "./requests.mjs"
 import { detectProject } from "./detect.mjs"
 import { createMemories } from "./memories.mjs"
@@ -260,8 +261,8 @@ function readBody(req, limit = 2 * 1024 * 1024) {
   })
 }
 
-async function readJson(req) {
-  const buf = await readBody(req)
+async function readJson(req, limit) {
+  const buf = await readBody(req, limit)
   if (!buf.length) return {}
   try {
     return JSON.parse(buf.toString("utf8"))
@@ -1132,6 +1133,19 @@ route("GET", /^\/clank\/api\/files$/, async (req, m, url) =>
   url.searchParams.get("kind") === "changed" ? { files: await listChanged() } : { files: listShared(WORKSPACE) },
 )
 
+// The side panel's editor: reading here, writing in the server's container (editor.mjs).
+const editor = createEditor({ workspace: WORKSPACE, shell: serverApi.shell, upload: serverApi.upload, trust })
+const EDIT_BODY = 14 * 1024 * 1024 // 2 MB of text, which JSON can make six times longer
+route("GET", /^\/clank\/api\/edit\/tree$/, (req, m, url) => editor.tree(url.searchParams.get("dir"), url.searchParams.get("path") ?? ""))
+route("GET", /^\/clank\/api\/edit\/file$/, (req, m, url) =>
+  editor.open(url.searchParams.get("dir"), url.searchParams.get("path") ?? "", { show: url.searchParams.get("show") === "1", known: url.searchParams.get("known") ?? undefined }),
+)
+route("POST", /^\/clank\/api\/edit\/related$/, async (req) => {
+  const body = await readJson(req, EDIT_BODY)
+  return editor.related(body.dir, body.path, typeof body.text === "string" ? body.text : undefined)
+})
+route("POST", /^\/clank\/api\/edit\/(save|create|mkdir|move|remove)$/, async (req, m) => editor[m[1]](await readJson(req, EDIT_BODY)))
+
 route("GET", /^\/clank\/api\/browser$/, () => browserView.status())
 route("POST", /^\/clank\/api\/browser\/input$/, async (req) => browserView.input(await readJson(req)))
 route("POST", /^\/clank\/api\/browser\/close$/, async (req) => browserView.close((await readJson(req)).target))
@@ -1215,7 +1229,7 @@ async function handleClank(req, res, url) {
     } catch (error) {
       const status = error instanceof UserError ? error.status : 500
       if (status >= 500) log.warn(`${req.method} ${url.pathname}:`, redact(error.stack ?? error.message))
-      return send(res, status, { error: error.message })
+      return send(res, status, { error: error.message, ...(error instanceof UserError && error.code ? { code: error.code } : {}) })
     }
   }
   return send(res, 404, { error: "not found" })

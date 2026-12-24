@@ -9,6 +9,10 @@ import { Diff } from "./tools"
 import { FilePreview } from "./files"
 import { PreviewTab } from "./preview"
 import { ContextTab } from "./context"
+import { AllFiles } from "./editor"
+import { editorFor } from "../editor/store"
+import { commentText } from "../editor/comment-text"
+import { insertIntoComposer } from "../lib/skills"
 
 export type PanelTab = "browser" | "files" | "terminal" | "context"
 const TABS: { id: PanelTab; label: string; icon: string }[] = [
@@ -41,7 +45,7 @@ export function useActivity(sessionID: () => string) {
   })
 }
 
-function FilesTab(props: { items: Activity[]; follow: boolean; onPick: () => void }) {
+function ChangedFiles(props: { items: Activity[]; follow: boolean; onPick: () => void; dir?: string; onEdit: (path: string) => void }) {
   const files = createMemo(() => {
     const byPath = new Map<string, Extract<Activity, { kind: "file" }>>()
     for (const a of props.items) if (a.kind === "file" && a.path) byPath.set(a.path, a)
@@ -50,6 +54,10 @@ function FilesTab(props: { items: Activity[]; follow: boolean; onPick: () => voi
   const [picked, setPicked] = createSignal<string>()
   const current = () => (props.follow ? files()[0] : files().find((f) => f.path === picked()) ?? files()[0])
   const [view, setView] = createSignal<"diff" | "file">("diff")
+  const comment = (c: { path: string; line: number; code: string; note: string }) => {
+    insertIntoComposer(commentText({ ...c, from: c.line, to: c.line }), { append: true })
+    app.toast("Added to your message")
+  }
   return (
     <div class="ap-files">
       <Show when={files().length} fallback={<div class="ap-empty"><b>No files yet</b><span>Files the agent reads and edits show here as it works.</span></div>}>
@@ -71,6 +79,9 @@ function FilesTab(props: { items: Activity[]; follow: boolean; onPick: () => voi
             <div class="ap-file-view">
               <div class="row ap-file-head">
                 <span class="mono grow" title={f.path}>{f.path}</span>
+                <Show when={props.dir && f.path.startsWith(`${props.dir}/`)}>
+                  <button class="btn small" onClick={() => props.onEdit(f.path.slice(props.dir!.length + 1))}><Icon name="pencil" size={13} /> Edit</button>
+                </Show>
                 <Show when={f.diff}>
                   <div class="seg small">
                     <button class={view() === "diff" ? "on" : ""} onClick={() => setView("diff")}>Diff</button>
@@ -79,13 +90,43 @@ function FilesTab(props: { items: Activity[]; follow: boolean; onPick: () => voi
                 </Show>
               </div>
               <Show when={f.diff && view() === "diff"} fallback={<FilePreview file={{ path: f.path, name: base(f.path), kind: kindOf(f.path) }} height="100%" />}>
-                <Diff diff={f.diff!} />
+                <Diff diff={f.diff!} onComment={comment} />
               </Show>
             </div>
           )}
         </Show>
       </Show>
     </div>
+  )
+}
+
+function FilesTab(props: { items: Activity[]; follow: boolean; onPick: () => void; dir?: string }) {
+  const [all, setAll] = createSignal(Boolean(app.prefs.allFiles))
+  // Following the agent shows what it touches; the editor is yours.
+  const editing = () => Boolean(props.dir) && all() && !props.follow
+  const choose = (on: boolean) => {
+    setAll(on)
+    app.setPrefs({ allFiles: on })
+    props.onPick()
+  }
+  return (
+    <>
+      <Show when={props.dir}>
+        <div class="ap-files-mode">
+          <div class="seg small" role="group" aria-label="Which files">
+            <button class={editing() ? "" : "on"} aria-pressed={!editing()} onClick={() => choose(false)}>Changed</button>
+            <button class={editing() ? "on" : ""} aria-pressed={editing()} onClick={() => choose(true)}>All files</button>
+          </div>
+        </div>
+      </Show>
+      <Show
+        when={editing() ? props.dir : undefined}
+        keyed
+        fallback={<ChangedFiles items={props.items} follow={props.follow} onPick={props.onPick} dir={props.dir} onEdit={(path) => (void editorFor(props.dir!).open(path), choose(true))} />}
+      >
+        {(dir) => <AllFiles dir={dir} changes={props.items.length} />}
+      </Show>
+    </>
   )
 }
 
@@ -129,6 +170,12 @@ export function ActivityPanel(props: { sessionID: string; onClose: () => void })
     const d = s?.location.directory
     return d && surfaceOf(s as never) === "code" && d !== (app.settings()?.workspace ?? "/workspace") ? d : undefined
   }
+  // An incognito session's files are only in the server's memory: the gateway can't read them.
+  const editDir = () => {
+    const d = app.data.session.get(props.sessionID)?.location.directory
+    return d?.startsWith("/tmp/") ? undefined : d
+  }
+  const [wide, setWide] = createSignal(false)
   let panel!: HTMLElement
   /** Drags the panel's edge: a wider page, or more room for the chat. */
   function resize(e: PointerEvent & { currentTarget: HTMLElement }) {
@@ -157,7 +204,7 @@ export function ActivityPanel(props: { sessionID: string; onClose: () => void })
   }
   createEffect(on(contextAsked, (n) => n > seen && ((seen = n), choose("context"))))
   return (
-    <aside class="activity-panel" aria-label="Preview, files, terminal and context" ref={panel} style={app.prefs.panelWidth ? { "--panel-w": `${app.prefs.panelWidth}px` } : {}}>
+    <aside class={`activity-panel ${wide() ? "wide" : ""}`} aria-label="Preview, files, terminal and context" ref={panel} style={app.prefs.panelWidth ? { "--panel-w": `${app.prefs.panelWidth}px` } : {}}>
       <div class="ap-resize" title="Drag to resize; double-click to reset" onPointerDown={resize} onDblClick={() => app.setPrefs({ panelWidth: undefined })} />
       <div class="ap-head">
         <div class="seg" role="tablist">
@@ -173,12 +220,13 @@ export function ActivityPanel(props: { sessionID: string; onClose: () => void })
         <button class={`btn small ${follow() ? "on" : ""}`} title="Switch to whatever the agent does next" aria-pressed={follow()} onClick={() => setFollow(!follow())}>
           Follow
         </button>
+        <button class={`icon-btn ap-widen ${wide() ? "on" : ""}`} title={wide() ? "Show the chat again" : "Widen over the chat"} aria-pressed={wide()} onClick={() => setWide(!wide())}><Icon name="panel" size={16} /></button>
         <button class="icon-btn" title="Close" onClick={props.onClose}><Icon name="x" /></button>
       </div>
       <div class="ap-body">
         <Switch>
           <Match when={tab() === "browser"}><PreviewTab dir={dir()} active={tab() === "browser"} agentUsed={items().some((a) => a.kind === "browser")} onUse={() => setFollow(false)} /></Match>
-          <Match when={tab() === "files"}><FilesTab items={items()} follow={follow()} onPick={() => setFollow(false)} /></Match>
+          <Match when={tab() === "files"}><FilesTab items={items()} follow={follow()} onPick={() => setFollow(false)} dir={editDir()} /></Match>
           <Match when={tab() === "terminal"}><TerminalTab items={items()} /></Match>
           <Match when={tab() === "context"}><ContextTab sessionID={props.sessionID} /></Match>
         </Switch>

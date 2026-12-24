@@ -18,7 +18,7 @@ done
 cp "$ROOT/Dockerfile" "$ROOT/.dockerignore" "$ROOT/UPSTREAM" "$ROOT/LICENSE.opencode" "$IMAGE/"
 cp -a "$ROOT/build" "$ROOT/patches" "$ROOT/server" "$ROOT/egress" "$ROOT/gateway" "$ROOT/speech" "$ROOT/packs" "$IMAGE/"
 mkdir -p "$IMAGE/web"
-for f in package.json tsconfig.json vite.config.ts index.html; do cp "$ROOT/web/$f" "$IMAGE/web/"; done
+for f in package.json tsconfig.json vite.config.ts vite-ts-libs.ts vite-licenses.ts index.html; do cp "$ROOT/web/$f" "$IMAGE/web/"; done
 cp -a "$ROOT/web/src" "$ROOT/web/public" "$IMAGE/web/"
 find "$IMAGE" \( -name '*.test.ts' -o -name '*.test.mjs' -o -name node_modules -o -name dist \) -prune -exec rm -rf {} +
 

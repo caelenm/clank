@@ -190,6 +190,23 @@ export type FileEntry = {
 }
 
 /** URL of a workspace file, served by the gateway with safe headers. */
+/** The side panel's editor (gateway/editor.mjs). */
+export type TreeEntry = { name: string; type: "file" | "directory"; link?: boolean }
+export type OpenedFile = {
+  kind: "text" | "binary" | "large" | "image" | "pdf" | "video" | "audio"
+  size?: number
+  text?: string
+  /** Names what is on disk. Without it the file can't be saved: it is masked, or too big. */
+  version?: string
+  /** Stands in for `version` when asking whether the file changed. */
+  mark?: string
+  secret?: boolean
+  readonly?: boolean
+  same?: boolean
+}
+export type RelatedFiles = { files: { path: string; text: string }[]; paths: Record<string, string[]> }
+/** `trust`: a repo's opencode settings changed, and wait for your OK. */
+export type Edited = { version?: string; trust: boolean }
 export const fileUrl = (path: string, download = false) =>
   `/clank/api/files/raw?path=${encodeURIComponent(path)}${download ? "&download=1" : ""}`
 /** Where a file is looked at: a web page with its scripts running, shut off from clank and the network (gateway/files.mjs). */
@@ -357,7 +374,7 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
   } catch {
     json = { error: text }
   }
-  if (!res.ok) throw Object.assign(new Error(json?.error ?? `${res.status} ${res.statusText}`), { status: res.status })
+  if (!res.ok) throw Object.assign(new Error(json?.error ?? `${res.status} ${res.statusText}`), { status: res.status, code: json?.code })
   return json as T
 }
 
@@ -504,5 +521,16 @@ export const gateway = {
   usage: () => call<Usage>("GET", "/usage"),
   tokens: () => call<TokenSummary>("GET", "/tokens"),
   setTokens: (u: Partial<NonNullable<Settings["usage"]>>) => call<{ settings: Settings; tokens: TokenSummary }>("PUT", "/tokens", u),
+  edit: {
+    tree: (dir: string, path = "") => call<{ entries: TreeEntry[]; more: number }>("GET", `/edit/tree?dir=${encodeURIComponent(dir)}&path=${encodeURIComponent(path)}`),
+    open: (dir: string, path: string, opts: { show?: boolean; known?: string } = {}) =>
+      call<OpenedFile>("GET", `/edit/file?dir=${encodeURIComponent(dir)}&path=${encodeURIComponent(path)}${opts.show ? "&show=1" : ""}${opts.known ? `&known=${opts.known}` : ""}`),
+    related: (dir: string, path: string, text: string) => call<RelatedFiles>("POST", "/edit/related", { dir, path, text }),
+    save: (dir: string, path: string, version: string, text: string) => call<Edited>("POST", "/edit/save", { dir, path, version, text }),
+    create: (dir: string, path: string, text = "") => call<Edited>("POST", "/edit/create", { dir, path, text }),
+    mkdir: (dir: string, path: string) => call<Edited>("POST", "/edit/mkdir", { dir, path }),
+    move: (dir: string, from: string, to: string) => call<Edited>("POST", "/edit/move", { dir, from, to }),
+    remove: (dir: string, path: string) => call<Edited>("POST", "/edit/remove", { dir, path }),
+  },
   files: (kind: "shared" | "changed") => call<{ files: FileEntry[] }>("GET", `/files?kind=${kind}`).then((r) => r.files),
 }
