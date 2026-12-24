@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js"
+import { createMemo, createSelector, createSignal, For, onCleanup, Show } from "solid-js"
 import type { SessionInfo } from "@opencode/client"
 import { app, errorText, sessionTitle, type Surface } from "../lib/state"
 import { gateway, opencode, type SearchHit } from "../lib/api"
@@ -19,13 +19,21 @@ export function Sidebar(props: { onNavigate?: () => void }) {
   // Code: grouped by repo. Chat: one list, newest first.
   const groups = createMemo(() => {
     const chat = app.prefs.surface === "chat"
-    const map = new Map<string, SessionInfo[]>()
+    const map = new Map<string, string[]>()
+    const workspace = chat ? undefined : app.settings()?.workspace
     for (const s of app.surfaceRoots()) {
       // A session in its own worktree is listed under the repo it belongs to.
-      const key = chat ? "" : (repoDir(s.location.directory, app.settings()?.workspace) ?? s.location.directory)
-      map.set(key, [...(map.get(key) ?? []), s])
+      const key = chat ? "" : (repoDir(s.location.directory, workspace) ?? s.location.directory)
+      const ids = map.get(key)
+      if (ids) ids.push(s.id)
+      else map.set(key, [s.id])
     }
-    return [...map].sort((a, b) => b[1][0].time.updated - a[1][0].time.updated)
+    // Roots are newest first. Map insertion order preserves the newest repo first.
+    return map
+  })
+  const active = createSelector(() => {
+    const route = app.route()
+    return route.name === "session" ? route.id : undefined
   })
   const setSurface = (surface: Surface) => {
     if (surface === app.prefs.surface) return
@@ -37,6 +45,12 @@ export function Sidebar(props: { onNavigate?: () => void }) {
   const open = (id: string) => {
     app.navigate(`/s/${encodeURIComponent(id)}`)
     props.onNavigate?.()
+  }
+
+  function togglePlugins(anchor: HTMLElement) {
+    if (pluginsAnchor()) return setPluginsAnchor(undefined)
+    void refreshSkills()
+    setPluginsAnchor(anchor)
   }
 
   async function rename(s: SessionInfo) {
@@ -56,7 +70,12 @@ export function Sidebar(props: { onNavigate?: () => void }) {
       : `"${s.title ?? "Untitled"}" and its messages will be deleted. Files in the repo stay as they are.`
     const ok = await confirm({ title: "Delete session?", body, ok: "Delete", danger: true })
     if (!ok) return
-    await opencode.session.remove({ sessionID: s.id } as never).catch((e: unknown) => app.toast(errorText(e), true))
+    try {
+      await opencode.session.remove({ sessionID: s.id } as never)
+    } catch (e) {
+      app.toast(errorText(e), true)
+      return
+    }
     app.data.session.forget(s.id)
     if (app.route().name === "session" && (app.route() as { id: string }).id === s.id) app.navigate("/")
     if (worktree && !shared) {
@@ -95,7 +114,7 @@ export function Sidebar(props: { onNavigate?: () => void }) {
         <button class={`sb-item ${app.route().name === "files" ? "primary" : ""}`} onClick={() => { app.navigate("/files"); props.onNavigate?.() }}>
           <Icon name="folder" /> Files
         </button>
-        <button class="sb-item" onClick={(e) => { void refreshSkills(); setPluginsAnchor(e.currentTarget) }}>
+        <button class="sb-item" aria-expanded={!!pluginsAnchor()} onClick={e => togglePlugins(e.currentTarget)}>
           <Icon name="puzzle" /> Plugins
         </button>
         <button class={`sb-item ${app.route().name === "cowork" ? "primary" : ""}`} onClick={() => { app.navigate("/cowork"); props.onNavigate?.() }}>
@@ -112,34 +131,44 @@ export function Sidebar(props: { onNavigate?: () => void }) {
         </Show>
       </div>
       <div class="sb-list">
-        <Show when={app.sessionsLoaded() && groups().length === 0}>
+        <Show when={app.sessionsLoaded() && groups().size === 0}>
           <div class="muted" style={{ padding: "6px 10px", "font-size": "13px" }}>{app.prefs.surface === "chat" ? "No chats yet" : "No sessions yet"}</div>
         </Show>
-        <For each={groups()}>
-          {([dir, sessions]) => (
+        <For each={[...groups().keys()]}>
+          {(dir) => (
             <div class="sb-group">
               <Show when={app.prefs.surface === "code"}>
                 <div class="sb-group-title">{repoName(dir, app.settings()?.workspace)}</div>
               </Show>
-              <For each={sessions}>
-                {(s) => {
-                  const state = () => app.busy().get(s.id)
-                  const active = () => app.route().name === "session" && (app.route() as { id: string }).id === s.id
+              <For each={groups().get(dir)}>
+                {(id) => {
+                  const state = createMemo(() => app.busy().get(id))
+                  const title = createMemo(() => sessionTitle(id))
+                  const session = () => app.data.session.get(id)!
                   return (
-                    <button
-                      class={`sb-session ${active() ? "active" : ""}`}
-                      onClick={() => open(s.id)}
-                      onContextMenu={(e) => {
-                        e.preventDefault()
-                        setCtx({ session: s, anchor: e.currentTarget })
-                      }}
-                      title={sessionTitle(s.id)}
-                    >
-                      <span class="title">{sessionTitle(s.id)}</span>
-                      <Show when={state()} fallback={<span class="muted" style={{ "font-size": "12px" }}>{relativeTime(s.time.updated)}</span>}>
-                        <span class={`dot ${state() === "running" ? "pulse" : ""}`} title={state() === "waiting" ? "Waiting for you" : "Running"} />
-                      </Show>
-                    </button>
+                    <div class="session-row">
+                      <button
+                        class={`sb-session ${active(id) ? "active" : ""}`}
+                        aria-current={active(id) ? "page" : undefined}
+                        onClick={() => open(id)}
+                        onContextMenu={(e) => {
+                          e.preventDefault()
+                          setCtx({ session: session(), anchor: e.currentTarget })
+                        }}
+                        title={title()}
+                      >
+                        <span class="title">{title()}</span>
+                        <Show when={state()} fallback={<span class="muted" style={{ "font-size": "12px" }}>{relativeTime(session().time.updated)}</span>}>
+                          <span class={`dot ${state() === "running" ? "pulse" : ""}`} title={state() === "waiting" ? "Waiting for you" : "Running"} />
+                        </Show>
+                      </button>
+                      <button
+                        class="session-actions"
+                        aria-label={`Actions for ${title()}`}
+                        title="Session actions"
+                        onClick={e => setCtx(ctx()?.anchor === e.currentTarget ? undefined : { session: session(), anchor: e.currentTarget })}
+                      >•••</button>
+                    </div>
                   )
                 }}
               </For>
@@ -184,35 +213,65 @@ export function Sidebar(props: { onNavigate?: () => void }) {
 }
 
 function SearchDialog(props: { onClose: () => void; onOpen: (id: string) => void }) {
+  let matches!: HTMLDivElement
   const [query, setQuery] = createSignal("")
   const [results, setResults] = createSignal<SearchHit[]>([])
   const [busy, setBusy] = createSignal(false)
   let timer: ReturnType<typeof setTimeout> | undefined
-  const run = (q: string) => {
-    setQuery(q)
+  let request: AbortController | undefined
+  const [failure, setFailure] = createSignal("")
+  const cancel = () => {
     clearTimeout(timer)
-    if (!q.trim()) return setResults([])
+    request?.abort()
+  }
+  onCleanup(cancel)
+  const run = (q: string) => {
+    cancel()
+    setQuery(q)
+    setResults([])
+    setFailure("")
+    setBusy(!!q.trim())
+    if (!q.trim()) return
+    request = new AbortController()
+    const { signal } = request
     timer = setTimeout(async () => {
-      setBusy(true)
       try {
-        const r = await gateway.searchSessions(q.trim())
-        if (query() === q) setResults(r.results)
+        const r = await gateway.searchSessions(q.trim(), signal)
+        if (!signal.aborted) setResults(r.results)
       } catch (e) {
-        app.toast(errorText(e), true)
+        if (!signal.aborted) setFailure(errorText(e))
       } finally {
-        setBusy(false)
+        if (!signal.aborted) setBusy(false)
       }
-    }, 250)
+    }, 180)
   }
   return (
     <Modal small label="Search sessions" onClose={props.onClose}>
       <div class="modal-body">
-        <input class="input" placeholder="Search exact text in messages" autofocus value={query()} onInput={(e) => run(e.currentTarget.value)} />
-        <div style={{ "margin-top": "10px", "max-height": "50vh", "overflow-y": "auto" }}>
+        <div class="row" style={{ "margin-bottom": "12px" }}>
+          <h3 style={{ flex: 1 }}>Search sessions</h3>
+          <button class="icon-btn" title="Close" onClick={props.onClose}><Icon name="x" /></button>
+        </div>
+        <input
+          class="input"
+          aria-label="Search messages"
+          placeholder="Search exact text in messages"
+          autofocus
+          value={query()}
+          onInput={e => run(e.currentTarget.value)}
+          onKeyDown={e => {
+            if (e.isComposing || !results().length) return
+            const first = matches.querySelector("button")
+            if (e.key === "ArrowDown") first?.focus()
+            if (e.key === "Enter") first?.click()
+          }}
+        />
+        <div ref={matches} style={{ "margin-top": "10px", "max-height": "50vh", "overflow-y": "auto" }}>
           <Show when={busy()}>
-            <div class="muted" style={{ padding: "6px" }}>Searching…</div>
+            <div role="status" class="muted" style={{ padding: "6px" }}>Searching…</div>
           </Show>
-          <Show when={!busy() && query().trim() && results().length === 0}>
+          <Show when={failure()}><div role="alert">{failure()}</div></Show>
+          <Show when={!busy() && !failure() && query().trim() && results().length === 0}>
             <div class="muted" style={{ padding: "6px" }}>No matches</div>
           </Show>
           <For each={results()}>

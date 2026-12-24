@@ -1,7 +1,6 @@
 // Settings → Doctor: one row per thing that can be wrong, green / yellow / red, each red row with
 // a fix (a button the UI knows, or a command to copy).
 import fs from "node:fs"
-import { resolveHelper } from "./compact.mjs"
 import { redact } from "./redact.mjs"
 
 const row = (id, title, status, detail, fix) => ({ id, title, status, detail, ...(fix ? { fix } : {}) })
@@ -38,11 +37,15 @@ export async function runDoctor({ settings, endpointModels, shell, packs, speech
   const s = settings.get()
   const rows = []
   const endpoints = settings.endpoints?.() ?? []
-  for (const source of endpoints.filter(e => e.efficiency && e.compactor)) {
-    const ready = resolveHelper(source, endpoints, s.offline)
-    rows.push(row("compactor", "Compaction · " + (source.name || source.providerID), ready ? "ok" : "warn",
-      ready ? "Configured and approved. No inference was run." : "Inactive. Check the destination, approval, price and offline mode. OpenRouter requires a pinned :free model.",
-      ready ? undefined : { label: "Model endpoints", page: "endpoint" }))
+  const PROBLEMS = {
+    gone: "The model picked to summarize is gone, so the chat's own model does it.",
+    approval: "The summarizer's service has a new address and needs your yes again. Until then the chat's own model does it.",
+    offline: "The summarizer is on someone else's service, which fully offline mode blocks. The chat's own model does it.",
+  }
+  for (const e of endpoints.filter((e) => e.context?.mode === "summarize" && e.context.summarizer)) {
+    const problem = PROBLEMS[e.context.problem]
+    rows.push(row(`summarizer-${e.id}`, `Summarizer · ${e.name || e.providerID}`, problem ? "warn" : "ok", problem ?? `${e.context.summarizer} summarizes long conversations. No model was called to check it.`,
+      problem ? { label: "Model endpoints", page: "endpoint" } : undefined))
   }
   const safely = async (fn) => {
     try {

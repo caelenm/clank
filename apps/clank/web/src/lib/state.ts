@@ -234,7 +234,19 @@ function createApp() {
         })),
     ),
   )
-  const endpointModel = (providerID?: string, id?: string) => endpointModels().find((m) => m.providerID === providerID && m.id === id)
+  // Provider and model IDs may contain slashes. Keep them separate and
+  // preserve the first match when settings contain duplicates.
+  const modelsByProvider = createMemo(() => {
+    const index = new Map<string, Map<string, EndpointModelRef>>()
+    for (const model of endpointModels()) {
+      let models = index.get(model.providerID)
+      if (!models) index.set(model.providerID, models = new Map())
+      if (!models.has(model.id)) models.set(model.id, model)
+    }
+    return index
+  })
+  const endpointModel = (providerID?: string, id?: string) =>
+    providerID === undefined || id === undefined ? undefined : modelsByProvider().get(providerID)?.get(id)
 
   // ---- models for the chip: opencode's list at the selected repo, only those of a saved endpoint
   const here = () => ({ directory: prefs.dir ?? WORKSPACE })
@@ -312,8 +324,12 @@ function createApp() {
   })
 
   async function start() {
-    await Promise.all([refreshSettings(), refreshRepos()])
-    await loadSessions().catch((e) => toast(`Could not load sessions: ${errorText(e)}`, true))
+    // Session pages do not depend on repository discovery or settings.
+    await Promise.all([
+      refreshSettings(),
+      refreshRepos(),
+      loadSessions().catch((e) => toast(`Could not load sessions: ${errorText(e)}`, true)),
+    ])
     void loadPermissions()
     void data.location.model.sync(here()).catch(() => {})
     void data.location.command.sync(here()).catch(() => {})

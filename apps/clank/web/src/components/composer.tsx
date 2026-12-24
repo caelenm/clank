@@ -92,9 +92,9 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
   const commands = createMemo<PaletteItem[]>(() => {
     const fromServer = (app.data.location.command.list({ directory: dir() }) ?? []) as { name: string; description?: string }[]
     const builtins: PaletteItem[] = [
-      { label: "/cost", desc: "Open usage and savings", run: () => openSettings("usage") },
+      { label: "/cost", desc: "Open usage", run: () => openSettings("usage") },
       { label: "/instructions", desc: "Show instruction sources and precedence", run: () => { setShowSources(true) } },
-      { label: "/context", desc: "Inspect context strategy and budgets", run: () => openSettings("endpoint") },
+      { label: "/context", desc: "What happens when a conversation gets long", run: () => openSettings("endpoint") },
       { label: "/model", desc: "Manage models and endpoints", run: () => openSettings("endpoint") },
       { label: "/doctor", desc: "Check runtime and connections", run: () => openSettings("doctor") },
       { label: "/resume", desc: "Prepare to resume the current task", run: () => {
@@ -213,7 +213,6 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
     const target = users.at(-1)
     if (!target) return app.toast("Nothing to undo")
     try {
-      void gateway.cancelCompaction(props.sessionID).catch(() => {})
       await opencode.session.revert.stage({ sessionID: props.sessionID, messageID: target.id, files: true } as never)
       void app.data.session.sync(props.sessionID)
       setText(target.text ?? "")
@@ -234,7 +233,6 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
   }
   async function interrupt() {
     if (!props.sessionID) return
-    void gateway.cancelCompaction(props.sessionID).catch(() => {})
     await opencode.session.interrupt({ sessionID: props.sessionID } as never).catch((e: unknown) => app.toast(errorText(e), true))
   }
 
@@ -567,10 +565,6 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
                         {formatTokens(w().week.input)}
                         {w().weeklyCap > 0 ? ` of ${formatTokens(w().weeklyCap)} (${Math.round((w().share ?? 0) * 100)}%)` : ""}
                       </dd>
-                      <Show when={w().lastRemote?.savings}>{(s) => <>
-                        <dt>Last remote call · estimated savings</dt>
-                        <dd>{formatTokens(s().avoided)} total input avoided · {s().wait} ms waiting {s().reason}</dd>
-                      </>}</Show>
                       <Show when={w().lastAgent?.breakdown}>
                         {(b) => (
                           <>
@@ -587,7 +581,7 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
               </dl>
               <Show when={(week()?.share ?? 0) >= 0.8}>
                 <div class="notice err" style={{ "margin-top": "8px", "font-size": "12.5px" }}>
-                  Most of this week's input allowance is used. Lower the retained context for your remote model in Settings → Model endpoints.
+                  Most of this week's input allowance is used. Lower the context limit of your remote endpoint in Settings → Model endpoints.
                 </div>
               </Show>
             </div>
@@ -623,7 +617,7 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
           </div>
         </Show>
         <div class="composer-row">
-          <button class="icon-btn" title="Attach files, commands" onClick={(e) => setPlusAnchor(e.currentTarget)}>
+          <button class="icon-btn" title="Attach files, commands" aria-expanded={!!plusAnchor()} onClick={(e) => setPlusAnchor(plusAnchor() ? undefined : e.currentTarget)}>
             <Icon name="plus" />
           </button>
           <textarea

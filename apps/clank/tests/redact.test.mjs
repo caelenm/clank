@@ -7,7 +7,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
-import { redact, looksSecret } from "../gateway/redact.mjs"
+import { redact, redactChat, looksSecret } from "../gateway/redact.mjs"
 
 const GH = "gh" + "p_" + "a".repeat(24)
 const FIXTURES = [
@@ -70,4 +70,32 @@ test("the web copy's rules are the same rules", () => {
   }
   const here = path.join(import.meta.dirname, "..")
   assert.equal(block(path.join(here, "web/src/lib/redact.ts")), block(path.join(here, "gateway/redact.mjs")))
+})
+
+test("redactChat: a conversation for an outside summarizer loses its secrets and pictures, and nothing else", () => {
+  const calls = FIXTURES.map(({ text }, i) => ({ id: `call_${i}`, type: "function", function: { name: "shell", arguments: JSON.stringify({ command: text }) } }))
+  const body = {
+    model: "m",
+    stream: true,
+    tools: [{ type: "function", function: { name: "shell" } }],
+    messages: [
+      { role: "user", content: `Deploy it. ${FIXTURES[1].text}` },
+      { role: "assistant", content: null, reasoning_content: `The key is ${GH}`, reasoning_details: [{ data: GH }], tool_calls: calls },
+      ...FIXTURES.map(({ text }, i) => ({ role: "tool", tool_call_id: `call_${i}`, content: text })),
+      { role: "assistant", content: "x", tool_calls: [{ id: "call_9", type: "function", function: { name: "login", arguments: '{"token":"plainvalue1","max_tokens":4096,"note":"token budget"}' } }] },
+      { role: "user", content: [{ type: "text", text: "-----BEGIN RSA PRIVATE KEY-----\nMIIcut" }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] },
+    ],
+  }
+  const before = JSON.stringify(body)
+  const out = redactChat(body)
+  const text = JSON.stringify(out)
+  for (const { secret } of FIXTURES) assert.ok(!text.includes(secret), secret)
+  for (const gone of [GH, "plainvalue1", "MIIcut", "base64,AAAA", "reasoning_details"]) assert.ok(!text.includes(gone), gone)
+  // Every call still parses and keeps its id; plain text, tools and the caller's own copy are untouched.
+  for (const m of out.messages) for (const c of m.tool_calls ?? []) JSON.parse(c.function.arguments)
+  assert.deepEqual(out.messages[1].tool_calls.map((c) => c.id), calls.map((c) => c.id))
+  assert.deepEqual(JSON.parse(out.messages.at(-2).tool_calls[0].function.arguments), { token: "[redacted]", max_tokens: 4096, note: "token budget" })
+  assert.match(out.messages[0].content, /^Deploy it\. git clone/)
+  assert.deepEqual([out.model, out.stream, out.tools], [body.model, true, body.tools])
+  assert.equal(JSON.stringify(body), before)
 })
