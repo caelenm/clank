@@ -87,6 +87,7 @@ browser ─▶ Umbrel app proxy (login) ─▶ gateway:8080 ─▶ server:4096 (
 | `web/` | The UI: Solid + Vite on upstream's generated client and Solid data layer (`@opencode/client`, `@opencode/client/solid`) |
 | `gateway/` | Node, no dependencies: proxy, static files, Settings routes, git through the server's shell API, Auto mode, sandbox detection |
 | `egress/` | Squid config and the entrypoint that reloads it when the rules change |
+| `server/clank-preview*.mjs` | The Preview tab's dev servers, and the agent's tool for them |
 | `packs/` | Pack manifests (Settings → Packs) and the format |
 | `speech/` | The speech service (`server.py`, stdlib HTTP around sherpa-onnx) and its hash-pinned requirements |
 | `server/` | Entrypoint, the `opencode` wrapper, start-up self-check, default `opencode.json`, `clank-pack`, clank's MCP server (`clank-mcp.mjs`) and `etc-opencode/` (system config and instructions, read-only to the agent) |
@@ -230,7 +231,13 @@ at run time, no `apt` at run time.
   like `.aux` and `.log` left out), each with a preview. Shared files are also in Umbrel's Files
   app under Apps › caelen-clank › data › workspace › shared. Files are served as untrusted
   content: HTML, SVG and text get a sandbox policy so they can't act as clank, and nothing
-  outside `/workspace` (or reached through a symlink) is served.
+  outside `/workspace` (or reached through a symlink) is served. **Web pages run**: Preview and Open
+  show a page with its scripts (WebGL and canvas too), in a sandboxed frame with an origin of its
+  own and no network, inside a frame page of clank's that lets it go nowhere else
+  (`createPageViewer` in `gateway/files.mjs`). Its `localStorage` lasts as long as the page is open.
+  WebRTC is the one thing no browser policy turns off there. When a page is shared, the scripts,
+  modules, styles, images and fonts it loads are put into the file (`gateway/htmlbundle.mjs`; from the
+  web only what the sandbox may reach), so it also works downloaded; the agent is told what couldn't be.
 - **Permission card** above the composer: **Allow once** (1), **Always allow** (2, shows the
   patterns it will save), **Deny** (3, with an optional reason for the agent). These are
   opencode's `once`, `always` and `reject`.
@@ -248,14 +255,40 @@ at run time, no `apt` at run time.
   forgets rules saved with Always allow.
 - Several tabs, or your phone, show the same session live. On a narrow screen the sidebar
   becomes a drawer and the chips scroll sideways.
-- **Side panel** (Code; off under Settings → Agents): watch the agent work. **Browser** is a live
-  view of its headless Chromium (`clank-browser`, which the Playwright tool attaches to; the
-  gateway streams the page's DevTools screencast), **Files** what it read and changed with the
-  diff, **Terminal** its commands and output. It follows the newest activity until you pick a tab.
+- **Side panel** (Code; off under Settings → Agents): **Preview** is the app you're building,
+  running (see App preview below), **Files** what the agent read and changed with the diff,
+  **Terminal** its commands and output. It follows the agent's newest activity until you pick a tab
+  or use the page yourself. Drag its edge to resize it.
 - **Tasks**: the agent keeps a task list (opencode's `todowrite`, opt-in upstream, turned on with
   `OPENCODE_FLAGS=todo`) above the composer. Tick, add or remove tasks yourself; your edits go to
   the agent with your next message, or with Send now.
 - **Files** page: tick several files (shift-click for a range) and download them as one zip.
+
+## App preview
+
+The side panel's **Preview** tab runs the project's dev server in the sandbox and shows it there,
+live, in the sandbox's own Chromium. Click, type, scroll, pick a phone or tablet size or dark
+colours, answer the page's dialogs, read its console and the server's output, and add either, or a
+screenshot, to the chat. Hot reload works, since the browser is next to the server. One **Install and
+start** fetches the `chromium` pack, the project's dependencies (with the registries open for just
+that), and starts it. Nothing starts by itself.
+
+- **What it can start** comes from `.claude/launch.json`, the file Claude Code's preview uses (`name`,
+  `runtimeExecutable` with `runtimeArgs` or `program` with `args`, `port`, `cwd`, `env`, `autoPort`),
+  or else is detected: `package.json` scripts (in packages of a monorepo too), Django, Flask, FastAPI,
+  Streamlit, Spring Boot (asks for the `java-21` pack), Go, or a plain `index.html`. Or type a
+  command. `server/clank-preview.mjs` runs it and finds the port it really listens on, so two
+  worktrees of one repo can both run. Up to 6 at once; one stops when its folder is deleted.
+- **How it's shown**: the gateway streams pictures of the page from Chromium's DevTools and sends back
+  a fixed set of checked actions (`gateway/browser.mjs`). No port is published and no page of the
+  app's runs in your browser, so it works the same on a phone, on Umbrel and over Tailscale.
+  DevTools is open to the gateway only (`server/clank-browser-relay.mjs`).
+- **The agent** sees and uses the same page once you press **Let the agent use the preview** (the
+  **App preview** tool in Settings → Tools, off by default, `server/clank-preview-mcp.mjs`): start,
+  snapshot, click, fill, screenshot, console and logs. It starts only what the project defines.
+- **Limits**: what you type in the preview is typed in the agent's container, so use test accounts.
+  The page reaches the internet as the agent does. No sound, file pickers, or date and colour
+  pickers; Android apps still go through the `mobile` tool.
 
 ## Agents, search, CI and the GPU
 

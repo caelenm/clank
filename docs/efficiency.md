@@ -10,8 +10,8 @@ The slider controls individual requests. Clank no longer pauses a task after 300
 ## Optional summaries for remote endpoints
 
 1. Configure a self-hosted model or refresh model metadata for a remote endpoint publishing zero rates. For OpenRouter use a specific model ending in `:free`. Clank requests zero-price routing without provider fallback. Stored metadata can go stale.
-2. On the primary remote endpoint choose **Trim + summarize** and review the destination. Approval allows task excerpts, earlier replies and tool results, potentially including private code. Masking cannot identify every secret.
-3. Save and start a new remote session. Upgrading clears old approvals. A remote helper requires verifiable history on the same remote endpoint. Mixed, forked, incognito and unverifiable sessions fall back to trimming. Offline mode blocks remote helpers.
+2. On the primary remote endpoint choose **Trim + summarize**. Picking a summarizer turns it on; for one on someone else's service Clank asks first. It receives task excerpts, earlier replies and tool results, potentially including private code. Masking cannot identify every secret.
+3. Save and start a new remote session. If an address changes later, or after an upgrade, the setting says that it stopped and offers to turn it back on. A remote helper requires verifiable history on the same remote endpoint. Mixed, forked, incognito and unverifiable sessions fall back to trimming. Offline mode blocks remote helpers.
 
 Near 80% of the target the gateway can submit one batch of up to four older results from one task. It skips diagnostic output and keeps the latest tool result. Summaries run in the background and become available on subsequent requests. Clank skips rejected batches for five minutes. At 16 tokens per second a 128-token summary takes about eight seconds plus prompt processing. Local helpers yield to primary work on the same device group.
 

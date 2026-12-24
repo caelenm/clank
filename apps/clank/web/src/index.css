@@ -522,7 +522,7 @@ table.tbl input[type="checkbox"] { accent-color: var(--clank-blue); margin: 2px 
 /* -------------------------------------------------- side panel: watch the agent work */
 .session-split { flex: 1; min-height: 0; display: flex; }
 .session-col { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
-.activity-panel { width: clamp(380px, 40vw, 720px); flex: none; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--border-sidebar); background: var(--bg-sidebar); }
+.activity-panel { position: relative; width: min(var(--panel-w, clamp(380px, 40vw, 720px)), 70vw); flex: none; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--border-sidebar); background: var(--bg-sidebar); }
 .ap-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border-subtle); }
 .ap-head .seg { margin: 0; flex-wrap: nowrap; }
 .ap-head .seg button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; }
@@ -531,9 +531,54 @@ table.tbl input[type="checkbox"] { accent-color: var(--clank-blue); margin: 2px 
 .ap-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ap-empty { margin: auto; padding: 24px; display: flex; flex-direction: column; gap: 6px; align-items: center; text-align: center; color: var(--text-secondary); font-size: 13.5px; max-width: 340px; }
 .ap-empty b { color: var(--text-primary); }
-.ap-browser { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.ap-url { display: flex; align-items: center; gap: 6px; margin: 8px 10px; padding: 5px 10px; border-radius: 8px; background: var(--bg-input); font-size: 12px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ap-screen { flex: 1; min-height: 0; width: 100%; object-fit: contain; object-position: top center; background: #fff; }
+@media (min-width: 1100px) { .ap-resize { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 5; touch-action: none; } .ap-resize:hover { background: var(--clank-blue); opacity: 0.5; } }
+/* Preview: the app you're building */
+.pv, .pv-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pv .grow, .pv-start .grow { flex: 1; min-width: 0; }
+.pv-tabs { display: flex; gap: 4px; padding: 6px 8px 0; overflow-x: auto; flex: none; }
+.pv-tab { display: inline-flex; align-items: center; gap: 4px; max-width: 180px; padding: 4px 8px; border-radius: 8px 8px 0 0; font-size: 12px; color: var(--text-secondary); background: var(--bg-hover); }
+.pv-tab.on { background: var(--bg-selected); color: var(--text-primary); }
+.pv-tab .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.pv-bar { display: flex; align-items: center; gap: 2px; padding: 6px 8px; flex: none; }
+.pv-address { width: 100%; min-width: 0; border: 1px solid transparent; border-radius: 8px; padding: 5px 10px; background: var(--bg-input); color: var(--text-secondary); font-size: 12px; }
+.pv-address:focus { color: var(--text-primary); border-color: var(--clank-blue); outline: none; }
+.pv-console { position: relative; }
+.pv-count { position: absolute; top: 0; right: 0; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: var(--danger); color: #fff; font-size: 9.5px; line-height: 14px; text-align: center; }
+.pv-screen { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--bg-code); }
+.pv-keys { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; font-size: 16px; }
+.pv-picture { position: relative; margin: 0 auto; }
+.pv-picture img { display: block; width: 100%; height: 100%; user-select: none; -webkit-user-drag: none; touch-action: none; }
+.pv-keys:focus ~ .pv-picture { box-shadow: 0 0 0 1px var(--clank-blue); }
+.pv-select { position: absolute; z-index: 3; display: flex; flex-direction: column; overflow-y: auto; padding: 4px; background: var(--bg-sidebar); border: 1px solid var(--border-input); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); }
+.pv-select button { flex: none; padding: 5px 10px; border-radius: 5px; font-size: 13px; text-align: left; white-space: nowrap; }
+.pv-select button:hover, .pv-select button:focus { background: var(--bg-selected); outline: none; }
+.pv-select button[aria-selected="true"] { color: var(--clank-blue); }
+.pv-select button:disabled { opacity: 0.45; }
+.pv-dialog { position: absolute; z-index: 4; top: 12px; left: 50%; transform: translateX(-50%); width: min(380px, calc(100% - 24px)); display: flex; flex-direction: column; gap: 8px; padding: 14px; background: var(--bg-sidebar); border: 1px solid var(--border-input); border-radius: var(--radius); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45); font-size: 13.5px; }
+.pv-dialog-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow-y: auto; }
+.pv-drawer { flex: none; height: 35%; min-height: 120px; display: flex; flex-direction: column; border-top: 1px solid var(--border-sidebar); }
+.pv-drawer-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; }
+.pv-drawer-head .spacer { flex: 1; }
+.pv-lines { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 12px; background: var(--bg-code); font-family: var(--font-mono); font-size: 12px; }
+.pv-lines pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-secondary); }
+.pv-line { padding: 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; border-bottom: 1px solid var(--border-subtle); }
+.pv-line.error { color: var(--danger); }
+.pv-line.warn { color: var(--remote); }
+.pv-start { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 16px; font-size: 13.5px; }
+.pv-start h4, .pv-start p { margin: 0; }
+.pv-start > .linkish { align-self: flex-start; }
+.pv-server { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; padding: 10px 12px; }
+.pv-server .grow { flex-basis: 180px; }
+.pv-server .mono { font-size: 12px; overflow-wrap: anywhere; }
+.pv-server .btn { display: inline-flex; align-items: center; gap: 4px; }
+.pv-ports { gap: 6px; font-size: 12.5px; color: var(--text-secondary); }
+.pv-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--status-waiting); }
+.pv-dot.ready { background: var(--ok); }
+.pv-dot.exited { background: var(--danger); }
+.pv-custom { display: flex; gap: 6px; }
+.pv-custom .input { min-width: 0; }
+.pv-custom .pv-port { width: 80px; flex: none; }
+.pv-more { display: flex; flex-wrap: wrap; gap: 4px 8px; font-size: 12.5px; }
 .ap-files { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ap-file-list { max-height: 30%; overflow-y: auto; padding: 6px; border-bottom: 1px solid var(--border-subtle); flex: none; }
 .ap-file { display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px 8px; border-radius: 7px; font-size: 13px; text-align: left; }

@@ -81,6 +81,15 @@ const paths: Record<string, () => JSX.Element> = {
   chevron: () => <path d="m9 6 6 6-6 6" />,
   check: () => <path d="m5 12.5 4.5 4.5L19 7.5" />,
   x: () => <path d="M6 6l12 12M18 6 6 18" />,
+  arrowLeft: () => <path d="M19 12H5M11 6l-6 6 6 6" />,
+  arrowRight: () => <path d="M5 12h14M13 6l6 6-6 6" />,
+  play: () => <path d="M7.5 5.2v13.6L18.5 12z" />,
+  phone: () => (
+    <>
+      <rect x="7" y="3" width="10" height="18" rx="2.2" />
+      <path d="M11 18h2" />
+    </>
+  ),
   arrowUp: () => <path d="M12 19V5M6 11l6-6 6 6" />,
   enter: () => <path d="M20 5v7a3 3 0 0 1-3 3H5m0 0 4-4m-4 4 4 4" />,
   stop: () => <rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none" />,

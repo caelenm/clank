@@ -155,6 +155,26 @@ function EndpointPage() {
     if (!d || !e.baseURL || !d.baseURL) return ""
     return JSON.stringify([e.baseURL.replace(/\/+$/, ""), e.hosting, d.baseURL.replace(/\/+$/, ""), d.hosting, e.compactor, e.helperPricing])
   }
+  /**
+   * Picking a summarizer turns it on. The gateway sends it nothing without an approval that names
+   * both endpoints (gateway/compact.mjs), so picking gives that, after a question when the work
+   * would go to someone else's service.
+   */
+  async function pickSummarizer(i: number, select?: HTMLSelectElement) {
+    const e = form.endpoints[i]
+    const ref = select ? select.value : e.compactor
+    const d = form.endpoints.find((x) => ref.startsWith(x.providerID + "/"))
+    if (ref && d?.hosting !== "self" && !await confirm({
+      title: "Send work to " + (d?.name || "this service") + " to summarize?",
+      body: "Parts of your conversations with " + (e.name || "this endpoint") + ", including code and command output, will go to " + (d?.baseURL ?? "it") + " to be shortened. Its operator can see them.",
+      ok: "Use it",
+    })) {
+      if (select) select.value = e.compactor
+      return
+    }
+    setForm("endpoints", i, { compactor: ref, helperPricing: "metadata" })
+    setForm("endpoints", i, "helperApproval", approval(i))
+  }
   function addEndpoint() {
     const used = new Set(form.endpoints.map((e) => e.id))
     let n = form.endpoints.length + 2
@@ -392,7 +412,7 @@ function EndpointPage() {
                   <span class="hint">Each step resends history. Percentages use up to 64k tokens as the base (8k minimum target where supported). At 100% the full model window is available. Required content can exceed the target.</span>
                   <For each={e.models.filter(m => m.id)}>{m => <span class="hint">{m.name || m.id} · target {formatTokens(Math.min(m.context || 24000, Math.max(8000, Math.floor(Math.min(m.context || 24000, e.retained < 100 ? 64000 : Infinity) * e.retained / 100))))} tokens</span>}</For>
                   <label>Summarizer</label>
-                  <select value={e.compactor} onChange={(ev) => setForm("endpoints", i(), { compactor: ev.currentTarget.value, helperApproval: "", helperPricing: "metadata" })}>
+                  <select value={e.compactor} onChange={(ev) => void pickSummarizer(i(), ev.currentTarget)}>
                     <option value="">Trim only</option>
                     <Show when={e.compactor && !allModels().some(m => m.ref === e.compactor && m.eligible)}><option selected disabled value={e.compactor}>Unavailable · trimming only</option></Show>
                     <For each={allModels().filter(m => m.eligible)}>{(m) => <option value={m.ref} selected={m.ref === e.compactor}>Trim + summarize · {m.label}</option>}</For>
@@ -400,7 +420,11 @@ function EndpointPage() {
                   <span class="hint">Add a local model or refresh provider prices to list free summarizers. Older or mixed sessions use trimming when remote-only history cannot be verified.</span>
                   <Show when={allModels().some(m => m.ref === e.compactor && m.eligible) && destination(i())}>{(dest) => <>
                     <span class="hint">Only completed history near the target is summarized. Remote helpers cannot process local sessions. Destination · {dest().baseURL} ({dest().hosting}). Only self-hosted or zero-priced models qualify. Published positive or ambiguous rates disable the helper. On OpenRouter select a pinned :free model.</span>
-                    <label><input type="checkbox" disabled={!approval(i())} checked={!!e.helperApproval && e.helperApproval === approval(i())} onChange={(ev) => setForm("endpoints", i(), "helperApproval", ev.currentTarget.checked ? approval(i()) : "")} /> Allow this endpoint to send task excerpts, earlier replies and tool output, including code, to this compactor</label>
+                    <Show when={approval(i()) && e.helperApproval === approval(i())} fallback={
+                      <div class="notice warn">Not summarizing: an address or setting changed since this was picked. <button class="linkish" disabled={!approval(i())} onClick={() => void pickSummarizer(i())}>Turn it back on</button></div>
+                    }>
+                      <span class="hint">It receives parts of this endpoint's conversations: task excerpts, earlier replies and tool output, including code. Choose Trim only to stop.</span>
+                    </Show>
                   </>}</Show>
                 </div>
                 <div class="row" style={{ gap: "8px", "margin-top": "4px", "flex-wrap": "wrap" }}>

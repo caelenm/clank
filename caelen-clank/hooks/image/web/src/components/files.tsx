@@ -3,7 +3,7 @@ import { pollVisible } from "../lib/poll"
 // newest first, with an inline preview. Also the file card shown in the chat.
 import { createResource, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
 import { app, errorText } from "../lib/state"
-import { fileUrl, gateway, type FileEntry } from "../lib/api"
+import { fileUrl, gateway, openUrl, type FileEntry } from "../lib/api"
 import { relativeTime, repoName } from "../lib/format"
 import { redact } from "../lib/redact"
 import { Icon } from "./icons"
@@ -59,8 +59,8 @@ export function FilePreview(props: { file: Pick<FileEntry, "path" | "kind" | "na
         <audio src={fileUrl(props.file.path)} controls style={{ width: "100%" }} />
       </Match>
       <Match when={props.file.kind === "html"}>
-        {/* Served with a sandbox CSP as well: an agent-made page can't touch clank. */}
-        <iframe class="file-frame" sandbox="" src={fileUrl(props.file.path)} style={{ height: h() }} title={props.file.name} />
+        {/* A frame page of clank's; the agent-made page runs in a sandboxed frame inside it. */}
+        <iframe class="file-frame" src={openUrl(props.file.path)} style={{ height: h() }} title={props.file.name} />
       </Match>
       <Match when={props.file.kind === "text"}>
         <TextPreview path={props.file.path} />
@@ -72,7 +72,7 @@ export function FilePreview(props: { file: Pick<FileEntry, "path" | "kind" | "na
 function FileActions(props: { path: string }) {
   return (
     <>
-      <a class="btn small" href={fileUrl(props.path)} target="_blank" rel="noopener">
+      <a class="btn small" href={openUrl(props.path)} target="_blank" rel="noopener">
         <Icon name="external" size={14} /> Open
       </a>
       <a class="btn small" href={fileUrl(props.path, true)} download="">
