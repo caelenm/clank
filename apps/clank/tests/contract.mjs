@@ -81,7 +81,8 @@ for (const file of walk(path.join(here, "../gateway")).filter((f) => f.endsWith(
   const text = fs.readFileSync(file, "utf8")
   for (const m of text.matchAll(/(?:json|request)\(\s*"(GET|POST|PUT|PATCH|DELETE)",\s*[`"](\/api\/[^`"]*)[`"]/g))
     add(`${m[1]} ${shape(m[2].replace(/\$\{[^}]+\}/g, "{x}").split("?")[0])}`, `gateway/${path.basename(file)}`)
-  for (const m of text.matchAll(/new URL\("(\/api\/[^"?]+)/g)) add(`GET ${m[1]}`, `gateway/${path.basename(file)}`)
+  // A request made by hand: a GET, or what the comment at the end of its line says.
+  for (const m of text.matchAll(/new URL\("(\/api\/[^"?]+)[^\n]*?(?:\/\/ (POST|PUT|PATCH|DELETE))?$/gm)) add(`${m[2] ?? "GET"} ${m[1]}`, `gateway/${path.basename(file)}`)
 }
 
 // ---- compare

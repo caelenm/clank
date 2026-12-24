@@ -113,7 +113,7 @@ export function createServerApi({ serverUrl, password, timeout = 120_000 }) {
 
   /** Writes bytes to an absolute path in the server's container. */
   function upload(cwd, file, data) {
-    const url = new URL("/api/experimental/fs/write", base)
+    const url = new URL("/api/experimental/fs/write", base) // POST
     for (const [k, v] of Object.entries({ ...location(cwd), path: file })) url.searchParams.set(k, v)
     return new Promise((resolve, reject) => {
       const req = http.request(url, { method: "POST", headers: { authorization: auth, "content-type": "application/octet-stream", "content-length": data.length }, timeout }, (res) => {
