@@ -1,17 +1,17 @@
 diff --git a/packages/core/src/config/discovery.ts b/packages/core/src/config/discovery.ts
-index 2c96008..87ab090 100644
+index 302a3a77d5c086e46d1d287199c283e1ab2d5f7c..b51eb83b6350653667aabac7f2abd22850d4bbf8 100644
 --- a/packages/core/src/config/discovery.ts
 +++ b/packages/core/src/config/discovery.ts
 @@ -1,5 +1,6 @@
  export * as ConfigDiscovery from "./discovery.js"
  
 +import fs from "fs"
- import os from "os"
  import path from "path"
  import { Effect } from "effect"
-@@ -57,6 +58,23 @@ export function stripPreferenceMetadata(json: string) {
-   return JSON.stringify(Object.fromEntries(Object.entries(parsed).filter(([key]) => !preferenceMetadata.has(key))))
- }
+ import { FSUtil } from "@opencode/util/fs-util"
+@@ -68,6 +69,23 @@ export function stripPreferenceMetadata(json: string) {
+ /** Windows Group Policy key whose `Config` string value holds managed config; only administrators can write HKLM. */
+ export const registryKey = "HKLM\\SOFTWARE\\Policies\\opencode"
  
 +/**
 + * clank: a repository's own config (opencode.json, .opencode/, .claude/, .agents/) can start MCP
@@ -33,18 +33,20 @@ index 2c96008..87ab090 100644
  /** The project's personal config dir under the global config dir, layered above the repo's own `.opencode` dirs. */
  export const overlay = Effect.fn("ConfigDiscovery.overlay")(function* (options?: Options) {
    const fs = yield* FSUtil.Service
-@@ -87,7 +105,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
-   )
-   const current = yield* fs.resolve(location.directory)
-   const directories =
--    globalRoots.slice(0, configDirectories.length).includes(current) || options?.project === false
-+    globalRoots.slice(0, configDirectories.length).includes(current) || options?.project === false || untrusted(current)
+@@ -104,7 +122,9 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
        ? []
-       : yield* fs.up({ targets: ["."], start: location.directory }).pipe(Effect.orDie)
+       : globalRoots.slice(0, configDirectories.length).includes(current)
+         ? [location.directory]
+-        : yield* fs.up({ targets: ["."], start: location.directory }).pipe(Effect.orDie)
++        : untrusted(current)
++          ? []
++          : yield* fs.up({ targets: ["."], start: location.directory }).pipe(Effect.orDie)
    const candidates = [".claude", ".agents", ".opencode", ...names.toReversed()]
+   const discovered = yield* Effect.forEach(
+     directories,
 diff --git a/packages/core/test/config/clank-trust.test.ts b/packages/core/test/config/clank-trust.test.ts
 new file mode 100644
-index 0000000..f77d4a6
+index 0000000000000000000000000000000000000000..f77d4a6294a81dab4fc90e63416c8bb6e6f1efa5
 --- /dev/null
 +++ b/packages/core/test/config/clank-trust.test.ts
 @@ -0,0 +1,18 @@
