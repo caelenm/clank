@@ -758,6 +758,7 @@ CI (`.github/workflows/clank.yml`) does all of this on every change.
 | Milestone | Covered by | Not covered here |
 |---|---|---|
 | 1 Container and sandbox | `test-sandbox.sh` (46 checks, including Tailscale and cross-site origins and another app's `server` on Umbrel's network) | Real internet, which the test machine doesn't have; a fake public host stands in |
+| Another opencode release | `test-engine.sh`: the session database is copied first and can be restored, opencode's experiments stay off, the agent can't turn on the API that skips permissions | A real installation's data, which is compared by hand before a release |
 | SOCKS5 proxy | `test-socks.sh` with the real egress image: public http and https through the proxy, SearXNG direct, private addresses and the proxy itself refused, nothing sent out when the proxy is down or refuses; `egress/socks` Go tests; gateway tests; `clank-blocked` in the patches' own tests | A real provider's proxy |
 | 2 Umbrel install | `test-stack.sh` on the real compose file | Install, restart and update on an actual Umbrel |
 | 3 Web UI | `e2e-ui.cjs`, opened by a non-localhost name: edit → test → fix loop, permission answers, second tab, phone layout | |
