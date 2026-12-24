@@ -1,10 +1,8 @@
 diff --git a/packages/core/src/config/discovery.ts b/packages/core/src/config/discovery.ts
-old mode 100644
-new mode 100755
-index 87ab090..cd0351a
+index b51eb83b6350653667aabac7f2abd22850d4bbf8..ce55a966d49ef30e21c306723f9d98e628703b94 100644
 --- a/packages/core/src/config/discovery.ts
 +++ b/packages/core/src/config/discovery.ts
-@@ -96,10 +96,12 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
+@@ -107,10 +107,12 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
    })()
    const globalDirectory = AbsolutePath.make(global.config)
    const globalAgentsDirectory = AbsolutePath.make(path.join(global.home, ".agents"))
@@ -18,17 +16,17 @@ index 87ab090..cd0351a
      (item) => fs.resolve(item),
      { concurrency: "unbounded" },
    )
-@@ -108,7 +110,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
-     globalRoots.slice(0, configDirectories.length).includes(current) || options?.project === false || untrusted(current)
-       ? []
-       : yield* fs.up({ targets: ["."], start: location.directory }).pipe(Effect.orDie)
+@@ -125,7 +127,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
+         : untrusted(current)
+           ? []
+           : yield* fs.up({ targets: ["."], start: location.directory }).pipe(Effect.orDie)
 -  const candidates = [".claude", ".agents", ".opencode", ...names.toReversed()]
 +  const candidates = [".claude", ".codex", ".agents", ".opencode", ...names.toReversed()]
    const discovered = yield* Effect.forEach(
      directories,
      (directory) =>
-@@ -169,7 +171,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
-     preferences,
+@@ -185,7 +187,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
+     registry: platformManaged && process.platform === "win32",
      global: globalEnabled ? globalDirectory : undefined,
      explicit: options?.file ? AbsolutePath.make(path.resolve(options.file)) : undefined,
 -    direct: visible.filter((item) => ![".agents", ".claude", ".opencode"].includes(path.basename(item))).toReversed(),
@@ -36,7 +34,7 @@ index 87ab090..cd0351a
      project: yield* Effect.forEach(
        visibleEntries.filter((entry) => path.basename(entry.item) === ".opencode").toReversed(),
        (entry) =>
-@@ -189,7 +191,8 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
+@@ -205,7 +207,8 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
            ],
      agents: [
        ...new Set([
@@ -46,13 +44,11 @@ index 87ab090..cd0351a
          ...visible.filter((item) => path.basename(item) === ".agents").toReversed(),
        ]),
      ],
-diff --git a/packages/core/src/config/plugin/compatibility.ts b/packages/core/src/config/plugin/compatibility.ts
-old mode 100644
-new mode 100755
-index d1d9751..1eab7be
---- a/packages/core/src/config/plugin/compatibility.ts
-+++ b/packages/core/src/config/plugin/compatibility.ts
-@@ -81,7 +81,7 @@ export const Plugin = define({
+diff --git a/packages/core/src/config/plugin/skill.ts b/packages/core/src/config/plugin/skill.ts
+index 4af2ad957a815668fc1d9302421fec44b50e90a2..2a3eefab599bd7b9011bd190582d015247794463 100644
+--- a/packages/core/src/config/plugin/skill.ts
++++ b/packages/core/src/config/plugin/skill.ts
+@@ -320,7 +320,7 @@ export const CompatibilityPlugin = define({
    }),
  })
  
@@ -62,73 +58,83 @@ index d1d9751..1eab7be
  function isCompatibilitySource(
    roots: { readonly claude: readonly string[]; readonly agents: readonly string[] },
 diff --git a/packages/core/src/instruction-discovery.ts b/packages/core/src/instruction-discovery.ts
-old mode 100644
-new mode 100755
-index b7b6aaf..54e8d47
+index ea384f2000278ad2650affeb152765ea6795e1c6..1be81b0575e9ba8760310f0cd11242b77b1c15ca 100644
 --- a/packages/core/src/instruction-discovery.ts
 +++ b/packages/core/src/instruction-discovery.ts
-@@ -3,7 +3,7 @@ export * as InstructionDiscovery from "./instruction-discovery.js"
- import { Context, Effect, Layer, Schema, Types } from "effect"
- import { makeLocationNode } from "@opencode/util/effect/app-node"
- import { createPatch } from "diff"
--import { basename, dirname, join } from "path"
-+import { basename, dirname } from "path"
- import { Bus } from "./bus.js"
- import { Instructions } from "./instructions/index.js"
- import { State } from "./state.js"
-@@ -126,13 +126,26 @@ export function configured(options?: Options) {
+@@ -125,8 +125,9 @@ export function configured(options?: Options) {
  export const node = configured()
  
  // CLAUDE.md stands in for AGENTS.md in a directory that has none.
 +// clank (patches/0018): then GEMINI.md, then Copilot's file. A directory uses the first it has, never more than one.
  export function filenames(discovery: Pick<Interface, "claude">) {
 -  return discovery.claude ? ["AGENTS.md", "CLAUDE.md"] : ["AGENTS.md"]
-+  return discovery.claude ? names : ["AGENTS.md"]
++  return discovery.claude ? ["AGENTS.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md"] : ["AGENTS.md"]
  }
  
--/** Drops each CLAUDE.md whose directory also has an AGENTS.md among `found`. */
-+const COPILOT = ".github/copilot-instructions.md"
-+const names = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", COPILOT]
+ export function render(files: ReadonlyArray<File>) {
+diff --git a/packages/core/src/tool/clank-blocked.ts b/packages/core/src/tool/clank-blocked.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..da78d18415bed42c905c13f0b67c3ea067d49cdf
+--- /dev/null
++++ b/packages/core/src/tool/clank-blocked.ts
+@@ -0,0 +1,51 @@
++// clank: says why a page fetch failed when clank's egress proxy is the reason. Without this the model
++// reads only "Transport error (GET …)" for a host the user hasn't allowed, and can't tell that from
++// a site that is down, so it never asks for access.
++import { HttpClientError } from "effect/http"
 +
-+const isCopilot = (file: string) =>
-+  basename(file) === basename(COPILOT) && basename(dirname(file)) === dirname(COPILOT)
-+
-+/** The directory an instruction file speaks for: Copilot's sits one folder down. */
-+export function owner(file: string) {
-+  return isCopilot(file) ? dirname(dirname(file)) : dirname(file)
++const hostOf = (url: string) => {
++  try {
++    return new URL(url).hostname
++  } catch {
++    return url
++  }
 +}
 +
-+/** Keeps, for each directory, only the first of its instruction files among `found`, in the order of `filenames`. */
- export function preferAgents(found: readonly string[]) {
--  return found.filter((file) => basename(file) !== "CLAUDE.md" || !found.includes(join(dirname(file), "AGENTS.md")))
-+  const rank = (file: string) => names.indexOf(isCopilot(file) ? COPILOT : basename(file))
-+  return found.filter((file) => !found.some((other) => owner(other) === owner(file) && rank(other) < rank(file)))
- }
- 
- function render(files: ReadonlyArray<File>) {
-diff --git a/packages/core/src/tool/plugin/read.ts b/packages/core/src/tool/plugin/read.ts
-old mode 100644
-new mode 100755
-index 54d8484..2e13ec9
---- a/packages/core/src/tool/plugin/read.ts
-+++ b/packages/core/src/tool/plugin/read.ts
-@@ -164,7 +164,9 @@ export const Plugin = {
-                   type: "file",
-                 })
-                 const candidates = (yield* Effect.forEach(
--                  InstructionDiscovery.preferAgents(discovered),
-+                  InstructionDiscovery.preferAgents(discovered).filter(
-+                    (file) => !FSUtil.contains(InstructionDiscovery.owner(file), root),
-+                  ),
-                   fs.resolve,
-                 )).filter((file) => !FSUtil.contains(dirname(file), root) && file !== resolved)
-                 if (candidates.length === 0) return
++/** The status the proxy itself answered with; undefined when the failure is the site's own. */
++const proxyStatus = (error: HttpClientError.HttpClientError) => {
++  const reason = error.reason
++  // https: Bun's fetch fails when the proxy refuses the CONNECT tunnel, and the status is in its message.
++  if (reason._tag === "TransportError") {
++    let cause: unknown = reason.cause
++    for (let depth = 0; depth < 5 && cause && typeof cause === "object"; depth++) {
++      const { code, message } = cause as { code?: unknown; message?: unknown }
++      if (code === "ERR_PROXY_TUNNEL") return Number(/\b([45]\d\d)\b/.exec(String(message))?.[1]) || undefined
++      cause = (cause as { cause?: unknown }).cause
++    }
++    return undefined
++  }
++  // http: Squid answers with an error page of its own, marked with this header.
++  if (reason._tag === "StatusCodeError" && reason.response.headers["x-squid-error"]) return reason.response.status
++  return undefined
++}
++
++/** A message for the model when the proxy refused or couldn't reach the host; undefined otherwise. */
++export const describe = (error: unknown): string | undefined => {
++  if (!HttpClientError.isHttpClientError(error)) return undefined
++  const status = proxyStatus(error)
++  if (!status) return undefined
++  const host = hostOf(error.reason.request.url)
++  if (status === 403)
++    return (
++      `Blocked by clank's sandbox: the user's Internet setting doesn't allow ${host}. The site itself was not contacted. ` +
++      `If the task needs this page, ask the user to allow it by calling clank_egress_request with host "${host}", then fetch again. ` +
++      `If that tool isn't available or they decline, tell them it is blocked and that Settings → Internet & sandbox changes it. ` +
++      `Private and local network addresses always stay blocked.`
++    )
++  return (
++    `clank's sandbox proxy allows ${host} but couldn't connect to it (${status}). The site may be down or its name wrong, ` +
++    `or the SOCKS5 proxy in Settings → Internet & sandbox, if one is on, isn't answering. Asking for access won't help.`
++  )
++}
++
++export * as ClankBlocked from "./clank-blocked.js"
 diff --git a/packages/core/test/clank-aliases.test.ts b/packages/core/test/clank-aliases.test.ts
-new file mode 100755
-index 0000000..f9cbc17
+new file mode 100644
+index 0000000000000000000000000000000000000000..d993c8aefd379c7119d39f85ce66809170befa78
 --- /dev/null
 +++ b/packages/core/test/clank-aliases.test.ts
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,139 @@
 +// clank (patches/0018): skills from .codex/skills, and the instruction files that stand in for AGENTS.md.
 +import { describe, expect, test } from "bun:test"
 +import fs from "fs"
@@ -136,12 +142,13 @@ index 0000000..f9cbc17
 +import { Effect, Layer } from "effect"
 +import { Config } from "@opencode/core/config"
 +import { ConfigDiscovery } from "@opencode/core/config/discovery"
-+import { ConfigCompatibilityPlugin } from "@opencode/core/config/plugin/compatibility"
++import { ConfigSkillPlugin } from "@opencode/core/config/plugin/skill"
 +import { Bus } from "@opencode/core/bus"
 +import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 +import { Watcher } from "@opencode/core/filesystem/watcher"
 +import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 +import { Location } from "@opencode/core/location"
++import { SessionInstructions } from "@opencode/core/session/instructions"
 +import { AbsolutePath } from "@opencode/core/schema"
 +import { Skill } from "@opencode/core/skill"
 +import { FSUtil } from "@opencode/util/fs-util"
@@ -182,7 +189,7 @@ index 0000000..f9cbc17
 +  Effect.gen(function* () {
 +    const sources = yield* discover(root, repo)
 +    const service = yield* Skill.Service
-+    yield* ConfigCompatibilityPlugin.Plugin.effect(
++    yield* ConfigSkillPlugin.CompatibilityPlugin.effect(
 +      host({
 +        skill: {
 +          list: () => Effect.die("unused skill.list"),
@@ -230,151 +237,40 @@ index 0000000..f9cbc17
 +
 +describe("instruction files", () => {
 +  const all = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md"]
++  /** The files a session in `start` gets when the repository holds only `present`. */
++  const found = (start: string, present: readonly string[]) =>
++    SessionInstructions.discoverUp({
++      environment: {
++        available: true,
++        path: path.posix,
++        files: {
++          read: (target: string) =>
++            present.includes(target)
++              ? Effect.succeed({ info: { size: 1 }, bytes: new TextEncoder().encode("x") })
++              : Effect.fail({ _tag: "Environment.NotFound" }),
++        },
++      } as never,
++      start,
++      stop: "/repo",
++      names: InstructionDiscovery.filenames({ claude: true }),
++    }).pipe(
++      Effect.map((result) => result.files.map((file) => file.path)),
++      Effect.runPromise,
++    )
 +
-+  test("each stands in alone, and the first wins together", () => {
++  test("each stands in alone, and the first wins together", async () => {
 +    expect(InstructionDiscovery.filenames({ claude: true })).toEqual(all)
 +    expect(InstructionDiscovery.filenames({ claude: false })).toEqual(["AGENTS.md"])
 +    for (let i = 0; i < all.length; i++) {
-+      expect(InstructionDiscovery.preferAgents([`/repo/${all[i]}`])).toEqual([`/repo/${all[i]}`])
-+      expect(InstructionDiscovery.preferAgents(all.slice(i).map((name) => `/repo/${name}`))).toEqual([`/repo/${all[i]}`])
++      expect(await found("/repo", [`/repo/${all[i]}`])).toEqual([`/repo/${all[i]}`])
++      expect(await found("/repo", all.slice(i).map((name) => `/repo/${name}`))).toEqual([`/repo/${all[i]}`])
 +    }
 +  })
 +
-+  test("the choice is made for each directory by itself", () => {
-+    const found = ["/repo/sub/GEMINI.md", "/repo/sub/.github/copilot-instructions.md", "/repo/CLAUDE.md", "/repo/.github/copilot-instructions.md"]
-+    expect(InstructionDiscovery.preferAgents(found)).toEqual(["/repo/sub/GEMINI.md", "/repo/CLAUDE.md"])
-+    expect(InstructionDiscovery.owner("/repo/.github/copilot-instructions.md")).toBe("/repo")
++  test("the choice is made for each directory by itself", async () => {
++    const present = ["/repo/sub/GEMINI.md", "/repo/sub/.github/copilot-instructions.md", "/repo/CLAUDE.md", "/repo/.github/copilot-instructions.md"]
++    expect((await found("/repo/sub", present)).toSorted()).toEqual(["/repo/CLAUDE.md", "/repo/sub/GEMINI.md"])
 +    // A file of that name anywhere else is just a file.
-+    expect(InstructionDiscovery.owner("/repo/docs/copilot-instructions.md")).toBe("/repo/docs")
-+    // .github's own AGENTS.md speaks for .github, not for the repository.
-+    expect(InstructionDiscovery.preferAgents(["/repo/.github/AGENTS.md", "/repo/.github/copilot-instructions.md"])).toHaveLength(2)
++    expect(await found("/repo/docs", ["/repo/docs/copilot-instructions.md"])).toEqual([])
 +  })
 +})
-diff --git a/packages/core/test/config/config.test.ts b/packages/core/test/config/config.test.ts
-old mode 100644
-new mode 100755
-index c478254..0f80349
---- a/packages/core/test/config/config.test.ts
-+++ b/packages/core/test/config/config.test.ts
-@@ -1710,7 +1710,7 @@ describe("Config", () => {
-               {
-                 type: "entries",
-                 path: tmp.path,
--                names: [".agents", ".claude", ".opencode", "opencode.json", "opencode.jsonc"],
-+                names: [".agents", ".claude", ".codex", ".opencode", "opencode.json", "opencode.jsonc"],
-               },
-             ])
-           }).pipe(Effect.provide(testLayer(tmp.path, undefined, undefined, undefined, Watcher.testLayer)))
-@@ -2296,7 +2296,7 @@ describe("Config", () => {
-             expect(yield* watcher.subscriptions()).toContainEqual({
-               path: tmp.path,
-               type: "entries",
--              names: [".agents", ".claude", ".opencode", "opencode.json", "opencode.jsonc"],
-+              names: [".agents", ".claude", ".codex", ".opencode", "opencode.json", "opencode.jsonc"],
-             })
-           }).pipe(Effect.provide(testLayer(tmp.path)))
-         }),
-diff --git a/packages/core/test/instruction-discovery.test.ts b/packages/core/test/instruction-discovery.test.ts
-old mode 100644
-new mode 100755
-index b0af2b3..ffd8b43
---- a/packages/core/test/instruction-discovery.test.ts
-+++ b/packages/core/test/instruction-discovery.test.ts
-@@ -232,14 +232,24 @@ describe("ConfigInstructionPlugin.Plugin", () => {
-             { path: path.join(home, ".claude", "CLAUDE.md"), type: "file" },
-             { path: packageFile, type: "file" },
-             { path: path.join(directory, "CLAUDE.md"), type: "file" },
-+            { path: path.join(directory, "GEMINI.md"), type: "file" },
-+            { path: path.join(directory, ".github", "copilot-instructions.md"), type: "file" },
-             { path: path.join(project, "packages", "AGENTS.md"), type: "file" },
-             { path: path.join(project, "packages", "CLAUDE.md"), type: "file" },
-+            { path: path.join(project, "packages", "GEMINI.md"), type: "file" },
-+            { path: path.join(project, "packages", ".github", "copilot-instructions.md"), type: "file" },
-             { path: projectFile, type: "file" },
-             { path: path.join(project, "CLAUDE.md"), type: "file" },
-+            { path: path.join(project, "GEMINI.md"), type: "file" },
-+            { path: path.join(project, ".github", "copilot-instructions.md"), type: "file" },
-             { path: sharedFile, type: "file" },
-             { path: path.join(shared, "CLAUDE.md"), type: "file" },
-+            { path: path.join(shared, "GEMINI.md"), type: "file" },
-+            { path: path.join(shared, ".github", "copilot-instructions.md"), type: "file" },
-             { path: path.join(home, "AGENTS.md"), type: "file" },
-             { path: path.join(home, "CLAUDE.md"), type: "file" },
-+            { path: path.join(home, "GEMINI.md"), type: "file" },
-+            { path: path.join(home, ".github", "copilot-instructions.md"), type: "file" },
-           ])
-           expect(yield* watcher.subscriptions()).not.toContainEqual({
-             path: path.join(tmp.path, "AGENTS.md"),
-@@ -571,10 +581,16 @@ describe("ConfigInstructionPlugin.Plugin", () => {
-             { path: path.join(home, ".claude", "CLAUDE.md"), type: "file" },
-             { path: path.join(directory, "AGENTS.md"), type: "file" },
-             { path: path.join(directory, "CLAUDE.md"), type: "file" },
-+            { path: path.join(directory, "GEMINI.md"), type: "file" },
-+            { path: path.join(directory, ".github", "copilot-instructions.md"), type: "file" },
-             { path: path.join(project, "packages", "AGENTS.md"), type: "file" },
-             { path: path.join(project, "packages", "CLAUDE.md"), type: "file" },
-+            { path: path.join(project, "packages", "GEMINI.md"), type: "file" },
-+            { path: path.join(project, "packages", ".github", "copilot-instructions.md"), type: "file" },
-             { path: path.join(project, "AGENTS.md"), type: "file" },
-             { path: path.join(project, "CLAUDE.md"), type: "file" },
-+            { path: path.join(project, "GEMINI.md"), type: "file" },
-+            { path: path.join(project, ".github", "copilot-instructions.md"), type: "file" },
-           ])
-         }).pipe(
-           Effect.provide(
-@@ -618,6 +634,8 @@ describe("ConfigInstructionPlugin.Plugin", () => {
-               { path: path.join(home, ".claude", "CLAUDE.md"), type: "file" },
-               { path: path.join(directory, "AGENTS.md"), type: "file" },
-               { path: path.join(directory, "CLAUDE.md"), type: "file" },
-+              { path: path.join(directory, "GEMINI.md"), type: "file" },
-+              { path: path.join(directory, ".github", "copilot-instructions.md"), type: "file" },
-             ])
-             expect((yield* readInitial(yield* discovery.load())).text).toBe(
-               `Instructions from: ${path.join(directory, "AGENTS.md")}\nproject`,
-@@ -798,7 +816,9 @@ describe("ConfigInstructionPlugin.Plugin", () => {
-       )
- 
-       const repo = path.resolve("/repo")
--      expect(observed.values).toEqual([{ targets: ["AGENTS.md", "CLAUDE.md"], start: repo, stop: repo, type: "file" }])
-+      expect(observed.values).toEqual([
-+        { targets: InstructionDiscovery.filenames({ claude: true }), start: repo, stop: repo, type: "file" },
-+      ])
-     }),
-   )
- })
-diff --git a/packages/core/test/session-instructions.test.ts b/packages/core/test/session-instructions.test.ts
-old mode 100644
-new mode 100755
-index c1d43af..5d199ef
---- a/packages/core/test/session-instructions.test.ts
-+++ b/packages/core/test/session-instructions.test.ts
-@@ -221,6 +221,29 @@ describe("SessionInstructions", () => {
-     }),
-   )
- 
-+  // clank (patches/0018)
-+  it.live("sends a folder's Copilot instructions above a read, but not the Location root's again", () =>
-+    Effect.gen(function* () {
-+      const location = yield* Location.Service
-+      const dir = location.directory
-+      const file = (...parts: string[]) => path.resolve(dir, ...parts, ".github", "copilot-instructions.md")
-+      yield* mkdir(path.dirname(file()))
-+      yield* mkdir(path.dirname(file("sub")))
-+      yield* writeAgents(file(), "root-copilot")
-+      yield* writeAgents(file("sub"), "sub-copilot")
-+      yield* Effect.promise(() => fs.writeFile(path.resolve(dir, "sub", "file.txt"), "content"))
-+
-+      const session = yield* Session.Service
-+      const registry = yield* Tool.Service
-+      const sessionID = (yield* session.create({ location: Location.Ref.make({ directory: dir }) })).id
-+      yield* executeTool(registry, readCall(sessionID, "call-sub", "sub/file.txt"))
-+
-+      expect((yield* synthetics(sessionID)).map((item) => item.text)).toEqual([
-+        `Instructions from: ${file("sub")}\nsub-copilot`,
-+      ])
-+    }),
-+  )
-+
-   it.live("does not re-inject paths already recorded in durable session history", () =>
-     Effect.gen(function* () {
-       const location = yield* Location.Service

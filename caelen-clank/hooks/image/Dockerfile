@@ -205,6 +205,7 @@ COPY LICENSE.opencode /opt/clank/LICENSE.opencode
 COPY server/opencode /usr/local/bin/opencode
 COPY server/entrypoint.sh /usr/local/bin/clank-server
 COPY server/selfcheck.sh /usr/local/bin/clank-selfcheck
+COPY server/db-backup.sh /usr/local/bin/clank-db-backup
 COPY server/clank-display /usr/local/bin/clank-display
 COPY server/clank-browser /usr/local/bin/clank-browser
 COPY server/opencode.default.json /opt/clank/opencode.default.json
@@ -221,7 +222,7 @@ COPY server/clank-preview.mjs server/clank-preview-mcp.mjs server/clank-browser-
 COPY packs/ /opt/clank/packs/
 COPY server/etc-opencode/ /etc/opencode/
 # The user exists from the first process on. No sudo/su/gosu, and no setuid or setgid file anywhere.
-RUN chmod 0755 /usr/local/bin/opencode /usr/local/bin/clank-server /usr/local/bin/clank-selfcheck /usr/local/bin/clank-display /usr/local/bin/clank-browser \
+RUN chmod 0755 /usr/local/bin/opencode /usr/local/bin/clank-server /usr/local/bin/clank-selfcheck /usr/local/bin/clank-db-backup /usr/local/bin/clank-display /usr/local/bin/clank-browser \
     && printf '#!/bin/sh\nexec /usr/local/bin/node /opt/clank/clank-pack.mjs "$@"\n' > /usr/local/bin/clank-pack && chmod 0755 /usr/local/bin/clank-pack \
     && printf '#!/bin/sh\nexec /usr/local/bin/node /opt/clank/clank-preview.mjs "$@"\n' > /usr/local/bin/clank-preview && chmod 0755 /usr/local/bin/clank-preview \
     && chmod -R a+rX /etc/opencode /opt/gateway /opt/clank/clank-mcp.mjs /opt/clank/proxied.mjs /opt/clank/kiwix.mjs /opt/clank/outline.mjs /opt/clank/clank-mcp-host.mjs /opt/clank/clank-pack.mjs /opt/clank/clank-preview.mjs /opt/clank/clank-preview-mcp.mjs /opt/clank/clank-browser-relay.mjs /opt/clank/packs \
@@ -259,7 +260,6 @@ ENV HOME=/home/oc \
     PATH=/opt/packages/bin:/opt/packages/mise/shims:/opt/packages/python/bin:/opt/packages/uv/bin:/opt/packages/npm/bin:/opt/packages/bun/bin:/opt/packages/cargo/bin:/opt/packages/go/bin:/opt/packages/mamba/bin:/opt/rust/cargo/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     OPENCODE_DISABLE_MODELS_FETCH=1 \
     OPENCODE_DISABLE_FREE_MODELS=1 \
-    OPENCODE_COMPACTION_TARGET=25% \
     OPENCODE_OUTLINE_MODULE=/opt/clank/outline.mjs \
     OPENCODE_MAX_IMAGES=8 \
     OPENCODE_DISABLE_AUTOUPDATE=1 \

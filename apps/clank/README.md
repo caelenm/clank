@@ -5,7 +5,7 @@ on your own machine. opencode's agent, tools and permission engine are unchanged
 laid out like a web agent's Code tab, a sandbox around everything the agent runs, git over HTTPS,
 and a quiet line above the prompt with what the last response cost.
 
-Built from **opencode v2.4.1** (`UPSTREAM`), plus two small patches.
+Built from **opencode v2.6.7** (`UPSTREAM`), plus the changes in `patches/`.
 
 | New session | Session | Phone |
 |---|---|---|
@@ -84,7 +84,7 @@ browser ─▶ login (Umbrel's, or clank's) ─▶ gateway:8080 ─▶ server:40
 | Path | What |
 |---|---|
 | `Dockerfile` | One file, four targets. Clones `UPSTREAM`, checks the commit, applies `patches/`, adds `web/` as `packages/clank-web`, installs only the CLI and web workspaces with Bun |
-| `patches/` | The changes to opencode: `0001` cost source (see Cost), `0002` repo config only when trusted (see Tools), `0003` subagent limit, `0004` compaction target, `0005` image count (see Cowork), `0006` only the gateway may use the API (see The sandbox), `0007` context trimming, `0008` the context limit per endpoint: summarizing or trimming at it, the pause after many steps, fresh tool output sized to it and leaner requests to remote endpoints (see Long conversations), `0017` edits that survive a crash, `0018` skills and instruction files of other tools, `0019` a page the egress proxy refused says so and how to ask for it |
+| `patches/` | The changes to opencode: `0001` cost source (see Cost), `0002` repo config only when trusted (see Tools), `0003` subagent limit, `0005` image count (see Cowork), `0006` only the gateway may use the API (see The sandbox), `0007` context trimming, `0008` the context limit per endpoint: summarizing or trimming at it, the pause after many steps, fresh tool output sized to it and leaner requests to remote endpoints (see Long conversations), `0017` edits that survive a crash, `0018` skills and instruction files of other tools, `0019` a page the egress proxy refused says so and how to ask for it, `0020` opencode's unfinished features stay off (clank runs its source, where they would all turn on, one of them a way around the agent's permission prompts) |
 | `web/` | The UI: Solid + Vite on upstream's generated client and Solid data layer (`@opencode/client`, `@opencode/client/solid`) |
 | `gateway/` | Node, no dependencies: proxy, static files, Settings routes, git through the server's shell API, Auto mode, sandbox detection |
 | `egress/` | Squid config and the entrypoint that reloads it when the rules change; `socks/` is clank-socks (Go, standard library only), Squid's way to a SOCKS5 proxy |

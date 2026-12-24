@@ -28,7 +28,7 @@ else
 fi
 say "proxy: ${HTTPS_PROXY:-unset}"
 # patches/0006: the API answers only the gateway, so the password in this environment is no use here.
-say "api peers: ${OPENCODE_API_ALLOWED_PEERS:-ANY -- the agent could use opencode's API}"
+say "api peers: ${OPENCODE_API_ALLOWED_PEERS:-ANY -- the agent could use the opencode API}"
 n=$(find /config/secrets -maxdepth 1 -type f 2>/dev/null | wc -l)
 say "secrets the agent can read in /config/secrets: $n$( [ "$n" != 0 ] && echo ' (the gateway moves them out when it starts)')"
 exit 0

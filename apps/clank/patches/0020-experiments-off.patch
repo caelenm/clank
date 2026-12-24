@@ -1,0 +1,43 @@
+diff --git a/packages/core/src/flag/resolve.ts b/packages/core/src/flag/resolve.ts
+index db9c1fa5573c06f2d09faade4995fce63d867c6f..31c19ba1393b6b30af19cb7925b186a52ede89f0 100644
+--- a/packages/core/src/flag/resolve.ts
++++ b/packages/core/src/flag/resolve.ts
+@@ -19,7 +19,10 @@ export const Overrides = Context.Reference<string | undefined>("@opencode/Flag/O
+ })
+ 
+ // Any other channel, such as a release or a branch preview build, keeps flags off so none turns on by accident.
+-const onByDefault = (channel: string) => channel === "local" || channel === "dev"
++// clank (patches/0020): never. clank runs this source tree, which calls itself a "local" build, so upstream's unfinished
++// features would all turn on, `opencode_api` among them: it lets the agent call this server's API with no permission
++// check and answer its own prompts. The channel itself stays "local", because it names the database file.
++const onByDefault = (_channel: string) => false
+ 
+ /**
+  * Resolves every flag: `OPENCODE_FLAGS` (`key` or `-key`, then `all`), then `experimental.<key>` from the highest-priority
+diff --git a/packages/core/test/clank-flags.test.ts b/packages/core/test/clank-flags.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7fcbf3811500d6f1791475cd359ac5859988f7a5
+--- /dev/null
++++ b/packages/core/test/clank-flags.test.ts
+@@ -0,0 +1,21 @@
++// clank (patches/0020): no experimental feature turns itself on, whatever upstream adds.
++import { expect, test } from "bun:test"
++import { ConfigFlag } from "@opencode/schema/config/flag"
++import { FlagResolve } from "@opencode/core/flag/resolve"
++
++const on = (channel: string, overrides?: string) =>
++  Object.entries(FlagResolve.resolve({ entries: [], channel, overrides }))
++    .filter(([, state]) => state.enabled)
++    .map(([key]) => key)
++
++test("every flag is off unless named, in any build", () => {
++  for (const channel of ["local", "dev", "latest", "unknown"]) {
++    expect(on(channel)).toEqual([])
++    expect(on(channel, "todo")).toEqual(["todo"])
++  }
++})
++
++test("the agent's scripts can't reach this server's API, even when asked to", () => {
++  expect(ConfigFlag.localOnly.has("opencode_api")).toBe(true)
++  expect(on("local", "all,opencode_api")).not.toContain("opencode_api")
++})

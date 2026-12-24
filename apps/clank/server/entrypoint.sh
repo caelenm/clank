@@ -25,6 +25,15 @@ fi
 
 /usr/local/bin/clank-selfcheck || true
 
+# A newer opencode changes the session database for good, so keep a copy from before (docs/recovery.md).
+/usr/local/bin/clank-db-backup || exit 1
+
+# opencode's experiments are off (patches/0020) but this one, which clank has always run with: file and shell tools are
+# used from one `execute` script, which batches work and sends about a third less fixed text with every request. Set
+# here, not in the compose files, so an install that manages its own gets it too.
+OPENCODE_FLAGS="full_codemode${OPENCODE_FLAGS:+,$OPENCODE_FLAGS}"
+export OPENCODE_FLAGS
+
 # Go on with turns a crash or a restart cut off, and journal file edits (patches/0017). Safe because this
 # container is the only server on this database, and compose stops the old one before it starts a new one.
 # Set here and not in the image's environment, so an opencode the agent starts doesn't do it too.

@@ -32,6 +32,15 @@
       "effect": "deny"
     }
   ],
+  "plugins": [
+    "-opencode.tool.cross-session",
+    "-opencode.mcp.skill",
+    "-opencode.provider.claude-context-caps",
+    "-opencode.provider.openai-context-caps"
+  ],
+  "experimental": {
+    "subagent_depth": 1
+  },
   "mcp": {
     "clank": {
       "type": "local",

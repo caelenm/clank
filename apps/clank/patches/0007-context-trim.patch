@@ -1,6 +1,6 @@
 diff --git a/packages/core/src/plugin/context-trim.ts b/packages/core/src/plugin/context-trim.ts
 new file mode 100644
-index 0000000..a191920
+index 0000000000000000000000000000000000000000..a191920426c1828abd335f69e225a29467470dee
 --- /dev/null
 +++ b/packages/core/src/plugin/context-trim.ts
 @@ -0,0 +1,211 @@
@@ -216,10 +216,10 @@ index 0000000..a191920
 +  }),
 +})
 diff --git a/packages/core/src/plugin/internal.ts b/packages/core/src/plugin/internal.ts
-index 69abf02..5b5c970 100644
+index a1463dfaa54c0e2f19c8705f20a4549db4755fc6..79866b5117a42c00b3e9435676b83a7c8e26feda 100644
 --- a/packages/core/src/plugin/internal.ts
 +++ b/packages/core/src/plugin/internal.ts
-@@ -125,6 +125,7 @@ import { SkillPlugin } from "./skill.js"
+@@ -134,6 +134,7 @@ import { McpSkillPlugin } from "./mcp-skill.js"
  import { VcsHgPlugin } from "./vcs/hg.js"
  import { ToolInputRepairPlugin } from "./tool-input-repair.js"
  import { OptimizePlugin } from "./optimize.js"
@@ -227,7 +227,7 @@ index 69abf02..5b5c970 100644
  import { VcsGitPlugin } from "./vcs/git.js"
  import { VerbosityPlugin } from "./verbosity.js"
  import { WarmingPlugin } from "./warming.js"
-@@ -282,6 +283,7 @@ const pre = [
+@@ -241,6 +242,7 @@ const pre = [
    ...WebSearchPlugins,
    PatchTool.Plugin,
    ...OptimizePlugin.Plugins,
@@ -236,18 +236,18 @@ index 69abf02..5b5c970 100644
    IdentityPlugin.Plugin,
    EditTool.Plugin,
 diff --git a/packages/core/src/session/compaction.ts b/packages/core/src/session/compaction.ts
-index 1064e4b..e63034b 100644
+index 9f284ca3f69a2520ede497fe370563ee0be7ca60..99898b6fb861320ff0b107286855ad64c6cd3229 100644
 --- a/packages/core/src/session/compaction.ts
 +++ b/packages/core/src/session/compaction.ts
-@@ -27,6 +27,7 @@ import { Model } from "../model.js"
- import { State } from "../state.js"
- import { Token } from "../util/token.js"
+@@ -26,6 +26,7 @@ import { Token } from "../util/token.js"
+ import { SessionCompactionBackground } from "./compaction-background.js"
+ import { SessionCompactionSubagents } from "./compaction-subagents.js"
  import type { SessionContext } from "./context.js"
 +import { ContextTrim } from "./context-trim.js"
  import { SessionEvent } from "./event.js"
  import { SessionHistory } from "./history.js"
  import type { SessionMessage } from "./message.js"
-@@ -342,6 +343,14 @@ export const layer = Layer.effect(
+@@ -310,6 +311,14 @@ export const layer = Layer.effect(
  
        // Only the user compacts when automatic compaction is off, overflow included.
        if (trigger.reason !== "manual" && !settings.auto) return { status: "skipped" }
@@ -262,18 +262,18 @@ index 1064e4b..e63034b 100644
        if (
          trigger.reason === "auto" &&
          !due(context, calculateCeiling(context.model.limit, settings.buffer), trigger.estimate)
-@@ -397,6 +406,8 @@ export const layer = Layer.effect(
+@@ -364,6 +373,8 @@ export const layer = Layer.effect(
        if (!settings.background || !settings.auto) return
        const context = yield* load
        if (context.model.compaction?.type === "native") return
 +      // clank (patches/0007): no background summary for a trimmed provider; its compaction needs no model call.
 +      if (ContextTrim.trims(context.model.ref.providerID)) return
-       // An unknown window has an infinite ceiling (a fixed one with a target, patches/0004). Past it it still starts: at the
+       // An unknown window has an infinite ceiling, which this never reaches. Past the ceiling it still starts: at the
        // end of a turn, the next prompt then swaps it in instead of waiting for a summary.
        const ceiling = calculateCeiling(context.model.limit, settings.buffer)
 diff --git a/packages/core/src/session/context-trim.ts b/packages/core/src/session/context-trim.ts
 new file mode 100644
-index 0000000..d7a2b41
+index 0000000000000000000000000000000000000000..d7a2b41b59e56d801eed98b670e15cb2ce733afc
 --- /dev/null
 +++ b/packages/core/src/session/context-trim.ts
 @@ -0,0 +1,729 @@
@@ -1008,7 +1008,7 @@ index 0000000..d7a2b41
 +}
 diff --git a/packages/core/test/session-context-trim.test.ts b/packages/core/test/session-context-trim.test.ts
 new file mode 100644
-index 0000000..ffddacd
+index 0000000000000000000000000000000000000000..ffddacd8f5f77bd0c58e63b0dd7ae7179bb39709
 --- /dev/null
 +++ b/packages/core/test/session-context-trim.test.ts
 @@ -0,0 +1,322 @@
