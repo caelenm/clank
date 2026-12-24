@@ -1,7 +1,8 @@
-import { createMemo, createSelector, createSignal, For, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, createSelector, createSignal, For, on, onCleanup, Show } from "solid-js"
 import type { SessionInfo } from "@opencode/client"
 import { app, errorText, sessionTitle, type Surface } from "../lib/state"
 import { gateway, opencode, type SearchHit } from "../lib/api"
+import { pollVisible } from "../lib/poll"
 import { relativeTime, repoDir, repoName, worktreeName } from "../lib/format"
 import { Glyph, Icon } from "./icons"
 import { ask, confirm, Menu, Modal } from "./ui"
@@ -46,6 +47,14 @@ export function Sidebar(props: { onNavigate?: () => void }) {
     app.navigate(`/s/${encodeURIComponent(id)}`)
     props.onNavigate?.()
   }
+
+  // Automations that wait for your approval, or stopped at their limit.
+  const [needYou, setNeedYou] = createSignal(0)
+  const countNeeds = () => gateway.automations.list().then((r) => setNeedYou(r.automations.filter((a) => a.state === "waiting" || a.state === "stopped").length), () => {})
+  void countNeeds()
+  const stopCounting = pollVisible(countNeeds, 30_000)
+  onCleanup(() => stopCounting())
+  createEffect(on(() => [app.route().name, app.busy().size], () => void countNeeds(), { defer: true }))
 
   function togglePlugins(anchor: HTMLElement) {
     if (pluginsAnchor()) return setPluginsAnchor(undefined)
@@ -119,6 +128,10 @@ export function Sidebar(props: { onNavigate?: () => void }) {
         </button>
         <button class={`sb-item ${app.route().name === "cowork" ? "primary" : ""}`} onClick={() => { app.navigate("/cowork"); props.onNavigate?.() }}>
           <Icon name="users" /> Cowork
+        </button>
+        <button class={`sb-item ${app.route().name === "automations" ? "primary" : ""}`} onClick={() => { app.navigate("/automations"); props.onNavigate?.() }}>
+          <Icon name="clock" /> Automations
+          <Show when={needYou()}><span class="badge sb-count" title={`${needYou()} need you`}>{needYou()}</span></Show>
         </button>
       </nav>
       <Show when={pluginsAnchor()}>

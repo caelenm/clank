@@ -3,6 +3,7 @@
 //   the gateway's own Settings routes (/clank/api/*)
 import { OpenCode } from "@opencode/client"
 import type { PreviewAction } from "./preview"
+import type { Trigger } from "./automations"
 
 /** What happens when a conversation with an endpoint gets long: see gateway/context.mjs. */
 export type ContextSettings = {
@@ -190,6 +191,36 @@ export type FileEntry = {
 }
 
 /** URL of a workspace file, served by the gateway with safe headers. */
+/** Scheduled prompts (gateway/automations.mjs). */
+export type Spent = { usd: number; input: number; output: number; calls: number }
+export type AutomationForm = { name: string; prompt: string; trigger: Trigger; agent: string; model: string; limit?: { usd?: number; tokens?: number } }
+export type Automation = {
+  id: string
+  name: string
+  prompt: string
+  /** A script or an event watch from before clank approved tasks: it can only be deleted. */
+  odd: boolean
+  trigger: Trigger
+  tz: string
+  dir: string
+  agent: string
+  model?: string
+  unit?: "free" | "usd" | "tokens"
+  fromSession?: string
+  hash: string
+  state: "waiting" | "stopped" | "active" | "paused" | "done"
+  stopped?: "limit" | "no-limit" | "no-price"
+  nextDueAt?: number
+  runCount: number
+  lastRunAt?: number
+  lastOutcome?: string
+  lastOutput?: string
+  running: boolean
+  limit?: { usd?: number; tokens?: number }
+  spent: Spent
+}
+export type AutomationRun = { session: string; at?: number; updated?: number; running: boolean; waiting: boolean; spent?: Spent }
+
 /** The side panel's editor (gateway/editor.mjs). */
 export type TreeEntry = { name: string; type: "file" | "directory"; link?: boolean }
 export type OpenedFile = {
@@ -521,6 +552,15 @@ export const gateway = {
   usage: () => call<Usage>("GET", "/usage"),
   tokens: () => call<TokenSummary>("GET", "/tokens"),
   setTokens: (u: Partial<NonNullable<Settings["usage"]>>) => call<{ settings: Settings; tokens: TokenSummary }>("PUT", "/tokens", u),
+  automations: {
+    list: () => call<{ automations: Automation[]; units: Record<string, string> }>("GET", "/automations"),
+    create: (body: AutomationForm & { dir?: string; copy?: boolean }) => call<Automation>("POST", "/automations", body),
+    /** Saving is approving what it says. `hash`: the one you were looking at. */
+    update: (id: string, body: AutomationForm & { hash: string }) => call<Automation>("PUT", `/automations/${id}`, body),
+    act: (id: string, what: "pause" | "resume" | "run" | "reset") => call<Automation>("POST", `/automations/${id}/${what}`),
+    runs: (id: string) => call<{ runs: AutomationRun[] }>("GET", `/automations/${id}/runs`),
+    remove: (id: string) => call<{ removed: boolean; kept?: string }>("DELETE", `/automations/${id}`),
+  },
   edit: {
     tree: (dir: string, path = "") => call<{ entries: TreeEntry[]; more: number }>("GET", `/edit/tree?dir=${encodeURIComponent(dir)}&path=${encodeURIComponent(path)}`),
     open: (dir: string, path: string, opts: { show?: boolean; known?: string } = {}) =>

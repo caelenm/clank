@@ -421,9 +421,9 @@ const shell = (command) => tool(`return await tools.shell({command: ${JSON.strin
   check(!screen.includes(secret), "the password typed into the composer is nowhere on the screen")
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-12-secret.png` })
 
+  const ED = "/workspace/local/fixme"
   console.log("12. The editor")
   {
-  const ED = "/workspace/local/fixme"
   sh(`cd ${ED} && mkdir -p src/lib && printf 'export interface User { name: string; age: number }\\nexport const load = (id: number): User => ({ name: "n", age: id })\\n' > src/lib/user.ts && printf 'import { load } from "./lib/user"\\nconst user = load(1)\\n' > src/main.ts && printf 'DB=${secret}\\n' > .env.test`)
   const made = await api("POST", "/api/session", { location: { directory: ED }, agent: "build", metadata: { clankSurface: "code" } })
   await page.goto(`${PAGE}/s/${(made.data ?? made).id}`)
@@ -518,6 +518,56 @@ const shell = (command) => tool(`return await tools.shell({command: ${JSON.strin
   const small = await p3.locator(".ed-code .cm-editor").boundingBox({ timeout: 15000 }).catch(() => null)
   check(small && small.width > 340 && small.x + small.width <= 391, `phone: the editor fills the screen (${small ? Math.round(small.width) : "?"}px wide)`)
   if (SHOTS) await p3.screenshot({ path: `${SHOTS}/e2e-15-editor-phone.png` })
+  }
+
+  console.log("13. Automations")
+  {
+    for (const x of (await api("GET", "/clank/api/automations")).automations) await api("DELETE", `/clank/api/automations/${x.id}`)
+    await page.goto(PAGE)
+    await page.locator(".sb-item", { hasText: "Automations" }).click()
+    await page.locator(".topbar .btn", { hasText: "New" }).click()
+    const form = page.locator(".au-form")
+    await form.locator("#au-name").fill("Morning check")
+    await form.locator("#au-prompt").fill(`#tool shell {"command":"echo ${secret.slice(0, 7)}"}`)
+    await form.locator("#au-dir").selectOption({ label: "local/fixme" }).catch(() => form.locator("#au-dir").selectOption("/workspace/local/fixme"))
+    await form.locator("#au-model").selectOption("clank/mock-priced")
+    await form.locator(".btn.primary").click()
+    const asks = await form.locator(".notice.err").innerText().catch(() => "")
+    check(asks === "Set a spending limit", `a paid model needs a limit (${asks})`)
+    await form.locator("#au-limit").fill("0.5")
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-16-automation-form.png` })
+    await form.locator(".btn.primary").click()
+    const card = page.locator(".au-card", { hasText: "Morning check" })
+    check(await card.waitFor({ timeout: 20000 }).then(() => true, () => false) && /Weekdays at 09:00 · next/.test(await card.innerText()), "it is listed with its next time")
+    await card.locator(".btn", { hasText: "Run now" }).click()
+    await card.getByText("$0.0025 of $0.50").waitFor({ timeout: 30000 }).catch(() => {})
+    check((await card.innerText()).includes("$0.0025 of $0.50"), "a run's cost counts against its limit")
+    await card.locator(".linkish", { hasText: "1 run" }).click()
+    await card.locator(".au-run").first().click()
+    await page.locator(".msg-auto").waitFor({ timeout: 15000 }).catch(() => {})
+    check(/\/s\/ses_aut_/.test(page.url()) && (await page.locator(".stream").innerText()).includes("echo hunter2"), "its run is a chat that starts with the prompt")
+    check(!(await page.locator(".sb-session", { hasText: "Morning check" }).count()), "and isn't in Recents")
+
+    const chatID = (await api("POST", "/api/session", { location: { directory: ED }, agent: "build", model: { id: "mock-priced", providerID: "clank" }, metadata: { clankSurface: "code" } })).data.id
+    const make = 'return await tools.automation.create({name:"By the agent",trigger:{type:"every",every:"2 hours"},action:{type:"prompt",prompt:"Look for new issues"}})'
+    await api("POST", `/api/session/${chatID}/prompt`, { text: tool(make) })
+    await page.goto(`${PAGE}/automations`)
+    const mine = page.locator(".au-card.waiting", { hasText: "By the agent" })
+    check(await mine.waitFor({ timeout: 30000 }).then(() => true, () => false) && (await mine.innerText()).includes("Look for new issues"), "one the agent made waits, with its prompt to read")
+    check((await page.locator(".sb-count").innerText({ timeout: 40000 }).catch(() => "")) === "1", "and the sidebar says one needs you")
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-17-automations.png` })
+    await mine.locator(".btn", { hasText: "Review" }).click()
+    await form.locator("#au-limit").fill("1")
+    await form.locator(".btn.primary", { hasText: "Approve" }).click()
+    check(await page.locator(".au-card.active", { hasText: "By the agent" }).waitFor({ timeout: 20000 }).then(() => true, () => false), "approving starts it")
+    await p3.goto(`${PAGE.replace("clank.test", "127.0.0.1")}/automations`)
+    await p3.locator(".au-card").first().waitFor({ timeout: 15000 }).catch(() => {})
+    check(await p3.evaluate(() => document.querySelector(".au-page").scrollWidth <= innerWidth), "phone: the page fits")
+    await p3.locator(".au-card", { hasText: "Morning check" }).getByTitle(/^More for/).click()
+    await p3.locator(".menu-item", { hasText: "Edit" }).click()
+    check(await p3.locator(".au-form").evaluate((el) => el.scrollWidth <= el.clientWidth + 1), "phone: and so does the form")
+    if (SHOTS) await p3.screenshot({ path: `${SHOTS}/e2e-18-automation-phone.png` })
+    for (const x of (await api("GET", "/clank/api/automations")).automations) await api("DELETE", `/clank/api/automations/${x.id}`)
   }
 
   check(errors.length === 0, `no page errors${errors.length ? ": " + errors.join("; ") : ""}`)

@@ -178,6 +178,12 @@ const paths: Record<string, () => JSX.Element> = {
   pulse: () => <path d="M3 12h4l2.5-6 4 12 2.5-6H21" />,
   sparkle: () => <path d="M12 3.5 13.8 10.2 20.5 12 13.8 13.8 12 20.5 10.2 13.8 3.5 12 10.2 10.2z" />,
   // Rewind to a message.
+  clock: () => (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5V12l3 2" />
+    </>
+  ),
   rewind: () => (
     <>
       <path d="M11 7 6 12l5 5z" />

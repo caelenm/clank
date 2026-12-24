@@ -192,7 +192,8 @@ export function requestCopy(limit = MAX_REQUEST) {
   return {
     stream,
     body() {
-      if (over || !chunks.length) return undefined
+      // Read as often as you like: the pieces go once they are parsed.
+      if (over || (parsed === undefined && !chunks.length)) return undefined
       if (parsed === undefined) {
         try {
           parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"))

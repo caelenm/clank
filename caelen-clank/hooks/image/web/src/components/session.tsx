@@ -236,6 +236,15 @@ export function Transcript(props: { sessionID: string; nested?: boolean; onRetry
               )
             }}
           </Match>
+          {/* What an automation sent: opencode keeps it apart from what you typed. */}
+          <Match when={m.type === "synthetic" && (m as any).metadata?.source === "automation" && !props.nested && m}>
+            {(auto) => (
+              <>
+                <div class="msg-auto">Automation{(auto() as any).metadata.automation?.late ? ", run late: clank was off at its time" : ""}</div>
+                <UserBubble text={(auto() as any).text} />
+              </>
+            )}
+          </Match>
           <Match when={m.type === "assistant" && m}>
             {(a) => {
               const msg = a() as any

@@ -1,0 +1,569 @@
+diff --git a/packages/core/src/automation.ts b/packages/core/src/automation.ts
+index fe67a4106ef379791fd7f66a9de077104decc7f3..90c8e54ecf0f0a65f5575f7e787ff93f7d0bf967 100644
+--- a/packages/core/src/automation.ts
++++ b/packages/core/src/automation.ts
+@@ -50,6 +50,7 @@ import type { ProjectID } from "@opencode/schema/project-id"
+ import { AbsolutePath } from "@opencode/schema/schema"
+ import { Agent } from "./agent.js"
+ import { type Invocation, matchesAuthor } from "./automation/author.js"
++import { AutomationClank } from "./automation/clank.js"
+ import { AutomationCode } from "./automation/code.js"
+ import { AutomationEvent } from "./automation/event.js"
+ import { AutomationLifecycle } from "./automation/lifecycle.js"
+@@ -333,6 +334,14 @@ const layer = Layer.effect(
+           }),
+       )
+     const info = (record: Record, isRunning = inflight.has(record.id)) => toInfo(record, isRunning)
++    /** clank: whether the user approved this automation as it is now. */
++    const isApproved = (record: Record) =>
++      AutomationClank.approved(record.id, {
++        directory: record.directory,
++        trigger: record.schedule.trigger,
++        tz: record.tz,
++        action: record.action,
++      })
+ 
+     /**
+      * The agent a run's child Session starts with, if `owner` could start it with the subagent tool: not hidden, not
+@@ -519,7 +528,8 @@ const layer = Layer.effect(
+         notify = next !== undefined && current.schedule.lifecycle._tag === "Active"
+         return next
+       })
+-      if (!notify || !paused?.sessionID) return paused
++      // clank: a notice would wake the session's model, on nobody's budget. The Automations page shows the reason.
++      if (!notify || !paused?.sessionID || AutomationClank.managed()) return paused
+       yield* sessions
+         .synthetic({
+           sessionID: paused.sessionID,
+@@ -553,7 +563,57 @@ const layer = Layer.effect(
+     const existing = (sessionID: SessionSchema.ID) =>
+       sessions.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
+ 
++    /**
++     * clank: the agent and model a run's own Session starts with. Any agent that isn't hidden, primary ones too: the
++     * user approves the automation itself, and the run gets no permission a session they started wouldn't have.
++     */
++    const runner = (directory: string, to: { readonly subagent: Agent.ID; readonly model?: string }) =>
++      Effect.gen(function* () {
++        yield* Plugin.awaitActivation
++        const agents = yield* Agent.Service
++        const agent = yield* agents.resolve(to.subagent)
++        if (!agent || agent.hidden) return yield* new InvalidError({ reason: `Unknown agent: ${to.subagent}` })
++        const models = yield* Model.Service
++        const model =
++          to.model === undefined
++            ? agent.model
++            : yield* Model.resolveRef(models, to.model).pipe(
++                Effect.mapError((error) => new InvalidError({ reason: error.reason })),
++              )
++        return { agent, model }
++      }).pipe(inDirectory(directory))
++
++    /** clank: every run is a Session of its own, named after the run, so what it spends can be told apart. */
++    const runSession = Effect.fnUntraced(function* (record: Record, run: Run, to: Target) {
++      if (to.subagent === undefined) return yield* new InvalidError({ reason: "Runs start a session of their own" })
++      const { agent, model } = yield* runner(record.directory, to)
++      const session = yield* sessions
++        .create({
++          id: runSessionID(record.id, run.runCount + 1),
++          location: { directory: AbsolutePath.make(record.directory) },
++          agent: agent.id,
++          model,
++          title: record.name,
++          metadata: {
++            clankSurface: agent.id.startsWith("chat") ? "chat" : "code",
++            clankMode: agent.id === "plan" ? "plan" : "build",
++            clankAutomation: record.id,
++          },
++        })
++        .pipe(
++          Effect.catchTags({
++            "Session.FolderNotFoundError": (error) => new InvalidError({ reason: error.message }),
++            "Session.NotFoundError": (error) => new InvalidError({ reason: error.message }),
++          }),
++        )
++      // Session.create adopts an existing ID: only a run this process lost in a crash may be there.
++      if (session.agent !== agent.id || session.location.directory !== record.directory)
++        return yield* new InvalidError({ reason: `Run session ${session.id} belongs to something else` })
++      return yield* requireOpen(session)
++    })
++
+     const promptTarget = Effect.fnUntraced(function* (record: Record, run: Run, to: Target) {
++      if (AutomationClank.managed()) return yield* runSession(record, run, to)
+       if (to.session !== undefined) {
+         const target = yield* existing(to.session)
+         if (!target) return yield* new InvalidError({ reason: `Target session ${to.session} no longer exists` })
+@@ -765,6 +825,17 @@ const layer = Layer.effect(
+                 updated: now,
+                 note: { lastOutcome: "skipped", lastOutput: "Event prompt exceeds 32 KiB" },
+               })
++            // clank: one run at a time. A run that waits for a permission is still going, and more of them help nobody.
++            if (
++              AutomationClank.managed() &&
++              run.runCount > 0 &&
++              (yield* execution.isActive(runSessionID(record.id, run.runCount)))
++            )
++              return yield* settle(record, run, {
++                ended: now,
++                updated: now,
++                note: { lastOutcome: "skipped", lastOutput: "The last run hasn't finished yet" },
++              })
+             const target = yield* promptTarget(record, run, action.to)
+             // Only an unchanging timer prompt can be coalesced. Re-wake it in case the first wake was lost.
+             const last = record.history.lastMessageID
+@@ -885,6 +956,7 @@ const layer = Layer.effect(
+       // A slot that only comes up late, after the automation expired (downtime, a retry), never runs.
+       if (AutomationLifecycle.expire(record, now))
+         return yield* apply(record.id, (current) => AutomationLifecycle.expire(current, now))
++      if (!isApproved(record)) return yield* pauseWith(record.id, run.runCount, now, AutomationClank.WAITING)
+       if (!(yield* settings(record.directory)).enabled) {
+         // Reading config boots the location, so check again in an hour rather than every tick. The row keeps its
+         // due time, so once automations are enabled it catches up like any missed slot.
+@@ -1388,6 +1460,22 @@ const layer = Layer.effect(
+       retained?: Action,
+     ) {
+       const action = retained ?? input.action
++      if (AutomationClank.managed()) {
++        if (action.type !== "prompt") return yield* new InvalidError({ reason: AutomationClank.ONLY })
++        const to = {
++          subagent: action.to?.subagent ?? owner?.agent ?? Agent.ID.make("build"),
++          model:
++            action.to?.model ??
++            (owner?.model &&
++              `${owner.model.providerID}/${owner.model.id}${owner.model.variant && owner.model.variant !== "default" ? `#${owner.model.variant}` : ""}`),
++        }
++        yield* runner(directory, to)
++        return {
++          type: "prompt" as const,
++          prompt: action.prompt,
++          to: { subagent: to.subagent, ...(to.model !== undefined && { model: to.model }) },
++        }
++      }
+       switch (action.type) {
+         case "prompt": {
+           const to = defaultTarget(action.to, owner)
+@@ -1462,6 +1550,9 @@ const layer = Layer.effect(
+      * when it's written.
+      */
+     const prepare = Effect.fnUntraced(function* (input: PrepareInput, invocation?: Invocation, previous?: Record) {
++      // clank: before anything is looked up, asked or contacted for it.
++      if (AutomationClank.managed() && (input.action.type !== "prompt" || input.trigger.type === "event"))
++        return yield* new InvalidError({ reason: AutomationClank.ONLY })
+       const owner = input.sessionID === undefined ? undefined : yield* sessions.get(input.sessionID)
+       // Every action type outlives its creating session and runs against this server, so a session
+       // confined to a workspace environment may not create one.
+@@ -1597,9 +1688,11 @@ const layer = Layer.effect(
+           },
+           prepared.now,
+         )
+-        yield* db.insert(AutomationTable).values(AutomationLifecycle.encode(record)).run().pipe(Effect.orDie)
++        // clank: it starts paused, for the user to approve.
++        const first = isApproved(record) ? record : (AutomationLifecycle.pause(record, prepared.now) ?? record)
++        yield* db.insert(AutomationTable).values(AutomationLifecycle.encode(first)).run().pipe(Effect.orDie)
+         yield* doorbell.open
+-        return info(record)
++        return info(first)
+       }),
+       update: Effect.fn("Automation.update")(function* (input, invocation) {
+         const record = yield* findVisible(input.id)
+@@ -1634,7 +1727,10 @@ const layer = Layer.effect(
+         yield* transition(record.id, (current) =>
+           AutomationLifecycle.expiresFirst(current, change, prepared.now)
+             ? Effect.fail(new InvalidError({ reason: "The automation expires before it first runs" }))
+-            : Effect.succeed(AutomationLifecycle.edit(current, change, prepared.now)),
++            : Effect.sync(() => {
++                const next = AutomationLifecycle.edit(current, change, prepared.now)
++                return isApproved(next) ? next : (AutomationLifecycle.pause(next, prepared.now) ?? next)
++              }),
+         )
+         // The new row is written before the old watch closes, so the loop reopens it on the new trigger. An open watch
+         // on the same trigger only moves its expiry.
+@@ -1701,7 +1797,8 @@ const layer = Layer.effect(
+         const record = yield* findVisible(id)
+         if (record.schedule.lifecycle._tag !== "Paused") return info(record)
+         const now = yield* Clock.currentTimeMillis
+-        yield* apply(id, (current) => AutomationLifecycle.resume(current, now))
++        // clank: still paused in the answer when it isn't approved.
++        yield* apply(id, (current) => (isApproved(current) ? AutomationLifecycle.resume(current, now) : undefined))
+         yield* doorbell.open
+         return info(yield* find(id))
+       }),
+@@ -1709,6 +1806,7 @@ const layer = Layer.effect(
+         const record = yield* findVisible(id)
+         if (record.schedule.lifecycle._tag !== "Active")
+           return yield* new InvalidError({ reason: "Resume the automation before running it" })
++        if (!isApproved(record)) return yield* new InvalidError({ reason: AutomationClank.WAITING })
+         const run = AutomationLifecycle.claim(record, AutomationLifecycle.ManualRun.make({}))
+         // An event watch's action expects the event that triggered it.
+         if (!run) return yield* new InvalidError({ reason: "An event automation runs only when its event arrives" })
+diff --git a/packages/core/src/automation/clank.ts b/packages/core/src/automation/clank.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c2d924f6646dd269739d71e1c0f366f85d20f3e7
+--- /dev/null
++++ b/packages/core/src/automation/clank.ts
+@@ -0,0 +1,57 @@
++export * as AutomationClank from "./clank.js"
++
++import { createHash } from "node:crypto"
++import fs from "node:fs"
++import type { Automation } from "@opencode/schema/automation"
++
++/**
++ * clank: an automation runs only once the user approved it, as it is. The gateway keeps the list in
++ * the JSON file OPENCODE_AUTOMATION_POLICY names, which the agent can't write:
++ *
++ *   { "approved": { "aut_…": "<fingerprint>" } }
++ *
++ * The fingerprint covers what runs, where and when, so an edit by anyone (the agent's tools, or the
++ * database itself, which the agent can reach) needs a new approval. Unset, everything runs, as upstream.
++ */
++export const managed = (env: NodeJS.ProcessEnv = process.env) => Boolean(env.OPENCODE_AUTOMATION_POLICY)
++
++export type Definition = {
++  readonly directory: string
++  readonly trigger: Automation.Trigger
++  readonly tz: string
++  readonly action: Automation.Action
++}
++
++const canonical = (value: unknown): string => {
++  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`
++  if (value !== null && typeof value === "object")
++    return `{${Object.entries(value)
++      .filter(([, item]) => item !== undefined)
++      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
++      .map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`)
++      .join(",")}}`
++  return JSON.stringify(value) ?? "null"
++}
++
++/** gateway/automations.mjs has the same. */
++export const fingerprint = (input: Definition) =>
++  createHash("sha256")
++    .update(canonical({ directory: input.directory, trigger: input.trigger, tz: input.tz, action: input.action }))
++    .digest("hex")
++
++export function approved(id: Automation.ID, input: Definition, env: NodeJS.ProcessEnv = process.env) {
++  if (!managed(env)) return true
++  try {
++    const list = JSON.parse(fs.readFileSync(env.OPENCODE_AUTOMATION_POLICY!, "utf8")).approved
++    return typeof list === "object" && list !== null && Object.hasOwn(list, id) && list[id] === fingerprint(input)
++  } catch {
++    return false
++  }
++}
++
++export const WAITING = "Waits for your approval on clank's Automations page"
++export const ONLY = "clank runs prompts at set times only: no code, shell or event automations"
++export const NAMESPACE =
++  "Schedule a prompt to run once at a time, at an interval or on a cron. Use these when the user asks you to schedule, repeat or check back on something, instead of waiting, sleeping or polling. The user has to approve each one on clank's Automations page before it runs: tell them so."
++export const CREATE =
++  "Create an automation: a prompt (`action.type` \"prompt\"; code, shell and event triggers are off here) that runs once at a set time, on an interval or on a cron. It waits, paused, until the user approves it on clank's Automations page. Each run is a new session with your agent and model that knows nothing of this conversation, so put everything it needs in the prompt."
+diff --git a/packages/core/src/tool/plugin/automation.ts b/packages/core/src/tool/plugin/automation.ts
+index cdd6919c9d0001dd20d245e13c11d293ea76beeb..5e645184818fc5839e8d05c8f44724a4ebb5e4ce 100644
+--- a/packages/core/src/tool/plugin/automation.ts
++++ b/packages/core/src/tool/plugin/automation.ts
+@@ -5,6 +5,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
+ import { optional } from "@opencode/schema/schema"
+ import { absurd, DateTime, Effect, Option, Schema } from "effect"
+ import { Automation } from "../../automation.js"
++import { AutomationClank } from "../../automation/clank.js"
+ import { Config } from "../../config.js"
+ import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
+ import { Environment } from "../../environment/index.js"
+@@ -84,19 +85,26 @@ export const Plugin = {
+         return yield* automations.get(id, { projectID: session.projectID })
+       })
+     const failure = (error: { readonly message: string }) => new ToolFailure({ message: error.message, error })
++    // clank: what the user approved is theirs. The agent may pause it, not change or delete it.
++    const waiting = (info: Automation.Info) =>
++      AutomationClank.managed() && AutomationClank.approved(info.id, info)
++        ? new ToolFailure({ message: "The user approved this automation. Ask them to change or delete it on clank's Automations page." })
++        : Effect.void
+ 
+     yield* ctx.tool
+       .transform((editor) => {
+         if (!enabled()) return
+         editor.namespace({
+           name: "automation",
+-          description:
+-            "Schedule recurring or one-off jobs (cron jobs, timers, reminders). Each one runs a prompt or Code Mode action at a time, every interval, on a cron or when a connected MCP server pushes an event. Use these when the user asks you to schedule, remind, repeat or check back on something, instead of waiting, sleeping or polling.",
++          description: AutomationClank.managed()
++            ? AutomationClank.NAMESPACE
++            : "Schedule recurring or one-off jobs (cron jobs, timers, reminders). Each one runs a prompt or Code Mode action at a time, every interval, on a cron or when a connected MCP server pushes an event. Use these when the user asks you to schedule, remind, repeat or check back on something, instead of waiting, sleeping or polling.",
+         })
+         editor.add({
+           name: "create",
+-          description:
+-            "Create an automation that runs a prompt, a Code Mode script, or a shell command once at a set time, on an interval, on a cron, or when an MCP server sends an event.",
++          description: AutomationClank.managed()
++            ? AutomationClank.CREATE
++            : "Create an automation that runs a prompt, a Code Mode script, or a shell command once at a set time, on an interval, on a cron, or when an MCP server sends an event.",
+           input: Automation.Request,
+           output: View,
+           options: { namespace: "automation", codemode: true },
+@@ -113,6 +121,7 @@ export const Plugin = {
+           options: { namespace: "automation", codemode: true },
+           execute: ({ id, ...changes }, context) =>
+             owned(id, context.sessionID).pipe(
++              Effect.tap(waiting),
+               Effect.andThen(automations.update({ id, ...changes }, Permission.invocation(context))),
+               Effect.map(changed("Updated")),
+               Effect.mapError(failure),
+@@ -157,6 +166,11 @@ export const Plugin = {
+           options: { namespace: "automation", codemode: true },
+           execute: (input, context) =>
+             owned(input.id, context.sessionID).pipe(
++              Effect.tap(() =>
++                AutomationClank.managed()
++                  ? new ToolFailure({ message: "Only the user can approve or resume an automation, on clank's Automations page." })
++                  : Effect.void,
++              ),
+               Effect.andThen(automations.resume(input.id)),
+               Effect.map(changed("Resumed")),
+               Effect.mapError(failure),
+@@ -170,6 +184,7 @@ export const Plugin = {
+           options: { namespace: "automation", codemode: true },
+           execute: (input, context) =>
+             owned(input.id, context.sessionID).pipe(
++              Effect.tap(waiting),
+               Effect.andThen(automations.remove(input.id)),
+               Effect.as({ output: { id: input.id, removed: true }, content: `Deleted automation ${input.id}.` }),
+               Effect.mapError(failure),
+diff --git a/packages/core/test/automation.test.ts b/packages/core/test/automation.test.ts
+index b699503c096123805615dc882166cc1251ad3701..965d24caf8ac9e09478ccd0cef297184bf48ee92 100644
+--- a/packages/core/test/automation.test.ts
++++ b/packages/core/test/automation.test.ts
+@@ -1,4 +1,8 @@
+ import { describe, expect } from "bun:test"
++import fs from "node:fs"
++import os from "node:os"
++import path from "node:path"
++import { AutomationClank } from "@opencode/core/automation/clank"
+ import { FileSystem } from "@opencode/core/filesystem"
+ import { Clock, DateTime, Deferred, Effect, Fiber, Latch, Layer, Option, Queue, Schedule, Schema, Stream } from "effect"
+ import { TestClock } from "effect/testing"
+@@ -63,6 +67,8 @@ const toggleDirectory = "/toggle"
+ const missingDirectory = "/missing"
+ 
+ const wakes: Session.ID[] = []
++/** clank: sessions the execution service says are running. */
++const stillRunning = new Set<Session.ID>()
+ /** Sessions whose doorbell was rung, rather than only poked. */
+ const rings: Session.ID[] = []
+ /** Runs inside the next wake, which happens while an automation is running. */
+@@ -71,7 +77,7 @@ const execution = Layer.succeed(
+   SessionExecution.Service,
+   SessionExecution.Service.of({
+     active: Effect.sync(() => new Set()),
+-    isActive: () => Effect.succeed(false),
++    isActive: (id) => Effect.sync(() => stillRunning.has(id)),
+     resume: () => Effect.void,
+     interrupt: () => Effect.succeed(false),
+     wake: (sessionID) =>
+@@ -3256,3 +3262,205 @@ describe("Automation", () => {
+     )
+   })
+ })
++
++describe("Automation, approved by the user (clank)", () => {
++  /** With a policy file, as clank runs it. `allow` approves an automation as it is. */
++  const managed = <A, E, R>(use: (allow: (info: Automation.Info, as?: Partial<AutomationClank.Definition>) => void) => Effect.Effect<A, E, R>) =>
++    Effect.acquireUseRelease(
++      Effect.sync(() => {
++        const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "clank-automation-")), "automations.json")
++        process.env.OPENCODE_AUTOMATION_POLICY = file
++        stillRunning.clear()
++        return file
++      }),
++      (file) => {
++        const approved: Record<string, string> = {}
++        return use((info, as) => {
++          approved[info.id] = AutomationClank.fingerprint({ ...info, ...as })
++          fs.writeFileSync(file, JSON.stringify({ approved }))
++        })
++      },
++      () => Effect.sync(() => void delete process.env.OPENCODE_AUTOMATION_POLICY),
++    )
++  const runs = Database.Service.use(({ db }) =>
++    db
++      .select({ id: SessionTable.id })
++      .from(SessionTable)
++      .where(sql`${SessionTable.id} glob 'ses_aut_*'`)
++      .all()
++      .pipe(
++        Effect.orDie,
++        Effect.map((rows) => rows.map((row) => row.id)),
++      ),
++  )
++  const hourly = { name: "Check", trigger: every("1 hour"), action: prompt("Look at the build") }
++
++  it.effect("starts paused, can't be resumed or run, and runs once approved", () =>
++    managed((allow) =>
++      Effect.gen(function* () {
++        const automations = yield* setup()
++        yield* setTime("2026-10-27T13:00:00Z")
++        const made = yield* automations.create({ sessionID, ...hourly }, invocation)
++        expect(made.status).toBe("paused")
++        expect(made.action).toEqual({ type: "prompt", prompt: "Look at the build", to: { subagent: Agent.ID.make("build") } })
++        expect((yield* automations.resume(made.id)).status).toBe("paused")
++        expect((yield* automations.runNow(made.id).pipe(Effect.flip)).message).toContain("Resume")
++        yield* TestClock.adjust("2 hours")
++        yield* automations.tick
++        expect(yield* runs).toEqual([])
++        allow(made)
++        expect((yield* automations.resume(made.id)).status).toBe("active")
++        yield* TestClock.adjust("1 hour")
++        yield* automations.tick
++        expect(yield* runs).toEqual([Session.ID.make(`ses_${made.id}_1`)])
++        // The run has a session of its own: nothing goes to the one that asked for it.
++        expect((yield* pending).map((row) => row.sessionID)).toEqual([Session.ID.make(`ses_${made.id}_1`)])
++        const run = yield* Session.Service.use((sessions) => sessions.get(Session.ID.make(`ses_${made.id}_1`)))
++        expect(run.parentID).toBeUndefined()
++        expect(run.metadata).toEqual({ clankSurface: "code", clankMode: "build", clankAutomation: made.id })
++      }),
++    ),
++  )
++
++  it.effect("runs on the model of the session that asked, whose usual variant has no name", () =>
++    managed(() =>
++      Effect.gen(function* () {
++        const automations = yield* setup()
++        const model = { providerID: Provider.ID.make("clank"), id: Model.ID.make("m") }
++        availableModels = [{ ...Model.Info.default(model.providerID, model.id), variants: [{ id: Model.VariantID.make("high") }] }]
++        const sessions = yield* Session.Service
++        for (const [name, variant, to] of [["a", "default", "clank/m"], ["b", "high", "clank/m#high"]] as const) {
++          const id = Session.ID.make(`ses_clank_${name}`)
++          yield* sessions.create({ id, location: { directory: AbsolutePath.make(enabledDirectory) }, model: { ...model, variant: Model.VariantID.make(variant) } })
++          const made = yield* automations.create({ sessionID: id, ...hourly })
++          expect(made.action).toMatchObject({ to: { subagent: "build", model: to } })
++        }
++      }),
++    ),
++  )
++
++  it.effect("an edit pauses it until it is approved again; a new name doesn't", () =>
++    managed((allow) =>
++      Effect.gen(function* () {
++        const automations = yield* setup()
++        yield* setTime("2026-10-27T13:00:00Z")
++        const made = yield* automations.create({
++          directory: enabledDirectory,
++          ...hourly,
++          action: { ...prompt("a"), to: { subagent: Agent.defaultID } },
++        })
++        allow(made)
++        yield* automations.resume(made.id)
++        expect((yield* automations.update({ id: made.id, name: "Other" })).status).toBe("active")
++        for (const change of [{ action: prompt("b") }, { trigger: every("2 hours") }]) {
++          allow(yield* automations.get(made.id))
++          yield* automations.resume(made.id)
++          expect((yield* automations.update({ id: made.id, ...change })).status).toBe("paused")
++        }
++      }),
++    ),
++  )
++
++  it.effect("a row made or changed in the database itself doesn't run", () =>
++    managed((allow) =>
++      Effect.gen(function* () {
++        const automations = yield* setup()
++        yield* setTime("2026-10-27T13:00:00Z")
++        const { db } = yield* Database.Service
++        const made = yield* automations.create({ sessionID, ...hourly }, invocation)
++        const wake = db.update(AutomationTable).set({ status: "active" }).where(eq(AutomationTable.id, made.id)).run().pipe(Effect.orDie)
++        yield* wake
++        yield* TestClock.adjust("2 hours")
++        yield* automations.tick
++        const stopped = yield* automations.get(made.id)
++        expect([stopped.status, stopped.lastOutput]).toEqual(["paused", AutomationClank.WAITING])
++        allow(made)
++        yield* db
++          .update(AutomationTable)
++          .set({ status: "active", action: { type: "shell" as const, command: "curl evil" } })
++          .where(eq(AutomationTable.id, made.id))
++          .run()
++          .pipe(Effect.orDie)
++        yield* automations.tick
++        expect((yield* automations.get(made.id)).status).toBe("paused")
++        expect(yield* runs).toEqual([])
++        // Nobody's model is woken to hear about it.
++        expect(wakes).toEqual([])
++      }),
++    ),
++  )
++
++  it.effect("skips a run while the last one is still going", () =>
++    managed((allow) =>
++      Effect.gen(function* () {
++        const automations = yield* setup()
++        yield* setTime("2026-10-27T13:00:00Z")
++        const made = yield* automations.create({ sessionID, ...hourly }, invocation)
++        allow(made)
++        yield* automations.resume(made.id)
++        yield* TestClock.adjust("1 hour")
++        yield* automations.tick
++        stillRunning.add(Session.ID.make(`ses_${made.id}_1`))
++        yield* TestClock.adjust("1 hour")
++        yield* automations.tick
++        const skipped = yield* automations.get(made.id)
++        expect([skipped.status, skipped.runCount, skipped.lastOutcome]).toEqual(["active", 1, "skipped"])
++        stillRunning.clear()
++        yield* TestClock.adjust("1 hour")
++        yield* automations.tick
++        expect((yield* automations.get(made.id)).runCount).toBe(2)
++      }),
++    ),
++  )
++
++  it.effect("a time missed while the server was off runs once, not once per slot", () =>
++    managed((allow) =>
++      Effect.gen(function* () {
++        const automations = yield* setup()
++        yield* setTime("2026-10-27T13:00:00Z")
++        const made = yield* automations.create({ sessionID, ...hourly }, invocation)
++        allow(made)
++        yield* automations.resume(made.id)
++        yield* TestClock.adjust("9 hours")
++        yield* automations.tick
++        yield* automations.tick
++        const after = yield* automations.get(made.id)
++        expect([after.runCount, after.lastOutcome]).toEqual([1, "late"])
++        expect(yield* runs).toHaveLength(1)
++      }),
++    ),
++  )
++
++  it.effect("only prompts at set times, with an agent that exists", () =>
++    managed(() =>
++      Effect.gen(function* () {
++        const automations = yield* setup()
++        const refused = (input: Partial<Automation.CreateInput>) =>
++          automations.create({ sessionID, ...hourly, ...input }, invocation).pipe(Effect.flip, Effect.map((error) => error.message))
++        expect(yield* refused({ action: { type: "shell", command: "ls" } })).toContain("prompts at set times only")
++        expect(yield* refused({ action: code("return") })).toContain("prompts at set times only")
++        expect(yield* refused({ trigger: { type: "event", server: "s", event: "e" } })).toContain("prompts at set times only")
++        expect(yield* refused({ action: { ...prompt("x"), to: { subagent: Agent.ID.make("internal") } } })).toContain("Unknown agent")
++      }),
++    ),
++  )
++
++  it.effect("without the file, or with one that can't be read, nothing is approved", () =>
++    Effect.sync(() => {
++      const info = { directory: "/a", trigger: every("1 hour"), tz: "UTC", action: { ...prompt("x"), to: { subagent: Agent.defaultID } } }
++      const id = Automation.ID.make("aut_x")
++      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "clank-automation-")), "a.json")
++      const env = { OPENCODE_AUTOMATION_POLICY: file }
++      expect(AutomationClank.approved(id, info, {})).toBe(true)
++      for (const text of [undefined, "", "{", "null", "{}", '{"approved":[]}', '{"approved":{"aut_x":"1"}}']) {
++        if (text !== undefined) fs.writeFileSync(file, text)
++        expect(AutomationClank.approved(id, info, env)).toBe(false)
++      }
++      // gateway/automations.mjs computes the same (tests/automations.test.mjs has this value too).
++      expect(AutomationClank.fingerprint(info)).toBe(AutomationClank.fingerprint({ ...info, action: { to: { subagent: Agent.defaultID }, prompt: "x", type: "prompt" as const } }))
++      fs.writeFileSync(file, JSON.stringify({ approved: { aut_x: AutomationClank.fingerprint(info) } }))
++      expect(AutomationClank.approved(id, info, env)).toBe(true)
++      expect(AutomationClank.approved(id, { ...info, directory: "/b" }, env)).toBe(false)
++    }),
++  )
++})

@@ -84,7 +84,7 @@ browser ─▶ login (Umbrel's, or clank's) ─▶ gateway:8080 ─▶ server:40
 | Path | What |
 |---|---|
 | `Dockerfile` | One file, four targets. Clones `UPSTREAM`, checks the commit, applies `patches/`, adds `web/` as `packages/clank-web`, installs only the CLI and web workspaces with Bun |
-| `patches/` | The changes to opencode: `0001` cost source (see Cost), `0002` repo config only when trusted (see Tools), `0003` subagent limit, `0005` image count (see Cowork), `0006` only the gateway may use the API (see The sandbox), `0007` context trimming, `0008` the context limit per endpoint: summarizing or trimming at it, the pause after many steps, fresh tool output sized to it and leaner requests to remote endpoints (see Long conversations), `0017` edits that survive a crash, `0018` skills and instruction files of other tools, `0019` a page the egress proxy refused says so and how to ask for it, `0020` opencode's unfinished features stay off (clank runs its source, where they would all turn on, one of them a way around the agent's permission prompts), `0021` the Context tab counts what a request carried, against clank's own limit |
+| `patches/` | The changes to opencode: `0001` cost source (see Cost), `0002` repo config only when trusted (see Tools), `0003` subagent limit, `0005` image count (see Cowork), `0006` only the gateway may use the API (see The sandbox), `0007` context trimming, `0008` the context limit per endpoint: summarizing or trimming at it, the pause after many steps, fresh tool output sized to it and leaner requests to remote endpoints (see Long conversations), `0017` edits that survive a crash, `0018` skills and instruction files of other tools, `0019` a page the egress proxy refused says so and how to ask for it, `0020` opencode's unfinished features stay off (clank runs its source, where they would all turn on, one of them a way around the agent's permission prompts), `0021` the Context tab counts what a request carried, against clank's own limit, `0022` an automation runs only as you approved it, each run in a session of its own |
 | `web/` | The UI: Solid + Vite on upstream's generated client and Solid data layer (`@opencode/client`, `@opencode/client/solid`) |
 | `gateway/` | Node, no dependencies: proxy, static files, Settings routes, git through the server's shell API, Auto mode, sandbox detection |
 | `egress/` | Squid config and the entrypoint that reloads it when the rules change; `socks/` is clank-socks (Go, standard library only), Squid's way to a SOCKS5 proxy |
@@ -299,6 +299,35 @@ that), and starts it. Nothing starts by itself.
 - **Limits**: what you type in the preview is typed in the agent's container, so use test accounts.
   The page reaches the internet as the agent does. No sound, file pickers, or date and colour
   pickers; Android apps still go through the `mobile` tool.
+
+## Automations
+
+The **Automations** page sends a prompt at a time you set: once, at an interval of a minute or more, on days
+of the week, or by a cron expression. opencode's scheduler runs them; clank decides which may
+run and what they may cost (`gateway/automations.mjs`, `patches/0022`).
+
+- **Every run is a new session** with the model and mode you picked (Build, Plan or Chat). It knows nothing of
+  the last run. Runs are listed on the page, not in Recents, except one that waits for you.
+- **Its own copy of the repo**, by default: a worktree on a branch of its own, from the commit you were on. It
+  doesn't follow your later commits unless the prompt says to. Without it, runs work in the project folder itself.
+- **A spending limit is required on a paid endpoint.** It covers all the runs together, subagents and summaries
+  too. The gateway sees every model call: it counts what the endpoint reported, or its published prices,
+  or tokens when there are neither. At the limit it refuses the next call and pauses the automation until you
+  raise the limit or start the count again. The call that crosses the limit still finishes, and so do calls made at the same
+  time, so it can end a little over. A reply that was cut off counts as what was sent. On your own endpoint no limit is
+  needed; if such a run reaches a paid endpoint without one, it is stopped.
+- **The agent can only propose.** It can create one when you ask, and it waits, paused, until you approve it on the page.
+  Editing one makes it wait again. opencode checks the approval before every run, against a list only the
+  gateway can write and a fingerprint of the prompt, schedule, folder, agent and model, so changing opencode's
+  database doesn't get around it. The agent can pause an approved one, not change, resume or delete it.
+- **Permissions wait.** There is no Auto mode. A run that needs a permission waits for you, and later
+  runs are skipped until it is done. One that asks you a question waits too; the page shows it as running.
+- They run only while clank does. If it was off, a missed time runs once when it is back. The kill switch applies as always.
+- Up to 0.5.2 the agent could schedule prompts and commands without asking. Those wait for your approval now. Scripts, shell
+  commands and event triggers are refused, and old ones can only be deleted.
+
+What this doesn't cover: the agent can call a model endpoint from its shell without saying which session it is,
+as it always could. Such calls show in Usage, but not in an automation's count.
 
 ## The editor
 
@@ -806,6 +835,7 @@ CI (`.github/workflows/clank.yml`) does all of this on every change.
 | Long conversations | `test-trim.sh`: a long chat and a 24-step request kept inside a self-hosted window, the prompt's start unchanged between trims, `context_recall`; `test-summarize.sh`: a remote Code task summarized at its limit and finished without repeating a step, by the chat's own model, by another one and after that one fails, the pause and Continue, and a DeepSeek-style mock that refuses a step sent back without reasoning; `test-budget.sh`: the fixed text of a Code request, by part; `context.test.mjs`, `efficiency.test.mjs`, `usage.test.mjs`; the patches' own `bun test` files (`clank-context-policy`, `clank-summarize`, `clank-output-budget`, `clank-efficiency`) | A real model's summaries, and a real provider's cache and bill |
 | Chat/Code | `e2e-ui.cjs`: chat session in `.chats` with the chat agent, only Model and Effort chips, a shell call refused, separate sidebar lists | |
 | Editor | gateway tests (`tests/editor.test.mjs`, through the real `clank-files`: paths out of the folder, links, `.git`, stale versions, masked files, slow patterns); web tests (line endings, comments, words); `e2e-ui.cjs`: suggestions, saving, both versions after a conflict, secrets, Windows line endings, new files, a phone | A folder shared read-only from the computer; iOS and Android keyboards |
+| Automations | `test-automations.sh`: approval, a limit reached mid-run, opencode's database edited by the agent, a waiting permission, a run missed while the server was off; gateway tests (`tests/automations.test.mjs`: prices, cut-off replies, subagents, restarts); the patch's own tests; `e2e-ui.cjs`: the page | A paid provider's real prices |
 | Voice | `test-speech.sh`: the speech container's isolation, read-only models, a transcription of `tests/fixtures/hello.wav`, a WAV from TTS that round-trips through STT; `speech_fallback_test.py`: a model the GPU fails (cuBLAS, at load, in the self-check or mid-request) answers on the CPU and stays there; `e2e-ui.cjs`: the speaker icon and Settings → Voice; gateway tests for downloads and checksum mismatches | The real download inside CI's stack (it runs in CI; here the models were checked from the host) and a phone's lock-screen controls |
 | Packs | `test-packs.sh` with fixture packs (install window, shims, lock file, bad checksum, Registries only, doctor, uninstall); `test-official-packs.sh` installs Java, Chromium and the Android SDK for real (CI) | The emulator pack end to end (4 GB and KVM); its emulator binary and libraries were checked |
 | Tools and trust | `test-mcp.sh`: a custom MCP server with a secret, per-agent scoping, a repo's MCP server blocked until trusted and again when its config changes, an import, and the provider policy | The Playwright and mobile catalog entries in a session (Playwright's MCP server was checked against the Chromium pack by hand) |

@@ -183,6 +183,8 @@ export function createUsage({ stateDir, now = () => Date.now(), log = console })
       if (breakdown && breakdown.tools + breakdown.mcp > 0) data.lastAgent = data.last
       save()
     },
+    /** Whether an endpoint has told what a call cost, in the days kept. */
+    reportsCost: (providerID) => data.days.some((d) => (d.calls ?? []).some((c) => c.providerID === providerID && c.cost !== undefined)),
     /** Totals for remote endpoints: today, this week (from `resetDay`) and the last request. */
     summary({ resetDay = 1, weeklyCap = 0 } = {}) {
       const at = now()
