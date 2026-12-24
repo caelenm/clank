@@ -2,6 +2,66 @@
 import { createSignal, onCleanup, onMount, Show, type JSX, type ParentProps } from "solid-js"
 import { Portal } from "solid-js/web"
 
+// Portals are siblings in the document. Only the uppermost layer should
+// handle Escape or Tab, particularly for confirmations over Settings.
+const layers: HTMLElement[] = []
+const focusable = 'button:enabled, input:enabled:not([type="hidden"]), select:enabled, textarea:enabled, a[href], [tabindex="0"]'
+
+function mountLayer(el: HTMLElement, close: () => void, anchor?: HTMLElement) {
+  const previous = anchor ?? document.activeElement as HTMLElement | null
+  layers.push(el)
+  const controls = () => [...el.querySelectorAll<HTMLElement>(focusable)].filter(x => x.getClientRects().length)
+  // Solid applies the menu position (and removes visibility:hidden) after
+  // mount. Wait for that update before focusing or measuring controls.
+  queueMicrotask(() => {
+    if (layers.at(-1) !== el) return
+    const preferred = el.querySelector<HTMLElement>("[autofocus], button.sel:enabled, [aria-current=page]")
+    const initial = preferred?.getClientRects().length ? preferred : controls()[0] ?? el
+    initial.focus({ preventScroll: true })
+    if (anchor) initial.scrollIntoView({ block: "nearest" })
+  })
+
+  function key(e: KeyboardEvent) {
+    if (layers.at(-1) !== el || e.isComposing || e.defaultPrevented) return
+    if (e.key === "Escape") {
+      e.preventDefault()
+      e.stopPropagation()
+      close()
+      return
+    }
+    if (e.key === "Tab") {
+      if (anchor) return close()
+      const items = controls()
+      const edge = e.shiftKey ? items[0] : items.at(-1)
+      if (document.activeElement === edge || !items.includes(document.activeElement as HTMLElement)) {
+        e.preventDefault()
+        const target = e.shiftKey ? items.at(-1) : items[0]
+        target?.focus()
+      }
+      return
+    }
+    if (!anchor || e.altKey || e.ctrlKey || e.metaKey || !el.contains(e.target as Node)) return
+    if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) return
+    if (e.target instanceof HTMLInputElement && (e.key === "Home" || e.key === "End")) return
+    const items = controls()
+    if (!items.length) return
+    const i = items.indexOf(document.activeElement as HTMLElement)
+    const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
+      : (i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length
+    e.preventDefault()
+    items[next].focus()
+  }
+  document.addEventListener("keydown", key, true)
+  onCleanup(() => {
+    document.removeEventListener("keydown", key, true)
+    const top = layers.at(-1) === el
+    layers.splice(layers.indexOf(el), 1)
+    if (top && (el.contains(document.activeElement) || document.activeElement === document.body)) {
+      previous?.focus({ preventScroll: true })
+    }
+  })
+}
+
 /** A menu anchored to `anchor`, opening upward when there is more room above (the chips sit at the bottom). */
 export function Menu(props: ParentProps<{ anchor: HTMLElement; onClose: () => void; align?: "left" | "right"; width?: number }>) {
   let el!: HTMLDivElement
@@ -25,44 +85,39 @@ export function Menu(props: ParentProps<{ anchor: HTMLElement; onClose: () => vo
     const down = (e: PointerEvent) => {
       if (!el.contains(e.target as Node) && !props.anchor.contains(e.target as Node)) props.onClose()
     }
-    const key = (e: KeyboardEvent) => e.key === "Escape" && props.onClose()
+    mountLayer(el, props.onClose, props.anchor)
+    const scrolled = (e: Event) => {
+      if (e.target instanceof Element && e.target.contains(props.anchor)) props.onClose()
+    }
+    document.addEventListener("scroll", scrolled, true)
+    const observer = new ResizeObserver(place)
+    observer.observe(el)
+    observer.observe(props.anchor)
     document.addEventListener("pointerdown", down, true)
-    document.addEventListener("keydown", key)
     window.addEventListener("resize", place)
     onCleanup(() => {
       document.removeEventListener("pointerdown", down, true)
-      document.removeEventListener("keydown", key)
+      document.removeEventListener("scroll", scrolled, true)
+      observer.disconnect()
       window.removeEventListener("resize", place)
     })
   })
   return (
     <Portal>
-      <div ref={el} class="menu" style={{ ...pos(), ...(props.width ? { width: `${props.width}px` } : {}) }} role="menu">
+      <div ref={el} class="menu" tabindex="-1" style={{ ...pos(), ...(props.width ? { width: `${props.width}px` } : {}) }} role="menu">
         {props.children}
       </div>
     </Portal>
   )
 }
 
-/** The dialogs on screen, the one in front last. */
-const open: object[] = []
-
 export function Modal(props: ParentProps<{ onClose: () => void; small?: boolean; label: string }>) {
-  // Escape closes the dialog in front only: a question over Settings must not take Settings with it.
-  onMount(() => {
-    const me = {}
-    open.push(me)
-    const key = (e: KeyboardEvent) => e.key === "Escape" && open.at(-1) === me && props.onClose()
-    document.addEventListener("keydown", key)
-    onCleanup(() => {
-      document.removeEventListener("keydown", key)
-      open.splice(open.indexOf(me), 1)
-    })
-  })
+  let el!: HTMLDivElement
+  onMount(() => mountLayer(el, props.onClose))
   return (
     <Portal>
       <div class="modal-back" onPointerDown={(e) => e.target === e.currentTarget && props.onClose()}>
-        <div class={`modal ${props.small ? "small" : ""}`} role="dialog" aria-modal="true" aria-label={props.label}>
+        <div ref={el} tabindex="-1" class={`modal ${props.small ? "small" : ""}`} role="dialog" aria-modal="true" aria-label={props.label}>
           {props.children}
         </div>
       </div>
@@ -109,8 +164,8 @@ export function ConfirmHost() {
             <h3>{c().title}</h3>
             <p class="lede" style={{ "white-space": "pre-wrap" }}>{c().body}</p>
             <div class="row" style={{ "justify-content": "flex-end" }}>
-              <button class="btn" onClick={() => close(false)}>{c().cancel ?? "Cancel"}</button>
-              <button class={`btn ${c().danger ? "danger" : "primary"}`} autofocus onClick={() => close(true)}>
+              <button class="btn" autofocus={c().danger} onClick={() => close(false)}>{c().cancel ?? "Cancel"}</button>
+              <button class={`btn ${c().danger ? "danger" : "primary"}`} autofocus={!c().danger} onClick={() => close(true)}>
                 {c().ok}
               </button>
             </div>

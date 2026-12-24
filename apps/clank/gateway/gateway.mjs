@@ -36,6 +36,7 @@ import { detectProject } from "./detect.mjs"
 import { createMemories } from "./memories.mjs"
 import { sq } from "./server-api.mjs"
 import { installKillSwitch } from "./killswitch.mjs"
+import { createSearch } from "./search.mjs"
 import { createIncognito, isIncognito } from "./incognito.mjs"
 import { createLocalAuth, hostAllowed, parseAllowedHosts, LOCKED_HTML, PAIR_HTML, PAIR_JS } from "./localauth.mjs"
 import { createFolders } from "./folders.mjs"
@@ -464,66 +465,7 @@ function scanWorkspace() {
   return found.sort((a, b) => b.modified - a.modified)
 }
 
-// Search: literal text (case-insensitive) in what you wrote and what the model replied, from the
-// messages opencode stores. The per-session text index is reused until that session changes.
-const searchCache = new Map()
-function messageText(m) {
-  const direct = typeof m?.text === "string" ? m.text : ""
-  const parts = Array.isArray(m?.content) ? m.content : []
-  const text = parts.filter((p) => p?.type === "text" && typeof p.text === "string").map((p) => p.text).join("\n")
-  return (direct || text).trim()
-}
-async function searchSessions(query) {
-  const needle = String(query ?? "").trim().toLowerCase()
-  if (!needle) return { results: [] }
-  const sessions = []
-  let cursor
-  for (let i = 0; i < 50; i++) {
-    const page = await serverApi.request("GET", "/api/session", { query: { limit: 200, cursor } })
-    sessions.push(...page.data)
-    cursor = page.cursor?.next
-    if (!cursor || page.data.length < 200) break
-  }
-  const results = []
-  // Incognito sessions (and their subagents) are never searched.
-  const hidden = new Set(sessions.filter(isIncognito).map((s) => s.id))
-  for (const s of sessions) {
-    if (hidden.has(s.id) || hidden.has(s.parentID)) continue
-    let entry = searchCache.get(s.id)
-    if (!entry || entry.updated !== s.time.updated) {
-      const entries = []
-      let next
-      for (let i = 0; i < 100; i++) {
-        const page = await serverApi.request("GET", `/api/session/${s.id}/message`, { query: next ? { limit: 200, cursor: next } : { limit: 200, order: "asc" } })
-        for (const m of page.data) {
-          const text = messageText(m)
-          if (text) entries.push({ role: m.type, text })
-        }
-        next = page.cursor?.next
-        if (!next || page.data.length < 200) break
-      }
-      entry = { updated: s.time.updated, entries }
-      searchCache.set(s.id, entry)
-    }
-    for (const e of entry.entries) {
-      const at = e.text.toLowerCase().indexOf(needle)
-      if (at < 0) continue
-      const start = Math.max(0, at - 70)
-      const end = Math.min(e.text.length, at + needle.length + 110)
-      results.push({
-        id: s.parentID ?? s.id,
-        parentID: s.parentID,
-        title: s.title ?? "Untitled",
-        directory: s.location?.directory,
-        updated: s.time.updated,
-        role: e.role,
-        snippet: `${start > 0 ? "…" : ""}${e.text.slice(start, end).replace(/\s+/g, " ")}${end < e.text.length ? "…" : ""}`,
-      })
-      break
-    }
-  }
-  return { results: results.sort((a, b) => b.updated - a.updated).slice(0, 50) }
-}
+const searchSessions = createSearch(serverApi)
 
 // Usage: cost per session and per day, from the assistant messages opencode stores.
 const usageCache = new Map()
@@ -762,7 +704,7 @@ route("GET", /^\/clank\/api\/doctor$/, async () => ({
   }),
 }))
 
-route("GET", /^\/clank\/api\/search$/, async (req, m, url) => searchSessions(url.searchParams.get("q") ?? ""))
+route("GET", /^\/clank\/api\/search$/, async (req, m, url) => searchSessions(url.searchParams.get("q") ?? "", () => req.socket.destroyed))
 
 route("PUT", /^\/clank\/api\/preferences$/, async (req) => {
   const body = await readJson(req)

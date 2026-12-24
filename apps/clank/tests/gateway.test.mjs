@@ -1,5 +1,6 @@
 // Unit tests for the gateway's pure parts: node --test apps/clank/tests/gateway.test.mjs
 import test from "node:test"
+import { createSearch } from "../gateway/search.mjs"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
@@ -1811,4 +1812,65 @@ test("Code agents: 0.4.31's denies of the rarely needed clank tools are taken ba
   const on = featureConfig(base, { ...opts, subagents: { enabled: true, model: "clank/big" }, refs: ["clank/big"] })
   assert.equal(on.agents.general.model, "clank/big")
   assert.ok(!(on.permissions ?? []).some((r) => r.action === "subagent"))
+})
+
+test("search returns the newest 50 in stable order without loading older history", async () => {
+  const data = Array.from({ length: 200 }, (_, i) => ({ id: String(i), time: { updated: Math.floor(i / 2) } }))
+  let active = 0, peak = 0, reads = 0
+  const search = createSearch({
+    async request(method, path) {
+      if (path === "/api/session") return { data }
+      reads++
+      peak = Math.max(peak, ++active)
+      await new Promise(resolve => setImmediate(resolve))
+      active--
+      return { data: [{ type: "user", text: "A.LITERAL" }] }
+    },
+  })
+  const { results } = await search(" .literal ")
+  assert.deepEqual(results.map(r => r.id), data.slice().sort((a,b) => b.time.updated - a.time.updated).slice(0,50).map(s => s.id))
+  assert.ok(peak > 1 && peak <= 6)
+  assert.ok(reads >= 50 && reads <= 55)
+  await search(".literal")
+  assert.ok(reads <= 55)
+})
+
+test("search checks privacy across pages, shares reads, follows message cursors and invalidates edits", async () => {
+  const child = { id: "child", parentID: "secret", time: { updated: 2 } }
+  const visible = { id: "visible", time: { updated: 1 } }
+  let reads = 0
+  const search = createSearch({
+    async request(method, path, { query }) {
+      if (path === "/api/session") return query.cursor
+        ? { data: [{ id: "secret", metadata: { clankIncognito: true } }] }
+        : { data: [visible, ...Array(199).fill(child)], cursor: { next: "two" } }
+      assert.equal(path, "/api/session/visible/message")
+      reads++
+      if (!query.cursor) return { data: Array(200).fill({ text: "other" }), cursor: { next: "more" } }
+      return { data: [{ type: "assistant", content: [{ type: "text", text: "Hi    there" }] }] }
+    },
+  })
+  const [a,b] = await Promise.all([search("HI"), search("there")])
+  assert.deepEqual(a, b)
+  assert.equal(a.results[0].snippet, "Hi there")
+  assert.equal(reads, 2)
+  visible.time.updated++
+  await search("there")
+  assert.equal(reads, 4)
+})
+
+test("search retries failed reads and stops scheduling work on disconnect", async () => {
+  let reads = 0
+  const search = createSearch({
+    async request(method, path) {
+      if (path === "/api/session") return { data: Array.from({length: 20}, (_, id) => ({ id, time: { updated: id } })) }
+      if (++reads === 1) throw new Error("offline")
+      return { data: [{ text: "ok" }] }
+    },
+  })
+  await assert.rejects(search("ok"), /offline/)
+  await search("ok", () => reads > 6)
+  assert.equal(reads, 7)
+  assert.equal((await search("ok")).results.length, 20)
+  assert.equal(reads, 21)
 })

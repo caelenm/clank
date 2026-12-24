@@ -1,6 +1,6 @@
 // Settings → Plugins: add and remove plugins of skills; and the sidebar's Plugins menu, whose
 // skills go into the composer as /name.
-import { createSignal, For, onCleanup, Show } from "solid-js"
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { app, errorText } from "../lib/state"
 import { gateway, type Plugins } from "../lib/api"
 import { installedSkills, insertIntoComposer, setInstalledSkills } from "../lib/skills"
@@ -113,7 +113,7 @@ export function PluginsPage() {
 
 /** The sidebar's Plugins menu: installed skills by plugin; clicking one puts /name in the composer. */
 export function PluginsMenu(props: { anchor: HTMLElement; onClose: () => void; onPick?: () => void }) {
-  const groups = () => {
+  const groups = createMemo(() => {
     const by = new Map<string, { title: string; skills: string[] }>()
     for (const s of installedSkills()) {
       const g = by.get(s.plugin) ?? { title: s.pluginTitle, skills: [] }
@@ -121,7 +121,7 @@ export function PluginsMenu(props: { anchor: HTMLElement; onClose: () => void; o
       by.set(s.plugin, g)
     }
     return [...by.values()]
-  }
+  })
   return (
     <Menu anchor={props.anchor} onClose={props.onClose}>
       <div>

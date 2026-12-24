@@ -53,21 +53,42 @@ async function leave(to: Page | undefined) {
 }
 
 export function SettingsHost() {
+  let body: HTMLDivElement | undefined
+  let nav: HTMLElement | undefined
+  const pages = () => PAGES.filter(x => x.id !== "folders" || app.settings()?.folders)
+  createEffect(() => {
+    if (!page()) {
+      nav = body = undefined
+      return
+    }
+    queueMicrotask(() => {
+      if (body) body.scrollTop = 0
+      nav?.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" })
+    })
+  })
   return (
     <Show when={app.settings() && page()}>
       {(p) => (
         <Modal label="Settings" onClose={() => void leave(undefined)}>
-          <nav class="modal-nav">
+          <select class="settings-picker input" aria-label="Settings section" onChange={e => {
+            const next = e.currentTarget.value as Page
+            // Keep the displayed section in sync while a discard prompt is open.
+            e.currentTarget.value = p()
+            void leave(next)
+          }}>
+            <For each={pages()}>{x => <option value={x.id} selected={p() === x.id}>{x.label}</option>}</For>
+          </select>
+          <nav ref={nav} class="modal-nav" aria-label="Settings sections">
             <h2>Settings</h2>
-            <For each={PAGES.filter((x) => x.id !== "folders" || app.settings()?.folders)}>
+            <For each={pages()}>
               {(x) => (
-                <button class={`sb-item ${p() === x.id ? "primary" : ""}`} style={{ "font-size": "14px" }} onClick={() => void leave(x.id)}>
+                <button aria-current={p() === x.id ? "page" : undefined} class={`sb-item ${p() === x.id ? "primary" : ""}`} style={{ "font-size": "14px" }} onClick={() => void leave(x.id)}>
                   <Icon name={x.icon} size={16} /> {x.label}
                 </button>
               )}
             </For>
           </nav>
-          <div class="modal-body">
+          <div ref={body} class="modal-body">
             <div style={{ display: "flex", "justify-content": "flex-end", "margin-top": "-8px", "margin-right": "-12px" }}>
               <button class="icon-btn" title="Close" onClick={() => void leave(undefined)}><Icon name="x" /></button>
             </div>

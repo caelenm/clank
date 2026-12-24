@@ -337,9 +337,10 @@ export type Usage = {
   total: number
 }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(`/clank/api${path}`, {
     method,
+    signal,
     headers: body === undefined ? WRITE_HEADERS : { ...WRITE_HEADERS, "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
@@ -491,7 +492,7 @@ export const gateway = {
   push: (dir: string, sessionID?: string) => call<{ output: string; branches: Branches; watch?: { watching: boolean; reason?: string; repo?: string; branch?: string } }>("POST", "/git/push", { dir, sessionID }),
   opencodeConfig: () => call<{ text: string }>("GET", "/config/opencode"),
   saveOpencodeConfig: (text: string) => call<{ text: string }>("PUT", "/config/opencode", { text }),
-  searchSessions: (q: string) => call<{ results: SearchHit[] }>("GET", `/search?q=${encodeURIComponent(q)}`),
+  searchSessions: (q: string, signal?: AbortSignal) => call<{ results: SearchHit[] }>("GET", `/search?q=${encodeURIComponent(q)}`, undefined, signal),
   usage: () => call<Usage>("GET", "/usage"),
   tokens: () => call<TokenSummary>("GET", "/tokens"),
   setTokens: (u: Partial<NonNullable<Settings["usage"]>>) => call<{ settings: Settings; tokens: TokenSummary }>("PUT", "/tokens", u),
