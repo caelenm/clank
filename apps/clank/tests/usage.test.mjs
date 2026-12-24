@@ -120,3 +120,16 @@ test("usage: the sandbox port counts chat completions it relays, and only those"
   assert.equal(breakdown.fixed + breakdown.conversation + breakdown.reasoning + breakdown.toolResults, 4321)
   assert.ok(breakdown.toolResults > breakdown.reasoning && breakdown.reasoning > breakdown.fixed && breakdown.fixed > breakdown.conversation, JSON.stringify(breakdown))
 })
+
+test("first token skips role-only events and fires once on split SSE", async () => {
+  const { meter } = await import("../gateway/usage.mjs")
+  let seen = 0
+  const m = meter("sse", () => {}, () => seen++)
+  m.resume()
+  m.write('data: {"choices":[{"delta":{"role":"assistant"}}]}\n')
+  assert.equal(seen, 0)
+  m.write('data: {"choices":[{"delta":{"content":')
+  m.write('"a"}}]}\n')
+  m.end('data: {"choices":[{"delta":{"content":"b"}}]}\n')
+  assert.equal(seen, 1)
+})

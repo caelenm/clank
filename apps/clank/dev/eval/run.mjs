@@ -9,7 +9,7 @@
 //   --max-usd           refuses model calls past this. Required: there is no default.
 //   --key-env <NAME>    the variable holding the endpoint's key; it never enters a task container
 //   --max-output <n>    output limit per call (default 8192)
-//   --efficiency        run with input token efficiency mode on
+//   --limit <n>         the candidate's context limit (default: what Clank gives a new endpoint)
 //   --concurrent <n>    tasks at once (default 2)
 //   --tasks a,b         only these, for a trial run: fewer tasks or samples can't give a useful verdict
 //   --samples <n>       runs per task and build (default: tasks.json)
@@ -23,7 +23,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
-import { contextTrimFile } from "../../gateway/features.mjs"
+import { contextFile, normalizeContext } from "../../gateway/context.mjs"
 import { ARMS, compare, readJob, report } from "./compare.mjs"
 import { createMeter } from "./meter.mjs"
 
@@ -42,7 +42,7 @@ const { values: o } = parseArgs({
     "key-env": string,
     "max-output": { ...string, default: "8192" },
     concurrent: { ...string, default: "2" },
-    efficiency: { type: "boolean", default: false },
+    limit: string,
     tasks: string,
     samples: string,
     path: string,
@@ -101,7 +101,11 @@ const { server, token, state } = createMeter({
 await new Promise((resolve) => server.listen(0, "0.0.0.0", resolve))
 
 const provider = "clank-eval"
-const remote = { providerID: provider, endpoint: { id: provider, baseURL: "https://eval.invalid/v1", hosting: "remote", efficiency: o.efficiency } }
+const endpoint = { id: provider, baseURL: "https://eval.invalid/v1", hosting: "remote" }
+const policy = normalizeContext(o.limit ? { limit: o.limit } : {}, undefined, endpoint)
+// Both builds read one settings file, each its own part: up to 0.4.36 a remote endpoint got the fields of `before`.
+const before = { strategy: "trim", budget: 24000, promptBudget: 0, efficient: [provider], savings: { [provider]: 50 } }
+const settings = JSON.stringify({ ...before, ...JSON.parse(contextFile(undefined, [{ providerID: provider, endpoint: { ...endpoint, context: policy } }])) })
 const compose = path.join(out, "compose.json")
 fs.writeFileSync(compose, JSON.stringify({ services: { main: { extra_hosts: ["host.docker.internal:host-gateway"] } } }))
 const config = path.join(out, "job.json")
@@ -129,7 +133,7 @@ const expected = { tasks, samples }
 const info = {
   Base: `${names.base} (${sha(path.join(out, "bin", "base"))})`,
   Candidate: `${names.candidate} (${sha(path.join(out, "bin", "candidate"))})`,
-  Model: `${o.model}, ${context} token window, efficiency mode ${o.efficiency ? "on" : "off"}`,
+  Model: `${o.model}, ${context} token window, context limit ${policy.limit}`,
   Tasks: `${o.path ? "local" : `${pinned.dataset}@${pinned.version}`}, ${tasks.length} tasks, ${samples} runs per build`,
 }
 fs.writeFileSync(path.join(out, "eval.json"), JSON.stringify({ info, expected }, null, 2))
@@ -146,7 +150,7 @@ try {
       PYTHONDONTWRITEBYTECODE: "1",
       CLANK_EVAL_BINARIES: path.join(out, "bin"),
       CLANK_EVAL_METER: `http://host.docker.internal:${server.address().port}/${token}`,
-      CLANK_EVAL_TRIM: contextTrimFile({}, [remote]),
+      CLANK_EVAL_TRIM: settings,
       CLANK_EVAL_MODEL: JSON.stringify({ name: o.model, limit: { context, output: Number(o["max-output"]) }, capabilities: { tools: true } }),
     },
   })

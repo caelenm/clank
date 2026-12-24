@@ -15,7 +15,8 @@
 import fs from "node:fs"
 import { REPLAY_MODES } from "./efficiency.mjs"
 import { SOCKS_DEFAULT, normalizeSocks } from "./socks.mjs"
-import { contextTrimFile, featureConfig, normalizeCompaction, normalizeSearch, normalizeSubagents, readerModel, subagentLimitFile } from "./features.mjs"
+import { CONTEXT, contextFile as contextFileText, migrateContext, normalizeCompaction, normalizeContext, summarizerProblem } from "./context.mjs"
+import { featureConfig, normalizeSearch, normalizeSubagents, subagentLimitFile } from "./features.mjs"
 import path from "node:path"
 import crypto from "node:crypto"
 
@@ -64,15 +65,9 @@ export const defaults = () => ({
   // Settings → Search: opencode's own web search, or the user's SearXNG through clank's tool
   // Umbrel's SearXNG app is found and used on its own until you pick a provider (`chosen`).
   search: { provider: "builtin", searxngURL: SEARXNG_DEFAULT, chosen: false },
-  // Settings → Model endpoint → Compaction: opencode's own; percent full when it runs, and the
-  // model that writes the summary ("" for automatic: the cheapest by input rate). `strategy`:
-  // "auto" trims self-hosted endpoints' history with no model call and summarizes remote ones';
-  // "trim" or "summarize" does that everywhere (OPENCODE_CONTEXT_TRIM_FILE, patches/0007).
-  // `budget` and `promptBudget` cap input tokens per request and per prompt for remote endpoints in
-  // input token efficiency mode (an opt-in per endpoint, `efficiency`; patches/0008 to 0011); 0
-  // turns one off. `reader`: a self-hosted model ("<providerID>/<model>") that reads big tool
-  // results for them and runs the explore subagent ("" for none).
-  compaction: { auto: true, percent: 90, model: "", strategy: "auto", budget: 24000, promptBudget: 300000, reader: "" },
+  // Settings → Model endpoints: the steps one message may take before the agent stops to ask (0 =
+  // never). What happens when a conversation gets long is per endpoint (`endpoint.context`, context.mjs).
+  compaction: { pauseAfter: CONTEXT.pauseAfter.default },
   // Settings → Model endpoints → Usage: a weekly input-token allowance to show spending against
   // (0 = none), and the weekday it resets on (0 = Sunday … 6 = Saturday, UTC).
   usage: { weeklyCap: 0, resetDay: 1 },
@@ -423,7 +418,7 @@ export function egressRules({ clients, allow, requested = [], internet, mode = i
 /** The facts clank keeps from an endpoint's metadata: vision and where it and the prices came from. */
 export function modelFacts(m) {
   const out = {}
-  for (const field of ["tools", "parallel", "structured", "helperPriceUncertain"]) {
+  for (const field of ["tools", "parallel", "structured"]) {
     if (typeof m?.[field] === "boolean") out[field] = m[field]
   }
   if (typeof m?.vision === "boolean") out.vision = m.vision
@@ -703,13 +698,10 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
   if (!state.search.searxngURL) state.search.searxngURL = SEARXNG_DEFAULT
   // Before 0.4.21 there was no `chosen`: a saved SearXNG was the user's pick, the built-in maybe not.
   if (raw.search && raw.search.chosen === undefined) state.search.chosen = raw.search.provider === "searxng"
-  state.compaction = { ...defaults().compaction, ...state.compaction }
-  for (const endpoint of [state.endpoint, ...(state.endpoints ?? [])]) {
-    if (!endpoint?.baseURL || endpoint.retained !== undefined) continue
-    endpoint.retained = 50
-    endpoint.efficiency = endpointHosting(endpoint) === "remote"
-    endpoint.helperApproval = ""
-  }
+  state.compaction = { pauseAfter: state.compaction?.pauseAfter ?? defaults().compaction.pauseAfter }
+  const before = [{ providerID: PROVIDER_ID, endpoint: state.endpoint }, ...(state.endpoints ?? []).map((e) => ({ providerID: providerIDFor(e.id), endpoint: e }))]
+  if (state.endpoint?.baseURL) state.endpoint = migrateContext(state.endpoint, before)
+  state.endpoints = (state.endpoints ?? []).map((e) => (e?.baseURL ? migrateContext(e, before) : e))
   state.usage = { ...defaults().usage, ...state.usage }
   state.ui = { ...defaults().ui, ...state.ui }
   state.ciWatch = { ...(state.ciWatch ?? {}) }
@@ -806,16 +798,10 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
       name: endpoint.name,
       baseURL: endpoint.baseURL,
       hosting: endpointHosting(endpoint),
-      efficiency: Boolean(endpoint.efficiency),
-      retained: endpoint.retained,
-      remoteSince: endpoint.remoteSince,
-      deviceGroup: endpoint.deviceGroup ?? "",
-      localProfile: endpoint.localProfile ?? "auto",
-      savingsMode: endpoint.savingsMode ?? "background",
-      helperMaxOutput: endpoint.helperMaxOutput === 0 ? 0 : endpoint.helperMaxOutput === 64 ? 64 : 128,
-      compactor: endpoint.compactor ?? "",
-      helperApproval: endpoint.helperApproval ?? "",
-      helperPricing: endpoint.helperPricing ?? "metadata",
+      context: {
+        ...normalizeContext({}, endpoint.context, endpoint),
+        problem: summarizerProblem({ providerID, endpoint }, allEndpoints(), state.offline),
+      },
       ...(endpoint.replay ? { replay: endpoint.replay } : {}),
       headers: endpoint.headers ?? {},
       models: endpoint.models ?? [],
@@ -826,33 +812,25 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
   /** Every model of every endpoint as "<providerID>/<model>". */
   const allRefs = () => allEndpoints().flatMap(({ providerID, endpoint }) => (endpoint.models ?? []).filter((m) => m.id).map((m) => `${providerID}/${m.id}`))
 
-  let helperChanged
   function writeOpencode() {
-    helperChanged?.()
     const current = readJson(opencodeFile, {})
     const p = state.personalization
     const providers = allEndpoints().map(({ providerID, endpoint, keyFile }) => ({ providerID, endpoint, keyFile }))
     const merged = rememberRule(mergeProviders(current, providers, state.defaultModel, state.smallModel, sandboxUrl), p.useMemories && p.agentMemories)
-    const unified = providers.some(p => p.endpoint?.retained !== undefined)
-    const policy = unified ? { ...state.compaction, strategy: "trim", reader: "", model: "", promptBudget: 0 } : state.compaction
-    const reader = readerModel(policy, allEndpoints(), sandboxUrl)
     const withFeatures = featureConfig(merged, {
       subagents: state.subagents,
       search: state.search,
-      compaction: policy,
       endpoint: state.endpoint,
       providerID: PROVIDER_ID,
       refs: allRefs(),
-      reader,
     })
     writeFileAtomic(opencodeFile, JSON.stringify(withFeatures, null, 2) + "\n")
-    writeFileAtomic(subagentsFile, subagentLimitFile(state.subagents, Boolean(reader)))
-    writeFileAtomic(contextFile, contextTrimFile(policy, allEndpoints(), reader))
+    writeFileAtomic(subagentsFile, subagentLimitFile(state.subagents))
+    writeFileAtomic(contextFile, contextFileText(state.compaction, allEndpoints(), state.offline))
   }
 
   return {
     get: () => state,
-    onHelperChange(fn) { helperChanged = fn },
     files: { keyFile, credFile, gitFile, opencodeFile, rulesFile, sttKeyFile },
     setClients(next) {
       clients = next
@@ -890,9 +868,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
       writeOpencode()
     },
     setCompaction(input) {
-      const self = allEndpoints().filter(({ endpoint }) => endpoint.baseURL && endpointHosting(endpoint) === "self")
-      const selfRefs = self.flatMap(({ providerID, endpoint }) => (endpoint.models ?? []).filter((m) => m.id).map((m) => `${providerID}/${m.id}`))
-      state.compaction = normalizeCompaction(input, state.compaction, [...state.endpoint.models, ...allRefs().map((ref) => ({ ref }))], selfRefs)
+      state.compaction = normalizeCompaction(input, state.compaction)
       save()
       writeOpencode()
     },
@@ -937,7 +913,8 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
     /** Settings → Internet & sandbox: fully offline mode (allowlist and local services only). */
     setOffline(on) {
       state.offline = Boolean(on)
-      helperChanged?.()
+      // A summarizer on someone else's service steps aside while offline (context.mjs).
+      writeOpencode()
       save()
       writeEgress()
       log.info?.(`fully offline ${state.offline ? "on" : "off"}`)
@@ -1057,7 +1034,6 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
         const next = { ...m, ...facts }
         if (x.rates && x.ratesSource === "endpoint") {
           next.rates = { ...x.rates }
-          next.helperPriceUncertain = Boolean(x.helperPriceUncertain)
         }
         if (!next.context && Number(x.context) > 0) next.context = Number(x.context)
         // A stored size bigger than the window the server runs (Ollama's num_ctx) is never right:
@@ -1152,10 +1128,8 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
         } else if (raw.clearKey) fs.rmSync(file, { force: true })
         const hosting = raw.hosting === "self" || raw.hosting === "remote" ? raw.hosting : current.hosting
         const href = url ? url.href.replace(/\/+$/, "") : ""
-        // Input token efficiency mode, and what the endpoint took in place of earlier reasoning (asked again when its URL changes).
-        const retained = raw.retained ?? current.retained
-        if (retained !== undefined && (!Number.isInteger(retained) || retained < 10 || retained > 100)) throw new UserError("Context retained must be 10–100%")
-        const efficiency = retained !== undefined ? endpointHosting({ baseURL: href, hosting }) === "remote" : raw.efficiency !== undefined ? Boolean(raw.efficiency) : Boolean(current.efficiency)
+        const context = normalizeContext(raw.context, existing?.context, { baseURL: href, hosting })
+        // What the endpoint took in place of earlier reasoning (asked again when its URL changes).
         // Per model; a model that is gone takes its answer with it.
         const ids = new Set(models.map((m) => m.id))
         const kept = current.baseURL === href ? Object.entries(current.replay ?? {}).filter(([model, r]) => ids.has(model) && REPLAY_MODES.includes(r?.mode)) : []
@@ -1165,18 +1139,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
           name: String(raw.name ?? current.name ?? "").trim(),
           baseURL: href,
           ...(hosting ? { hosting } : {}),
-          ...(efficiency ? { efficiency } : {}),
-          ...(retained !== undefined ? { retained } : {}),
-          ...(endpointHosting({ baseURL: href, hosting }) === "remote" ? {
-            remoteSince: current.baseURL === href && endpointHosting(current) === "remote" && current.remoteSince ? current.remoteSince : Date.now(),
-          } : {}),
-          deviceGroup: String(raw.deviceGroup ?? current.deviceGroup ?? "").trim().slice(0, 64),
-          localProfile: ["auto", "light", "balanced", "fast"].includes(raw.localProfile) ? raw.localProfile : current.localProfile ?? "auto",
-          savingsMode: ["high", "max", "background"].includes(raw.savingsMode) ? raw.savingsMode : current.savingsMode ?? "background",
-          helperMaxOutput: (raw.helperMaxOutput ?? current.helperMaxOutput) === 0 ? 0 : (raw.helperMaxOutput ?? current.helperMaxOutput) === 64 ? 64 : 128,
-          compactor: String(raw.compactor ?? current.compactor ?? ""),
-          helperApproval: efficiency ? String(raw.helperApproval ?? current.helperApproval ?? "") : "",
-          helperPricing: (raw.helperPricing ?? current.helperPricing) === "free" ? "free" : "metadata",
+          context,
           ...(replay ? { replay } : {}),
           headers,
           models,
@@ -1202,7 +1165,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
       for (const role of ["model", "explore", "reviewer"]) {
         if (state.subagents?.[role]) state.subagents[role] = follow(state.subagents[role])
       }
-      if (state.compaction?.model) state.compaction = { ...state.compaction, model: follow(state.compaction.model) }
+      for (const { endpoint } of allEndpoints()) if (endpoint.context?.summarizer) endpoint.context.summarizer = follow(endpoint.context.summarizer)
       const refs = new Set(allEndpoints().flatMap(({ providerID, endpoint }) => (endpoint.models ?? []).map((m) => `${providerID}/${m.id}`)))
       if (body.defaultModel !== undefined) {
         const ref = modelRef(body.defaultModel, allEndpoints())
@@ -1225,7 +1188,10 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
         const ref = modelRef(state.chatModel, allEndpoints())
         state.chatModel = refs.has(ref) ? ref : ""
       }
-      // Keep the first endpoint's old fields in step, for automatic compaction's fallback order.
+      // A summarizer whose model was removed goes back to the chat's own model.
+      for (const { endpoint } of allEndpoints())
+        if (endpoint.context?.summarizer && !refs.has(endpoint.context.summarizer)) endpoint.context = { ...endpoint.context, summarizer: "", summarizerURL: "" }
+      // Keep the first endpoint's old fields in step.
       state.endpoint.defaultModel = modelIDFor(state.defaultModel, PROVIDER_ID) ?? ""
       state.endpoint.smallModel = modelIDFor(state.smallModel, PROVIDER_ID) ?? ""
       save()

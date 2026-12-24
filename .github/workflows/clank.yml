@@ -61,7 +61,7 @@ jobs:
       - name: Gateway
         run: |
           docker run --rm -v "$PWD/apps/clank:/w" -w /w node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 \
-            node --test tests/gateway.test.mjs tests/storage.test.mjs tests/kiwix.test.mjs tests/outline.test.mjs tests/usage.test.mjs tests/compact.test.mjs tests/efficiency.test.mjs tests/eval.test.mjs tests/browser-view.test.mjs tests/pwa.test.mjs tests/redact.test.mjs tests/localauth.test.mjs tests/sandboxproxy.test.mjs tests/mcp-isolation.test.mjs tests/mcp-oauth.test.mjs tests/import.test.mjs tests/htmlbundle.test.mjs tests/preview.test.mjs
+            node --test tests/gateway.test.mjs tests/storage.test.mjs tests/kiwix.test.mjs tests/outline.test.mjs tests/usage.test.mjs tests/context.test.mjs tests/efficiency.test.mjs tests/eval.test.mjs tests/browser-view.test.mjs tests/pwa.test.mjs tests/redact.test.mjs tests/localauth.test.mjs tests/sandboxproxy.test.mjs tests/mcp-isolation.test.mjs tests/mcp-oauth.test.mjs tests/import.test.mjs tests/htmlbundle.test.mjs tests/preview.test.mjs
       - name: SOCKS5 forwarder
         run: |
           docker run --rm -v "$PWD/apps/clank/egress:/w:ro" -w /w/socks golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 \
@@ -110,7 +110,7 @@ jobs:
           docker build --target server-core -t clank-server-core:local caelen-clank/hooks/image
           docker run --rm --entrypoint /bin/sh clank-server-core:local -ec 'test -x /usr/local/bin/clank-server && ! command -v pdflatex'
           python3 apps/clank/tests/test-backup.py
-      - name: OpenCode patch tests and savings replay
+      - name: OpenCode patch tests
         run: |
           docker run --rm --entrypoint bun -w /opt/clank/opencode/packages/core \
             -e CLANK_OUTLINE_MODULE=/opt/clank/outline.mjs clank:local test clank-
@@ -142,8 +142,10 @@ jobs:
         run: apps/clank/tests/test-mcp.sh
       - name: Agent requests, detection, mise
         run: apps/clank/tests/test-assist.sh
-      - name: Context trimming, input budgets and the default chat model
+      - name: Context trimming and the default chat model
         run: apps/clank/tests/test-trim.sh
+      - name: Summaries at the context limit, and the pause after many steps
+        run: apps/clank/tests/test-summarize.sh
       - name: Fixed text per request (system prompt and tool schemas)
         run: apps/clank/tests/test-budget.sh
       - name: A server killed in the middle of a turn

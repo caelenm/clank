@@ -36,12 +36,27 @@ export async function toggleInternet() {
 
 export function Chips(props: { sessionID?: string; chat?: boolean }) {
   const [menu, setMenu] = createSignal<{ kind: string; anchor: HTMLElement }>()
+  const [modelQuery, setModelQuery] = createSignal("")
+  const filteredModels = createMemo(() => {
+    const q = modelQuery().trim().toLowerCase()
+    if (!q) return app.models()
+    return app.models().filter(m =>
+      [m.id, m.name, app.endpointModel(m.providerID, m.id)?.endpointName].some(value => value?.toLowerCase().includes(q)),
+    )
+  })
   const [picker, setPicker] = createSignal(false)
   const session = () => (props.sessionID ? app.data.session.get(props.sessionID) : undefined)
   const dir = () => session()?.location.directory ?? app.prefs.dir ?? WORKSPACE
   const isRepo = () => dir() !== (app.settings()?.workspace ?? WORKSPACE)
-  const open = (kind: string) => (e: MouseEvent) => setMenu({ kind, anchor: e.currentTarget as HTMLElement })
-  const close = () => setMenu(undefined)
+  const open = (kind: string) => (e: MouseEvent) => {
+    if (menu()?.kind === kind) return close()
+    setMenu({ kind, anchor: e.currentTarget as HTMLElement })
+    if (kind === "branch") void refetchBranches()
+  }
+  const close = () => {
+    setMenu(undefined)
+    setModelQuery("")
+  }
 
   // ---- branch
   const [branches, { refetch: refetchBranches, mutate: setBranches }] = createResource(
@@ -83,19 +98,18 @@ export function Chips(props: { sessionID?: string; chat?: boolean }) {
     const from = endpoints.find(e => e.providerID === previous?.providerID)
     const to = endpoints.find(e => e.providerID === m.providerID)
     if (previous && from?.hosting === "self" && to?.hosting === "self" && previous.id !== m.id) {
-      const device = (e: typeof from) => e.deviceGroup || new URL(e.baseURL).hostname
+      const device = (e: typeof from) => new URL(e.baseURL).hostname
       if (device(from) === device(to) && !await confirm({ title: "Switch local model?",
         body: "Loading " + m.id + " on this device may unload " + previous.id + ". The first response may take longer.", ok: "Switch" })) return
     }
     if (props.sessionID && from?.hosting === "self" && to?.hosting === "remote" &&
-      !await confirm({ title: "Send this chat to a remote model?", body: "Continuing sends local history to " + to.baseURL + ". Remote summarization is blocked for mixed sessions.", ok: "Switch and share history" })) return
+      !await confirm({ title: "Send this chat to a remote model?", body: "Continuing sends local history to " + to.baseURL + ".", ok: "Switch and share history" })) return
     const modes = modesFor(m)
     const nextMode = modes.includes(mode()) ? mode() : modes[0] ?? "plan"
     if (!props.sessionID) {
       app.setNextModel(`${m.providerID}/${m.id}`)
       return app.setPrefs({ variant: undefined, mode: nextMode })
     }
-    void gateway.cancelCompaction(props.sessionID).catch(() => {})
     await opencode.session
       .switchModel({ sessionID: props.sessionID, model: { id: m.id, providerID: m.providerID } } as never)
       .catch((e: unknown) => app.toast(errorText(e), true))
@@ -187,16 +201,16 @@ export function Chips(props: { sessionID?: string; chat?: boolean }) {
       <div class="chips">
         <div class="chips-scroll">
           <Show when={!props.chat}>
-          <button class="chip" onClick={open("env")} title="Where code runs">
+          <button class="chip" aria-expanded={menu()?.kind === "env"} onClick={open("env")} title="Where code runs">
             <Icon name="box" size={16} /> Container
             <Icon name="globe" size={14} class={`globe ${app.settings()?.internet ? "on" : ""}`} title={app.settings()?.internet ? "Internet on" : "Internet off"} />
           </button>
-          <button class="chip" onClick={props.sessionID ? undefined : open("repo")} disabled={Boolean(props.sessionID)} style={props.sessionID ? { opacity: 1, cursor: "default" } : undefined} title={dir()}>
+          <button class="chip" aria-expanded={menu()?.kind === "repo"} onClick={props.sessionID ? undefined : open("repo")} disabled={Boolean(props.sessionID)} style={props.sessionID ? { opacity: 1, cursor: "default" } : undefined} title={dir()}>
             <Icon name="repo" size={16} /> {isRepo() ? repoName(dir(), app.settings()?.workspace).split("/").at(-1) : "No repo"}
             <Show when={!props.sessionID}><Icon name="caret" class="caret" /></Show>
           </button>
           <Show when={isRepo()}>
-            <button class="chip" onClick={(e) => { setMenu({ kind: "branch", anchor: e.currentTarget }); void refetchBranches() }}>
+            <button class="chip" aria-expanded={menu()?.kind === "branch"} onClick={open("branch")}>
               <Icon name="branch" size={16} /> {branchName() ?? "…"}
               <Show when={branches()?.local.find((b) => b.name === branches()?.current)}>
                 {(b) => (
@@ -215,19 +229,19 @@ export function Chips(props: { sessionID?: string; chat?: boolean }) {
           </Show>
         </div>
         <div class="chips-end">
-          <button class="chip" onClick={open("model")}>
+          <button class="chip" aria-expanded={menu()?.kind === "model"} onClick={open("model")}>
             <Show when={currentModel() && app.endpointModel(currentModel()!.providerID, currentModel()!.id)}>
               {(em) => <span class={`hosting-dot ${em().hosting}`} title={em().hosting === "remote" ? `Remote: ${em().endpointName}` : `Self-hosted: ${em().endpointName}`} />}
             </Show>
             {currentModel()?.name ?? currentModel()?.id ?? "No model"}
           </button>
           <Show when={variants().length}>
-            <button class="chip" onClick={open("effort")} title="Reasoning effort">
+            <button class="chip" aria-expanded={menu()?.kind === "effort"} onClick={open("effort")} title="Reasoning effort">
               <span class="sub">{variant() && variant() !== "default" ? variant()!.replace(/^\w/, (c) => c.toUpperCase()) : "Default"}</span>
             </button>
           </Show>
           <Show when={!props.chat}>
-            <button class="chip" onClick={open("mode")} title={restricted() ? "Mode: some modes are off for this model" : "Mode: Build, Plan or Auto"}>{MODE_LABEL[mode()]}</button>
+            <button class="chip" aria-expanded={menu()?.kind === "mode"} onClick={open("mode")} title={restricted() ? "Mode: some modes are off for this model" : "Mode: Build, Plan or Auto"}>{MODE_LABEL[mode()]}</button>
           </Show>
         </div>
       </div>
@@ -284,7 +298,11 @@ export function Chips(props: { sessionID?: string; chat?: boolean }) {
             </Show>
             <Show when={m().kind === "model"}>
               <div class="menu-label">Models</div>
-              <For each={app.models()} fallback={<div class="menu-item muted">No models. Add an endpoint in Settings.</div>}>
+              <Show when={app.models().length > 8}>
+                <input class="search" aria-label="Filter models" placeholder="Find model or endpoint" autofocus
+                  value={modelQuery()} onInput={e => setModelQuery(e.currentTarget.value)} />
+              </Show>
+              <For each={filteredModels()} fallback={<div class="menu-item muted">{app.models().length ? "No matching models" : "No models. Add an endpoint in Settings."}</div>}>
                 {(model) => {
                   const em = () => app.endpointModel(model.providerID, model.id)
                   return (

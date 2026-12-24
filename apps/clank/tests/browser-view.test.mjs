@@ -26,7 +26,8 @@ test("browser view: streams frames and the page of a running Chromium", { skip: 
   try {
     const view = createBrowserView({ host: "127.0.0.1", port, log: {} })
     let status
-    for (let i = 0; i < 40 && !status?.running; i++) {
+    // DevTools can publish the target before the document has set its title.
+    for (let i = 0; i < 40 && status?.page?.title !== "Hello clank"; i++) {
       await new Promise((r) => setTimeout(r, 250))
       status = await view.status()
     }
