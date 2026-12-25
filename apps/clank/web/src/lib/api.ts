@@ -64,6 +64,8 @@ export type Remote = {
 export type SocksInput = { enabled?: boolean; host: string; port: number; username: string; password?: string }
 export type EgressMode = "off" | "registries" | "on"
 export type Settings = {
+  /** Settings → Images: the Images page's own endpoint. */
+  images: { baseURL: string; model: string; hosting: "" | "self" | "remote"; hasKey: boolean }
   internet: boolean
   egress: EgressMode
   /** Settings → Internet & sandbox: the network kill switch (only self-hosted model endpoints). */
@@ -191,6 +193,12 @@ export type FileEntry = {
 }
 
 /** URL of a workspace file, served by the gateway with safe headers. */
+/** The Images page (gateway/images.mjs). */
+export type ImageShape = "auto" | "square" | "landscape" | "portrait"
+export type Picture = { name: string; path: string; size: number; at: number; prompt?: string; shape?: ImageShape; model?: string; cost?: number; from?: string[] }
+export type ImageJob = { id: string; status: "running" | "failed"; prompt: string; shape: ImageShape; n: number; started: number; error?: string }
+export type ImagesState = { ready: boolean; model: string; host: string; hosting?: "self" | "remote"; pictures: Picture[]; more: number; jobs: ImageJob[]; month: { cost: number; pictures: number } }
+
 /** Scheduled prompts (gateway/automations.mjs). */
 export type Spent = { usd: number; input: number; output: number; calls: number }
 export type AutomationForm = { name: string; prompt: string; trigger: Trigger; agent: string; model: string; limit?: { usd?: number; tokens?: number } }
@@ -552,6 +560,14 @@ export const gateway = {
   usage: () => call<Usage>("GET", "/usage"),
   tokens: () => call<TokenSummary>("GET", "/tokens"),
   setTokens: (u: Partial<NonNullable<Settings["usage"]>>) => call<{ settings: Settings; tokens: TokenSummary }>("PUT", "/tokens", u),
+  images: {
+    list: () => call<ImagesState>("GET", "/images"),
+    make: (body: { prompt: string; shape: ImageShape; n: number; references: { name?: string; data?: string }[] }) => call<{ id: string }>("POST", "/images", body),
+    cancel: (id: string) => call<unknown>("DELETE", `/images/jobs/${id}`),
+    remove: (name: string) => call<unknown>("DELETE", `/images/${encodeURIComponent(name)}`),
+    setEndpoint: (body: { baseURL: string; model: string; hosting?: string; apiKey?: string }) => call<Settings>("PUT", "/image-endpoint", body),
+    models: (body: { baseURL: string; apiKey?: string }) => call<{ models: string[] }>("POST", "/image-endpoint/models", body),
+  },
   automations: {
     list: () => call<{ automations: Automation[]; units: Record<string, string> }>("GET", "/automations"),
     create: (body: AutomationForm & { dir?: string; copy?: boolean }) => call<Automation>("POST", "/automations", body),

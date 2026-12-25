@@ -21,6 +21,7 @@
 //   anything else               replies "echo: <text>"
 // Every request is appended to $MOCK_LLM_LOG (JSON lines) when set.
 import http from "node:http"
+import zlib from "node:zlib"
 import fs from "node:fs"
 
 const port = Number(process.argv[2] ?? process.env.PORT ?? 11500)
@@ -119,6 +120,26 @@ function usage(body, priced) {
   return u
 }
 
+/** A small one-colour PNG. */
+function png(seed) {
+  let h = 0
+  for (const c of seed) h = (h * 31 + c.charCodeAt(0)) >>> 0
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data])
+    const out = Buffer.alloc(8 + body.length)
+    out.writeUInt32BE(data.length, 0)
+    body.copy(out, 4)
+    out.writeUInt32BE(zlib.crc32(body), 4 + body.length)
+    return out
+  }
+  const head = Buffer.alloc(13)
+  head.writeUInt32BE(32, 0)
+  head.writeUInt32BE(32, 4)
+  head.set([8, 2], 8)
+  const row = Buffer.concat([Buffer.from([0]), Buffer.concat(Array(32).fill(Buffer.from([h & 255, (h >> 8) & 255, (h >> 16) & 255])))])
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]), chunk("IHDR", head), chunk("IDAT", zlib.deflateSync(Buffer.concat(Array(32).fill(row)))), chunk("IEND", Buffer.alloc(0))])
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://x")
   let raw = ""
@@ -133,9 +154,23 @@ const server = http.createServer((req, res) => {
             { id: "mock-free", object: "model", owned_by: "mock" },
             { id: "mock-priced", object: "model", owned_by: "mock" },
             { id: "mock-deepseek-priced", object: "model", owned_by: "mock" },
+            { id: "mock-image", object: "model", owned_by: "mock" },
           ],
         }),
       )
+    }
+    // Pictures: 32 x 32, in a colour that depends on the prompt. "#fail" is refused, "#slow" takes a while.
+    if (req.method === "POST" && /\/images\/(generations|edits)$/.test(url.pathname)) {
+      const form = !/json/.test(req.headers["content-type"] ?? "")
+      const field = (n) => new RegExp(`name="${n}"\\r\\n\\r\\n([^\\r]*)`).exec(raw)?.[1]
+      const asked = form ? { prompt: field("prompt") ?? "", model: field("model"), n: Number(field("n") ?? 1), pictures: raw.split('name="image').length - 1 } : JSON.parse(raw || "{}")
+      if (process.env.MOCK_LLM_LOG) fs.appendFileSync(process.env.MOCK_LLM_LOG, JSON.stringify({ headers: req.headers, path: url.pathname, body: asked }) + "\n")
+      const answer = () => {
+        if (/#fail/.test(asked.prompt)) return res.writeHead(400, { "content-type": "application/json" }), res.end(JSON.stringify({ error: { message: "The prompt was refused by the safety system" } }))
+        res.writeHead(200, { "content-type": "application/json" })
+        res.end(JSON.stringify({ created: 1, data: Array.from({ length: asked.n || 1 }, (_, i) => ({ b64_json: png(`${asked.prompt}${i}`).toString("base64") })), usage: { cost: 0.04 * (asked.n || 1) } }))
+      }
+      return setTimeout(answer, /#slow/.test(asked.prompt) ? 6000 : 300)
     }
     if (req.method !== "POST" || !url.pathname.endsWith("/chat/completions")) {
       res.writeHead(404)

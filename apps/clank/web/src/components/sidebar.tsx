@@ -129,6 +129,9 @@ export function Sidebar(props: { onNavigate?: () => void }) {
         <button class={`sb-item ${app.route().name === "cowork" ? "primary" : ""}`} onClick={() => { app.navigate("/cowork"); props.onNavigate?.() }}>
           <Icon name="users" /> Cowork
         </button>
+        <button class={`sb-item ${app.route().name === "images" ? "primary" : ""}`} onClick={() => { app.navigate("/images"); props.onNavigate?.() }}>
+          <Icon name="image" /> Images
+        </button>
         <button class={`sb-item ${app.route().name === "automations" ? "primary" : ""}`} onClick={() => { app.navigate("/automations"); props.onNavigate?.() }}>
           <Icon name="clock" /> Automations
           <Show when={needYou()}><span class="badge sb-count" title={`${needYou()} need you`}>{needYou()}</span></Show>

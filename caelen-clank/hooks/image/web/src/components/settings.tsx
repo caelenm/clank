@@ -8,6 +8,7 @@ import { LIMIT, limitHint, limitProblem, pauseProblem, tooSmall } from "../lib/c
 import { Icon } from "./icons"
 import { confirm, Modal, Switch } from "./ui"
 import { VoicePage } from "./voice"
+import { ImagesPage } from "./images"
 import { DoctorPage, PacksPage } from "./packs"
 import { StorageSection } from "./storage"
 import { ToolsPage } from "./mcp"
@@ -19,7 +20,7 @@ import type { EgressMode } from "../lib/api"
 import { guessHosting, hostingMark, presets } from "../lib/hosting"
 import { onDockerHost } from "../lib/voice"
 
-type Page = "folders" | "endpoint" | "git" | "personalization" | "agents" | "plugins" | "search" | "internet" | "permissions" | "usage" | "voice" | "tools" | "packs" | "doctor"
+type Page = "folders" | "endpoint" | "git" | "personalization" | "agents" | "plugins" | "search" | "internet" | "permissions" | "usage" | "voice" | "images" | "tools" | "packs" | "doctor"
 const [page, setPage] = createSignal<Page>()
 export const openSettings = (p: Page) => {
   setPage(p)
@@ -39,6 +40,7 @@ const PAGES: { id: Page; label: string; icon: string }[] = [
   { id: "permissions", label: "Permissions", icon: "shield" },
   { id: "usage", label: "Usage", icon: "chart" },
   { id: "voice", label: "Voice", icon: "mic" },
+  { id: "images", label: "Images", icon: "image" },
   { id: "tools", label: "Tools", icon: "plug" },
   { id: "packs", label: "Packs", icon: "package" },
   { id: "doctor", label: "Doctor", icon: "pulse" },
@@ -104,6 +106,7 @@ export function SettingsHost() {
               <Match when={p() === "permissions"}><PermissionsPage /></Match>
               <Match when={p() === "usage"}><UsagePage /></Match>
               <Match when={p() === "voice"}><VoicePage /></Match>
+              <Match when={p() === "images"}><ImagesPage /></Match>
               <Match when={p() === "personalization"}><PersonalizationPage /></Match>
               <Match when={p() === "tools"}><ToolsPage /></Match>
               <Match when={p() === "packs"}><PacksPage /></Match>

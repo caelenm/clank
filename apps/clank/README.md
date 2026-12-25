@@ -530,6 +530,25 @@ requests with too many ("No endpoints found that accept 34 input images"); past 
 oldest are replaced by a note, cut back to the newest 4 so the prompt cache isn't rebuilt on
 every page.
 
+## Images
+
+The **Images** page makes pictures with an endpoint of its own, set in **Settings → Images** (`gateway/images.mjs`).
+It isn't one of the chat endpoints: it has its own URL, key and model.
+
+- **What works:** any server with OpenAI's image API (`/images/generations`, and `/images/edits` to start from
+  pictures): OpenAI, LiteLLM, LocalAI. OpenRouter and xAI want small differences, which clank handles by their address.
+- **Start from pictures:** up to 4, from the page or your own (20 MB together; big ones are made smaller in the browser first).
+  Not every model takes them.
+- Pictures are made in the background, two requests at a time, and take up to 5 minutes. They are saved as
+  files in `/workspace/images`, where the agent can see them too. What they were asked with is kept in the gateway's state.
+  Canceling stops clank waiting; the endpoint may charge anyway.
+- **Cost:** shown for the month and in Usage when the endpoint reports it. Otherwise only the pictures are counted. There is no
+  spending limit here, since nothing is made unless you press Make.
+- **The key** stays in the gateway and goes only to the address it was saved with; saving another address without a key
+  forgets it. The agent never gets it, and clank passes none of its requests on to the endpoint. If the endpoint answers with a link, clank follows it only to the
+  endpoint itself or a public https address, without the key.
+- With the network kill switch on, only an endpoint of your own is reached.
+
 ## Memories
 
 **Settings → Personalization** holds your name (the greeting uses it) and memories: short,
@@ -836,6 +855,7 @@ CI (`.github/workflows/clank.yml`) does all of this on every change.
 | Chat/Code | `e2e-ui.cjs`: chat session in `.chats` with the chat agent, only Model and Effort chips, a shell call refused, separate sidebar lists | |
 | Editor | gateway tests (`tests/editor.test.mjs`, through the real `clank-files`: paths out of the folder, links, `.git`, stale versions, masked files, slow patterns); web tests (line endings, comments, words); `e2e-ui.cjs`: suggestions, saving, both versions after a conflict, secrets, Windows line endings, new files, a phone | A folder shared read-only from the computer; iOS and Android keyboards |
 | Automations | `test-automations.sh`: approval, a limit reached mid-run, opencode's database edited by the agent, a waiting permission, a run missed while the server was off; gateway tests (`tests/automations.test.mjs`: prices, cut-off replies, subagents, restarts); the patch's own tests; `e2e-ui.cjs`: the page | A paid provider's real prices |
+| Images | gateway tests (`tests/images.test.mjs`: each host's request, where the key goes, links into the network, what isn't a picture, a restart); `e2e-ui.cjs`: settings, making, starting from one, a refusal, a phone, against a scripted endpoint | A real image provider |
 | Voice | `test-speech.sh`: the speech container's isolation, read-only models, a transcription of `tests/fixtures/hello.wav`, a WAV from TTS that round-trips through STT; `speech_fallback_test.py`: a model the GPU fails (cuBLAS, at load, in the self-check or mid-request) answers on the CPU and stays there; `e2e-ui.cjs`: the speaker icon and Settings → Voice; gateway tests for downloads and checksum mismatches | The real download inside CI's stack (it runs in CI; here the models were checked from the host) and a phone's lock-screen controls |
 | Packs | `test-packs.sh` with fixture packs (install window, shims, lock file, bad checksum, Registries only, doctor, uninstall); `test-official-packs.sh` installs Java, Chromium and the Android SDK for real (CI) | The emulator pack end to end (4 GB and KVM); its emulator binary and libraries were checked |
 | Tools and trust | `test-mcp.sh`: a custom MCP server with a secret, per-agent scoping, a repo's MCP server blocked until trusted and again when its config changes, an import, and the provider policy | The Playwright and mobile catalog entries in a session (Playwright's MCP server was checked against the Chromium pack by hand) |

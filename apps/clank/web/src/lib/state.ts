@@ -92,13 +92,14 @@ function createApp() {
   })
 
   // ---- route: "/" (new session), "/s/<id>"
-  type Route = { name: "session"; id: string } | { name: "files" } | { name: "cowork" } | { name: "automations" } | { name: "new" }
+  type Route = { name: "session"; id: string } | { name: "files" } | { name: "cowork" } | { name: "automations" } | { name: "images" } | { name: "new" }
   const parse = (): Route => {
     const m = /^\/s\/([^/]+)/.exec(location.pathname)
     if (m) return { name: "session", id: decodeURIComponent(m[1]) }
     if (location.pathname === "/files") return { name: "files" }
     if (location.pathname === "/cowork") return { name: "cowork" }
     if (location.pathname === "/automations") return { name: "automations" }
+    if (location.pathname === "/images") return { name: "images" }
     return { name: "new" }
   }
   const [route, setRoute] = createSignal<Route>(parse())
