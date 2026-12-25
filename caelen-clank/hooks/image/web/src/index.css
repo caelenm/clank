@@ -769,6 +769,28 @@ summary.cx-part { cursor: pointer; } summary.cx-part:hover { background: var(--b
 .au-days { display: flex; gap: 3px; flex-wrap: wrap; }
 .au-days button { padding: 5px 8px; border-radius: 7px; font-size: 12.5px; background: var(--bg-input); color: var(--text-secondary); } .au-days button.on { background: var(--clank-blue); color: #fff; }
 .msg-auto { font-size: 12px; color: var(--text-secondary); text-align: right; }
+.im-page { flex: 1; min-height: 0; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 12px; align-items: center; }
+.im-page > * { width: 100%; max-width: 1000px; }
+.im-page > .ap-empty { max-width: 380px; margin: 40px auto; }
+.im-form { max-width: 760px !important; display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--border-input); border-radius: 16px; background: var(--bg-input); }
+.im-form textarea { width: 100%; background: none; border: 0; outline: none; resize: vertical; font-size: 15px; }
+.im-form:focus-within { border-color: var(--text-muted); }
+.im-controls { gap: 8px; } .im-controls .spacer { flex: 1; }
+.im-controls select { background: var(--bg-sidebar); border: 1px solid var(--border-input); border-radius: 8px; padding: 5px 8px; font-size: 13px; }
+.im-refs { display: flex; gap: 8px; flex-wrap: wrap; }
+.im-ref { position: relative; width: 64px; height: 64px; } .im-ref img { width: 100%; height: 100%; object-fit: cover; border-radius: 8px; }
+.im-ref button { position: absolute; top: -6px; right: -6px; width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; border-radius: 50%; background: var(--bg-selected); border: 1px solid var(--border-input); }
+.im-paid { margin: 0; max-width: 760px !important; font-size: 12.5px; }
+.im-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+.im-card { aspect-ratio: 1; border-radius: 12px; overflow: hidden; background: var(--bg-sidebar); padding: 0; } .im-card img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.im-card:is(button):hover img { opacity: .88; } .im-card:is(button):focus-visible { outline: 2px solid var(--clank-blue); outline-offset: 2px; }
+.im-job { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 12px; text-align: center; font-size: 13px; border: 1px solid var(--border-card); }
+.im-job.failed { border-color: var(--danger); aspect-ratio: auto; min-height: 170px; } .im-job.running .im-why { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; } .im-why { overflow-wrap: anywhere; color: var(--text-secondary); }
+.im-model { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
+.im-viewer { display: flex; flex-direction: column; gap: 10px; } .im-viewer p { margin: 0; }
+.im-large { display: flex; justify-content: center; background: var(--bg-code); border-radius: 12px; overflow: hidden; } .im-large img { max-width: 100%; max-height: 62vh; object-fit: contain; }
+.im-prompt { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 130px; overflow-y: auto; } .im-facts { font-size: 12.5px; }
+.im-actions { gap: 8px; } .im-actions .spacer { flex: 1; }
 /* Model endpoints: green when self-hosted, yellow when remote (Settings → Model endpoints) */
 .endpoint-card { border-left: 3px solid var(--self-hosted); }
 .endpoint-card.remote { border-left-color: var(--remote); }

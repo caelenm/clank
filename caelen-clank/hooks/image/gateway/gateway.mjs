@@ -11,7 +11,7 @@ import net from "node:net"
 import fs from "node:fs"
 import path from "node:path"
 import { createNetGuard, normalizeAddress, originAllowed, writeAllowed } from "./netguard.mjs"
-import { createSettings, isLocalHost, UserError, parseUrl, allowlist, endpointRequest, savedEndpoint, PROVIDER_ID, REGISTRIES, SEARXNG_CANDIDATES } from "./settings.mjs"
+import { createSettings, endpointHosting, isLocalHost, UserError, parseUrl, allowlist, endpointRequest, savedEndpoint, PROVIDER_ID, REGISTRIES, SEARXNG_CANDIDATES } from "./settings.mjs"
 import { createServerApi, createGit } from "./server-api.mjs"
 import { createCiWatch } from "./ciwatch.mjs"
 import { addressUrl, createBrowserView } from "./browser.mjs"
@@ -32,6 +32,7 @@ import { createMcpOAuth, CALLBACK_HTML, CALLBACK_JS } from "./mcpoauth.mjs"
 import { redact } from "./redact.mjs"
 import { createTrust } from "./trust.mjs"
 import { createEditor } from "./editor.mjs"
+import { BODY_MAX as IMAGE_BODY, createImages } from "./images.mjs"
 import { createRequests } from "./requests.mjs"
 import { detectProject } from "./detect.mjs"
 import { createMemories } from "./memories.mjs"
@@ -96,7 +97,10 @@ installKillSwitch({
     [SERVER_URL, env.CLANK_SPEECH_URL ?? "http://caelen-clank_speech_1:8000", "http://localhost", "http://127.0.0.1", ...(HOST_URL ? [HOST_URL] : [])]
       .map((u) => new URL(u).hostname.toLowerCase())
       .concat(new URL(SERVER_URL).hostname),
-  selfHosted: () => allowlist(settings.get()).map((e) => e.host),
+  selfHosted: () => {
+    const { images } = settings.get()
+    return [...allowlist(settings.get()).map((e) => e.host), ...(images.baseURL && endpointHosting(images) === "self" ? [new URL(images.baseURL).hostname.toLowerCase()] : [])]
+  },
 })
 
 const guard = createNetGuard({
@@ -295,6 +299,7 @@ function publicSettings() {
     remotes: s.remotes.map((r) => ({ ...r, hasToken: Boolean(settings.token(r)) })),
     stt: { provider: s.stt.provider, baseURL: s.stt.baseURL, model: s.stt.model, hasKey: s.stt.hasKey },
     tts: s.tts,
+    images: { ...s.images, hosting: s.images.baseURL ? endpointHosting(s.images) : "" },
     speechInstalled: SPEECH_INSTALLED,
     newBranchPerSession: s.newBranchPerSession,
     worktreePerSession: s.worktreePerSession !== false,
@@ -526,6 +531,10 @@ async function usage() {
   for (const r of incognito.usage()) {
     byDay.set(r.day, (byDay.get(r.day) ?? 0) + r.cost)
     rows.push({ id: `incognito-${r.day}`, title: "Untitled", cost: r.cost, updated: Date.parse(`${r.day}T23:59:59Z`), incognito: r.sessions })
+  }
+  for (const r of images.usage()) {
+    byDay.set(r.day, (byDay.get(r.day) ?? 0) + r.cost)
+    rows.push({ id: `images-${r.day}`, title: `Images: ${r.pictures} picture${r.pictures === 1 ? "" : "s"}`, cost: r.cost, updated: Date.parse(`${r.day}T23:59:59Z`), images: true })
   }
   return {
     sessions: rows.sort((a, b) => b.updated - a.updated),
@@ -1145,6 +1154,17 @@ route("GET", /^\/clank\/api\/files$/, async (req, m, url) =>
 
 // The side panel's editor: reading here, writing in the server's container (editor.mjs).
 const editor = createEditor({ workspace: WORKSPACE, shell: serverApi.shell, upload: serverApi.upload, trust })
+// The Images page and its endpoint (images.mjs).
+const images = createImages({ stateDir: env.CLANK_STATE_DIR ?? "/state", workspace: WORKSPACE, settings, upload: serverApi.upload, shell: serverApi.shell, log })
+route("GET", /^\/clank\/api\/images$/, () => images.list())
+route("POST", /^\/clank\/api\/images$/, async (req) => images.start(await readJson(req, IMAGE_BODY)))
+route("DELETE", /^\/clank\/api\/images\/([\w.-]{1,160})$/, (req, m) => images.remove(m[1]))
+route("DELETE", /^\/clank\/api\/images\/jobs\/([0-9a-f]{16})$/, (req, m) => images.cancel(m[1]))
+route("PUT", /^\/clank\/api\/image-endpoint$/, async (req) => {
+  settings.setImages(await readJson(req))
+  return publicSettings()
+})
+route("POST", /^\/clank\/api\/image-endpoint\/models$/, async (req) => images.models(await readJson(req)))
 const EDIT_BODY = 14 * 1024 * 1024 // 2 MB of text, which JSON can make six times longer
 route("GET", /^\/clank\/api\/edit\/tree$/, (req, m, url) => editor.tree(url.searchParams.get("dir"), url.searchParams.get("path") ?? ""))
 route("GET", /^\/clank\/api\/edit\/file$/, (req, m, url) =>
