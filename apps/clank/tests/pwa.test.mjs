@@ -111,13 +111,13 @@ test("hashed assets are served from cache after the first fetch", async () => {
   assert.equal(w.calls.fetched.length, fetches, "served from the cache, no second request")
 })
 
-test("the asset cache stops at 80 files, so it can't grow with every build", async () => {
+test("the asset cache stops at 300 files, so it can't grow with every build", async () => {
   const w = worker()
   await install(w)
-  for (let i = 0; i < 85; i++) await w.run("fetch", { request: w.request(`/assets/chunk-${i}.js`) })
+  for (let i = 0; i < 305; i++) await w.run("fetch", { request: w.request(`/assets/chunk-${i}.js`) })
   const assets = [...w.stores.keys()].find((name) => name.startsWith("clank-assets-"))
-  assert.equal(w.stores.get(assets).size, 80)
-  assert.ok(w.stores.get(assets).has(ORIGIN + "/assets/chunk-84.js"), "the newest are the ones kept")
+  assert.equal(w.stores.get(assets).size, 300)
+  assert.ok(w.stores.get(assets).has(ORIGIN + "/assets/chunk-304.js"), "the newest are the ones kept")
 })
 
 test("the API, the manifest and other origins are never intercepted", async () => {

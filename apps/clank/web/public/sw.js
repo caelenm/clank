@@ -12,7 +12,7 @@ const VERSION = "1"
 const OFFLINE_CACHE = `clank-offline-${VERSION}`
 const ASSET_CACHE = `clank-assets-${VERSION}`
 const OFFLINE = "/offline.html"
-const MAX_ASSETS = 80
+const MAX_ASSETS = 300
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

@@ -19,7 +19,13 @@ const CONFIG_DIRS = [".opencode", ".claude", ".agents", ".codex/skills"]
 const MAX_FILES = 400
 const MAX_BYTES = 2 * 1024 * 1024
 
-function stripJsonc(text) {
+/** Whether changing this file (a path from the repo's root, or a folder above it) can change what the repo's config runs. */
+export function isConfigPath(rel) {
+  const parts = String(rel).split(/[\\/]/).map((p) => p.toLowerCase())
+  return CONFIG_FILES.includes(parts.at(-1)) || parts.some((p) => CONFIG_DIRS.some((d) => d.split("/")[0] === p))
+}
+
+export function stripJsonc(text) {
   return text.replace(/("(?:\\.|[^"\\])*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m, str) => str ?? "").replace(/,(\s*[}\]])/g, "$1")
 }
 

@@ -17,7 +17,8 @@ import { redact } from "../lib/redact"
 import { describeModelError, imageUnsupported } from "../lib/errors-text"
 import { latestTodos } from "../lib/tasks"
 import { insertIntoComposer } from "../lib/skills"
-import { ActivityPanel } from "./activity"
+import { ActivityPanel, askContext } from "./activity"
+import { ContextRing } from "./context"
 import { createMediaQuery } from "../lib/media"
 
 function Markdown(props: { text: string; streaming?: boolean }) {
@@ -613,6 +614,7 @@ export function SessionView(props: { id: string }) {
           )}
         </For>
         <Show when={panelEnabled()}>
+          <ContextRing sessionID={props.id} onOpen={() => (askContext((n) => n + 1), panelShown() || togglePanel())} />
           <button class={`icon-btn ${panelShown() ? "on" : ""}`} onClick={togglePanel} title={panelShown() ? "Hide what the agent is doing" : "Watch the agent work: browser, files, terminal"} aria-pressed={panelShown()}>
             <Icon name="panel" size={18} />
           </button>

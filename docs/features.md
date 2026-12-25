@@ -22,6 +22,10 @@ Open the side panel to watch the agent's terminal, browse files, or use the app 
 
 ![A permission card for git commit and push, with Allow once, Always allow and Deny](screenshots/permission.png)
 
+## Edit files yourself
+
+**Files → All files** in the side panel is the project's folder tree with a real editor: VS Code's shortcuts and colours, suggestions as you type, find and replace, a minimap and tabs. Press the blue **+** beside a line to put a comment on it into your message. If the agent changed a file while you were editing, you see both versions and choose. Details are in [The editor](../apps/clank/README.md#the-editor).
+
 ## Chat, without a repo
 
 Chat is for questions that don't need a repo, with web search when you set one up.

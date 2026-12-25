@@ -1,7 +1,7 @@
 // Tool calls as collapsible rows: "Bash  npm test", "Edit  server.ts  +12 −3", "Read  src/app.ts".
 // opencode V2 runs most tools inside its Code Mode `execute` tool, whose metadata lists the calls
 // the script made (`toolCalls`) and the files it changed (`files`); those become one row each.
-import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
+import { createMemo, createSignal, For, Match, onMount, Show, Switch } from "solid-js"
 import { clip, parsePatch, toolLabel } from "../lib/format"
 import { redact } from "../lib/redact"
 import { Icon } from "./icons"
@@ -131,7 +131,28 @@ export function Clipped(props: { text: string; limit?: number }) {
   )
 }
 
-export function Diff(props: { diff: FileDiff; collapsed?: boolean }) {
+/** A note on one line of a diff, written under it. */
+function LineNote(props: { line: number; onDone: (note?: string) => void }) {
+  let el!: HTMLTextAreaElement
+  onMount(() => el.focus({ preventScroll: true }))
+  const submit = () => (el.value.trim() ? props.onDone(el.value) : el.focus())
+  return (
+    <form
+      class="cm-comment-box"
+      onSubmit={(e) => (e.preventDefault(), submit())}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") (e.stopPropagation(), props.onDone())
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) (e.preventDefault(), submit())
+      }}
+    >
+      <label>Comment on line {props.line}<textarea ref={el} rows={2} placeholder="What should the agent know or do here?" /></label>
+      <div><button type="button" class="btn small" onClick={() => props.onDone()}>Cancel</button><button class="btn small primary">Add to message</button></div>
+    </form>
+  )
+}
+
+export function Diff(props: { diff: FileDiff; collapsed?: boolean; onComment?: (c: { path: string; line: number; code: string; note: string }) => void }) {
+  const [noting, setNoting] = createSignal<object>()
   const lines = createMemo(() => parsePatch(props.diff.patch))
   return (
     <div class="diff">
@@ -143,11 +164,19 @@ export function Diff(props: { diff: FileDiff; collapsed?: boolean }) {
       <div class="diff-lines">
         <For each={lines()}>
           {(l) => (
+            <>
             <div class={`dl ${l.kind}`}>
               <span class="g" />
               <span class="n">{l.kind === "del" ? l.old : l.kind === "hunk" ? "" : l.new}</span>
               <span class="t">{l.kind === "hunk" ? l.text : l.text || " "}</span>
+              <Show when={props.onComment && l.kind !== "hunk" && (l.new ?? l.old)}>
+                <button class="dl-add" title="Comment on this line" onClick={() => setNoting(noting() === l ? undefined : l)}>+</button>
+              </Show>
             </div>
+            <Show when={noting() === l}>
+              <LineNote line={(l.new ?? l.old)!} onDone={(note) => (setNoting(undefined), note && props.onComment!({ path: props.diff.file, line: (l.new ?? l.old)!, code: l.kind === "del" ? `${l.text}  (removed)` : l.text, note }))} />
+            </Show>
+            </>
           )}
         </For>
       </div>

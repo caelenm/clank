@@ -111,7 +111,22 @@ export function createServerApi({ serverUrl, password, timeout = 120_000 }) {
     return { exit: info.exit ?? 0, output }
   }
 
-  return { request, shell, shellStream, location }
+  /** Writes bytes to an absolute path in the server's container. */
+  function upload(cwd, file, data) {
+    const url = new URL("/api/experimental/fs/write", base) // POST
+    for (const [k, v] of Object.entries({ ...location(cwd), path: file })) url.searchParams.set(k, v)
+    return new Promise((resolve, reject) => {
+      const req = http.request(url, { method: "POST", headers: { authorization: auth, "content-type": "application/octet-stream", "content-length": data.length }, timeout }, (res) => {
+        res.resume()
+        res.on("end", () => (res.statusCode < 400 ? resolve() : reject(new UserError(`opencode couldn't take the file: ${res.statusCode}`, 502))))
+      })
+      req.on("timeout", () => req.destroy(new Error("timed out")))
+      req.on("error", (e) => reject(new UserError(`opencode server unreachable: ${e.message}`, 502)))
+      req.end(data)
+    })
+  }
+
+  return { request, shell, shellStream, upload, location }
 }
 
 // ---------------------------------------------------------------------------------------------
