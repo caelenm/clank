@@ -26,6 +26,14 @@ Open the side panel to watch the agent's terminal, browse files, or use the app 
 
 **Files → All files** in the side panel is the project's folder tree with a real editor: VS Code's shortcuts and colours, suggestions as you type, find and replace, a minimap and tabs. Press the blue **+** beside a line to put a comment on it into your message. If the agent changed a file while you were editing, you see both versions and choose. Details are in [The editor](../apps/clank/README.md#the-editor).
 
+## Images
+
+Describe a picture and it is made in the background, with an image endpoint of its own: OpenAI, OpenRouter, xAI, or your own server. Start from pictures you have, and take the result into a chat. Details are in [Images](../apps/clank/README.md#images).
+
+## Automations
+
+Have a prompt run by itself: once, every so often, or on days of the week. Each run is a chat you can open. On a paid endpoint you set a spending limit, and the automation stops when it is reached. The agent can suggest automations, and they wait until you approve them. Details are in [Automations](../apps/clank/README.md#automations).
+
 ## Chat, without a repo
 
 Chat is for questions that don't need a repo, with web search when you set one up.

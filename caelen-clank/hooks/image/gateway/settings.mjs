@@ -56,6 +56,8 @@ export const defaults = () => ({
   smallModel: "",
   remotes: [],
   stt: { provider: "off", baseURL: "", model: "whisper-1", hasKey: false },
+  // Settings → Images: the endpoint the Images page uses, apart from the chat models.
+  images: { baseURL: "", model: "", hosting: "", hasKey: false },
   tts: { provider: "off", voice: "af_heart", speed: 1, baseURL: "", model: "tts-1", externalVoice: "alloy", hasKey: false },
   newBranchPerSession: false,
   // Each Code session in a repo works in its own git worktree (server-api.mjs worktreeAdd).
@@ -658,6 +660,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
   const keyFileFor = (id) => (!id || id === PROVIDER_ID ? keyFile : path.join(secretDir, `llm-api-key-${id}`))
   const sttKeyFile = path.join(stateDir, "stt-api-key")
   const ttsKeyFile = path.join(stateDir, "tts-api-key")
+  const imageKeyFile = path.join(stateDir, "image-api-key")
   const socksPasswordFile = path.join(stateDir, "socks-password")
   const credFile = sandboxUrl ? path.join(stateDir, "git-credentials") : path.join(configDir, "git-credentials")
   if (sandboxUrl) moveSecrets(configDir, stateDir, log)
@@ -692,6 +695,7 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
   state.chatModel = typeof state.chatModel === "string" && state.chatModel ? modelRef(state.chatModel, refEndpoints) : ""
   state.stt = migrateStt({ ...defaults().stt, provider: undefined, ...state.stt })
   state.tts = { ...defaults().tts, ...state.tts }
+  state.images = { ...defaults().images, ...state.images }
   state.personalization = { ...defaults().personalization, ...state.personalization }
   state.subagents = { ...defaults().subagents, ...state.subagents }
   state.search = { ...defaults().search, ...state.search }
@@ -1261,6 +1265,31 @@ export function createSettings({ stateDir, configDir, egressDir, sandboxUrl = ""
       }
       save()
     },
+    /** An image endpoint's address, and whether it is the one the saved key belongs to. */
+    checkImages({ baseURL }) {
+      const url = parseUrl(baseURL)
+      if (!url || url.username || url.password) throw new UserError("The image endpoint's URL must be an http(s) address, like https://api.openai.com/v1")
+      const clean = `${url.origin}${url.pathname.replace(/\/+$/, "")}`
+      return { baseURL: clean, sameHost: Boolean(state.images.baseURL) && new URL(state.images.baseURL).origin === url.origin }
+    },
+    setImages(input) {
+      if (!String(input.baseURL ?? "").trim()) {
+        // Turned off: nothing of it stays.
+        fs.rmSync(imageKeyFile, { force: true })
+        state.images = defaults().images
+        return save()
+      }
+      const { baseURL, sameHost } = this.checkImages(input)
+      const model = String(input.model ?? "").trim()
+      if (!model) throw new UserError("Say which model makes the pictures")
+      if (model.length > 300) throw new UserError("That model name is too long")
+      if (typeof input.apiKey === "string" && input.apiKey.trim()) writeFileAtomic(imageKeyFile, input.apiKey.trim(), 0o600)
+      // A key is for the address it was saved with: another one doesn't get it.
+      else if (input.apiKey === "" || !sameHost) fs.rmSync(imageKeyFile, { force: true })
+      state.images = { baseURL, model, hosting: ["self", "remote"].includes(input.hosting) ? input.hosting : "", hasKey: fs.existsSync(imageKeyFile) }
+      save()
+    },
+    imageKey: () => (fs.existsSync(imageKeyFile) ? fs.readFileSync(imageKeyFile, "utf8").trim() : ""),
     ttsKey: () => (fs.existsSync(ttsKeyFile) ? fs.readFileSync(ttsKeyFile, "utf8").trim() : ""),
     remote: (id) => state.remotes.find((r) => r.id === id),
     token(remote) {

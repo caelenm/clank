@@ -7,6 +7,8 @@ import { SessionView } from "./components/session"
 import { SettingsHost } from "./components/settings"
 import { FilesView } from "./components/files"
 import { CoworkView } from "./components/cowork"
+import { AutomationsView } from "./components/automations"
+import { ImagesView } from "./components/images"
 import { AskHost, ConfirmHost } from "./components/ui"
 import { watchRequests } from "./components/assist"
 
@@ -50,6 +52,12 @@ export function App() {
           </Match>
           <Match when={app.route().name === "cowork"}>
             <CoworkView />
+          </Match>
+          <Match when={app.route().name === "images"}>
+            <ImagesView />
+          </Match>
+          <Match when={app.route().name === "automations"}>
+            <AutomationsView />
           </Match>
           <Match when={app.route().name === "new"}>
             <EmptyState />
