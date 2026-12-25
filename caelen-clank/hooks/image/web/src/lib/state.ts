@@ -1,6 +1,7 @@
 // App state: the live opencode data (upstream's Solid data layer fed by the SSE stream), clank's
 // settings, the route, and the choices for the next session (repo, branch, model, effort, mode).
 import { createClientConnection, createData } from "@opencode/client/solid"
+import { isRun } from "./automations"
 import type { ModelInfo, OpenCodeEvent, SessionInfo } from "@opencode/client"
 import { batch, createEffect, createMemo, createRoot, createSignal, on, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -91,12 +92,13 @@ function createApp() {
   })
 
   // ---- route: "/" (new session), "/s/<id>"
-  type Route = { name: "session"; id: string } | { name: "files" } | { name: "cowork" } | { name: "new" }
+  type Route = { name: "session"; id: string } | { name: "files" } | { name: "cowork" } | { name: "automations" } | { name: "new" }
   const parse = (): Route => {
     const m = /^\/s\/([^/]+)/.exec(location.pathname)
     if (m) return { name: "session", id: decodeURIComponent(m[1]) }
     if (location.pathname === "/files") return { name: "files" }
     if (location.pathname === "/cowork") return { name: "cowork" }
+    if (location.pathname === "/automations") return { name: "automations" }
     return { name: "new" }
   }
   const [route, setRoute] = createSignal<Route>(parse())
@@ -188,8 +190,8 @@ function createApp() {
       navigate("/")
     }
   }
-  /** Root sessions of the surface the sidebar shows. */
-  const surfaceRoots = createMemo(() => roots().filter((s) => surfaceOf(s as never) === prefs.surface))
+  /** Root sessions of the surface the sidebar shows. An automation's runs are on its page, except one that waits for you. */
+  const surfaceRoots = createMemo(() => roots().filter((s) => surfaceOf(s as never) === prefs.surface && (!isRun(s.id) || busy().get(s.id) === "waiting")))
 
   // Opening a session shows its surface.
   createEffect(() => {

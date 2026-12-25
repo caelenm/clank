@@ -103,7 +103,7 @@ export function adaptLocalRequest(endpoint, payload) {
 }
 
 /** `usage` (usage.mjs) records the input tokens each model call used. */
-export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, instructions, checkpoints, fromServer, log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
+export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, automations, instructions, checkpoints, fromServer, log = console, fetchImpl = (...a) => globalThis.fetch(...a) }) {
   const server = http.createServer(async (req, res) => {
     const fail = (status, message) => {
       if (!res.headersSent) res.writeHead(status, { "content-type": "text/plain; charset=utf-8" })
@@ -143,6 +143,16 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, i
     const sid = req.headers["x-opencode-session-id"]
     const session = typeof sid === "string" && /^ses_[a-zA-Z0-9_-]{1,128}$/.test(sid) ? sid : undefined
     const llm = r.kind === "llm" && req.method === "POST" && /\/chat\/completions$/.test(r.target.pathname)
+    // A scheduled task's model calls: over its spending limit, none is made (automations.mjs).
+    const parentHeader = req.headers["x-opencode-parent-session-id"]
+    const parent = typeof parentHeader === "string" && /^ses_[a-zA-Z0-9_-]{1,128}$/.test(parentHeader) ? parentHeader : undefined
+    const task = automations && r.kind === "llm" && req.method === "POST" && session && automations.owns({ session, parent }) ? { session, parent, endpoint: r.endpoint } : undefined
+    const refused = task && automations.refuse(task)
+    if (refused) {
+      req.resume()
+      res.writeHead(403, { "content-type": "application/json" })
+      return res.end(JSON.stringify({ error: { message: refused, type: "clank_automation_limit" } }))
+    }
     if (llm && session && checkpoints) res.once("finish", () => checkpoints.schedule(session))
     const hasBody = req.method !== "GET" && req.method !== "HEAD"
     // A model call's request is copied as it goes, so its input can be split up (efficiency.mjs) once the usage is in.
@@ -203,6 +213,16 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, i
     up.headers.forEach((v, k) => {
       if (!HOP.has(k) && k !== "set-cookie" && k !== "content-encoding") out[k] = v
     })
+    // Counted once, when the reply ends or is cut off: what was sent is paid for either way.
+    let sent = Number(req.headers["content-length"]) || 0
+    let taskCounted = !task || up.status >= 300
+    const countTask = (u) => {
+      if (taskCounted) return
+      taskCounted = true
+      const asked = copy?.body()
+      automations.record({ ...task, model: asked?.model, usage: u, size: sent || (asked ? JSON.stringify(asked).length : 0) })
+    }
+    res.once("close", () => countTask(undefined))
     // A redirect must not carry the key to wherever it points: the client sees it as is.
     res.writeHead(up.status, out)
     if (!up.body) return res.end()
@@ -213,6 +233,7 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, i
       const local = endpointHosting(r.endpoint) === "self"
       let firstByte, firstToken
       const counted = meter(kind, (u, model) => {
+        countTask(u)
         const request = u && copy ? copy.body() : undefined
         if (llm && session) instructions?.observe(session, request)
         usage.record({ providerID: r.endpoint.providerID, model, local, usage: u, ...(session && { session, elapsed: Date.now() - started, firstByte, firstToken }), breakdown: request ? inputBreakdown(request, u.input, mcp?.ids?.() ?? []) : undefined })

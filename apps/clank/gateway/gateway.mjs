@@ -46,6 +46,7 @@ import { checkpointWriter } from "./checkpoints.mjs"
 import { instructionIndex } from "./efficiency.mjs"
 import { createSandboxProxy } from "./sandboxproxy.mjs"
 import { createUsage } from "./usage.mjs"
+import { createAutomations } from "./automations.mjs"
 
 const env = process.env
 const PORT = Number(env.PORT ?? 8080)
@@ -176,6 +177,8 @@ const trust = createTrust({
   log,
 })
 trust.render()
+// Scheduled prompts: your approval, and their spending limits (automations.mjs).
+const automations = createAutomations({ stateDir: env.CLANK_STATE_DIR ?? "/state", policyDir: env.CLANK_POLICY_DIR ?? "/policy", workspace: WORKSPACE, settings, request: serverApi.request, usage: tokenUsage, git, trust, log })
 // Requests are created after packs below (they need its catalog).
 let requests
 const packs = createPacks({
@@ -1127,6 +1130,13 @@ route("PUT", /^\/clank\/api\/config\/opencode$/, async (req) => {
 
 route("GET", /^\/clank\/api\/usage$/, () => usage())
 
+route("GET", /^\/clank\/api\/automations$/, () => automations.list())
+route("POST", /^\/clank\/api\/automations$/, async (req) => automations.create(await readJson(req)))
+route("PUT", /^\/clank\/api\/automations\/(aut_\w+)$/, async (req, m) => automations.update(m[1], await readJson(req)))
+route("DELETE", /^\/clank\/api\/automations\/(aut_\w+)$/, (req, m) => automations.remove(m[1]))
+route("GET", /^\/clank\/api\/automations\/(aut_\w+)\/runs$/, (req, m) => automations.runs(m[1]))
+route("POST", /^\/clank\/api\/automations\/(aut_\w+)\/(pause|resume|run|reset)$/, (req, m) => automations[m[2]](m[1]))
+
 const pageViewer = createPageViewer({ workspace: WORKSPACE })
 const listChanged = createChangedFiles({ request: serverApi.request, workspace: WORKSPACE })
 route("GET", /^\/clank\/api\/files$/, async (req, m, url) =>
@@ -1526,7 +1536,7 @@ server.keepAliveTimeout = 65_000
 
 await guard.start()
 if (env.CLANK_SANDBOX_URL !== "")
-  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, mcp, oauth: mcpOAuth, usage: tokenUsage, instructions, checkpoints: checkpointWriter({ request: serverApi.request, branches: dir => git.branches(dir), log }), fromServer: (address) => guard.fromServer(address), log }).start()
+  await createSandboxProxy({ port: Number(env.CLANK_SANDBOX_PORT ?? 8090), settings, mcp, oauth: mcpOAuth, usage: tokenUsage, automations, instructions, checkpoints: checkpointWriter({ request: serverApi.request, branches: dir => git.branches(dir), log }), fromServer: (address) => guard.fromServer(address), log }).start()
 // Installed packs decide which extra registries "Registries only" opens; the server may still be starting.
 ;(async () => {
   for (let i = 0; i < 30; i++) {

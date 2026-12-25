@@ -14,6 +14,7 @@ import { Chips } from "./chips"
 import { micBlocked } from "./voice"
 import { draftMessage, latestTodos, setTaskDraft, taskDraft } from "../lib/tasks"
 import { composerInsert, installedSkills, refreshSkills, skillPrompt } from "../lib/skills"
+import { askTrust } from "../lib/trust"
 
 type Attachment = { name: string; mime: string; dataUrl?: string; path?: string }
 type PaletteItem = { label: string; desc: string; run: () => void | Promise<void> }
@@ -356,27 +357,6 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
     } finally {
       setSending(false)
     }
-  }
-
-  /**
-   * A repo's own opencode config (MCP servers, plugins, rules) only applies once trusted. If this
-   * repo has some that isn't, say exactly what it would run and let the user decide.
-   */
-  async function askTrust(directory: string) {
-    const check = await gateway.trustCheck(directory).catch(() => undefined)
-    if (!check?.needed || !check.hash) return
-    const lines = check.findings.map((f) => `• ${f.name ? `${f.name}: ` : ""}${f.detail}  (${f.file})`)
-    const ok = await confirm({
-      title: check.changed ? "This repo's config changed" : "Trust this repo's config?",
-      body:
-        `${directory.split("/").slice(-2).join("/")} has its own opencode config. If you trust it, it applies to sessions here:\n\n` +
-        lines.slice(0, 20).join("\n") +
-        (lines.length > 20 ? `\n… and ${lines.length - 20} more` : "") +
-        "\n\nMCP servers and plugins run as soon as a session opens, with the agent's access. Without trust the session starts with clank's own config only.",
-      ok: "Trust and start",
-      cancel: "Start without it",
-    })
-    if (ok) await gateway.trust(directory, check.hash).catch((e) => app.toast(errorText(e), true))
   }
 
   /**
