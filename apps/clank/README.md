@@ -88,6 +88,7 @@ browser ─▶ login (Umbrel's, or clank's) ─▶ gateway:8080 ─▶ server:40
 | `web/` | The UI: Solid + Vite on upstream's generated client and Solid data layer (`@opencode/client`, `@opencode/client/solid`) |
 | `gateway/` | Node, no dependencies: proxy, static files, Settings routes, git through the server's shell API, Auto mode, sandbox detection |
 | `egress/` | Squid config and the entrypoint that reloads it when the rules change; `socks/` is clank-socks (Go, standard library only), Squid's way to a SOCKS5 proxy |
+| `server/clank-files.mjs` | What the side panel's editor saves, renames and deletes through, in the agent's container |
 | `server/clank-preview*.mjs` | The Preview tab's dev servers, and the agent's tool for them |
 | `packs/` | Pack manifests (Settings → Packs) and the format |
 | `speech/` | The speech service (`server.py`, stdlib HTTP around sherpa-onnx) and its hash-pinned requirements |
@@ -298,6 +299,33 @@ that), and starts it. Nothing starts by itself.
 - **Limits**: what you type in the preview is typed in the agent's container, so use test accounts.
   The page reaches the internet as the agent does. No sound, file pickers, or date and colour
   pickers; Android apps still go through the `mobile` tool.
+
+## The editor
+
+**Files → All files** in the side panel is the project's folder tree and an editor for it, made of
+published packages: CodeMirror 6 with `@replit/codemirror-vscode-keymap` (VS Code's shortcuts),
+`@uiw/codemirror-theme-vscode`, `@replit/codemirror-minimap`, `@codemirror/language-data` (about 150 languages,
+each loaded when a file needs it) and `@codemirror/merge`. All of it comes from clank, so it works
+with internet off. The first page doesn't load it.
+
+- **Suggestions.** JavaScript and TypeScript get TypeScript's own (`@valtown/codemirror-ts`,
+  `@typescript/vfs`), in a worker: it knows the browser's types, the file, and what it imports from the
+  project, `tsconfig.json`'s `paths` too. It doesn't read `node_modules`, so an installed package has no
+  suggestions, and only syntax errors are marked. HTML, CSS, Python, SQL and a few others have CodeMirror's own.
+  Everything else, JSON too, gets the words in the files you have open. There are no language servers and no AI suggestions.
+- **Saving** (`gateway/editor.mjs`, `server/clank-files.mjs`). The gateway reads the workspace and never
+  writes it. A save goes to `clank-files` in the agent's container, like git does, with the hash of
+  the file as you opened it. If the file is another one by now, it is refused and you see both versions. A
+  very small gap stays between that check and the write. Nothing outside the session's folder can be opened or
+  changed, links included, and neither can `.git`.
+- **Secrets.** A `.env` file, or one with a recognised secret, opens masked and without what a save needs,
+  so masked text can't replace the real one. **Show and edit** opens it as it is.
+- **A trusted repo's opencode settings** changed here ask for your trust again, as after a pull.
+- Files over 2 MB are read-only, over 5 MB they are only offered as a download. An incognito
+  session's files live in the server's memory, so the editor isn't there for them.
+- **Comments.** The blue **+** beside a line (drag for several, or `Ctrl+Alt+C` for the selection), here and
+  in the Changed list's diffs, quotes the lines in the message box with your note, secrets masked.
+- Unsaved changes stay while you look at another tab or session, and the browser asks before you leave the page.
 
 ## Agents, search, CI and the GPU
 
@@ -777,6 +805,7 @@ CI (`.github/workflows/clank.yml`) does all of this on every change.
 | Crash recovery | `test-crash.sh`: opencode killed in the middle of a command and of a multi-file patch; the turn goes on, the patch is finished, no command runs twice, rewind undoes it, a turn from two days ago stays stopped; the patches' own `clank-edit-journal` and `clank-resume` | A power cut on real hardware |
 | Long conversations | `test-trim.sh`: a long chat and a 24-step request kept inside a self-hosted window, the prompt's start unchanged between trims, `context_recall`; `test-summarize.sh`: a remote Code task summarized at its limit and finished without repeating a step, by the chat's own model, by another one and after that one fails, the pause and Continue, and a DeepSeek-style mock that refuses a step sent back without reasoning; `test-budget.sh`: the fixed text of a Code request, by part; `context.test.mjs`, `efficiency.test.mjs`, `usage.test.mjs`; the patches' own `bun test` files (`clank-context-policy`, `clank-summarize`, `clank-output-budget`, `clank-efficiency`) | A real model's summaries, and a real provider's cache and bill |
 | Chat/Code | `e2e-ui.cjs`: chat session in `.chats` with the chat agent, only Model and Effort chips, a shell call refused, separate sidebar lists | |
+| Editor | gateway tests (`tests/editor.test.mjs`, through the real `clank-files`: paths out of the folder, links, `.git`, stale versions, masked files, slow patterns); web tests (line endings, comments, words); `e2e-ui.cjs`: suggestions, saving, both versions after a conflict, secrets, Windows line endings, new files, a phone | A folder shared read-only from the computer; iOS and Android keyboards |
 | Voice | `test-speech.sh`: the speech container's isolation, read-only models, a transcription of `tests/fixtures/hello.wav`, a WAV from TTS that round-trips through STT; `speech_fallback_test.py`: a model the GPU fails (cuBLAS, at load, in the self-check or mid-request) answers on the CPU and stays there; `e2e-ui.cjs`: the speaker icon and Settings → Voice; gateway tests for downloads and checksum mismatches | The real download inside CI's stack (it runs in CI; here the models were checked from the host) and a phone's lock-screen controls |
 | Packs | `test-packs.sh` with fixture packs (install window, shims, lock file, bad checksum, Registries only, doctor, uninstall); `test-official-packs.sh` installs Java, Chromium and the Android SDK for real (CI) | The emulator pack end to end (4 GB and KVM); its emulator binary and libraries were checked |
 | Tools and trust | `test-mcp.sh`: a custom MCP server with a secret, per-agent scoping, a repo's MCP server blocked until trusted and again when its config changes, an import, and the provider policy | The Playwright and mobile catalog entries in a session (Playwright's MCP server was checked against the Chromium pack by hand) |
@@ -812,4 +841,5 @@ committed: the build container has no rasterizer.
 ## License
 
 opencode is MIT-licensed; its license is kept in `LICENSE.opencode` and in every image. clank's
-own code is under the same terms.
+own code is under the same terms. The licences of the packages in the web page are at
+`/third-party-licenses.txt`, written when it is built.

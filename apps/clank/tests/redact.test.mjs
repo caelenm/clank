@@ -55,6 +55,17 @@ test("redact: a private key, a JWT and an AWS key go too", () => {
   assert.equal(redact("AKIAIOSFODNN7EXAMPLE"), "AKIA[redacted]")
 })
 
+test("redact: a long line, or one made to be slow, doesn't hold the gateway up", () => {
+  const n = 1024 * 1024
+  for (const piece of ["a", "aB3+x/Zq9", "a.b-c+", "token", "eyJaaaaaaaa-", "eyJaaaaaaaa.", "-----BEGIN PRIVATE KEY-----", "a://b:", "token=", " --token", "Bearer ", "Authorization:", " "]) {
+    const text = piece.repeat(n / piece.length)
+    const start = performance.now()
+    redact(text)
+    const ms = performance.now() - start
+    assert.ok(ms < 5000, `${piece}: ${Math.round(ms)} ms for 1 MB`)
+  }
+})
+
 test("looksSecret: what a memory is refused for", () => {
   assert.ok(looksSecret(GH))
   assert.ok(looksSecret("password=Xk9vQ2mZ7pL4rT8w"))

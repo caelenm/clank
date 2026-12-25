@@ -58,7 +58,7 @@ const events = {
 // Local preferences
 
 const PREFS_KEY = "clank.prefs.v1"
-type Prefs = { dir?: string; variant?: string; mode: Mode; surface: Surface; collapsed: boolean; chatSearch: boolean; panelTab?: string; panelOpen?: boolean; panelWidth?: number }
+type Prefs = { dir?: string; variant?: string; mode: Mode; surface: Surface; collapsed: boolean; chatSearch: boolean; panelTab?: string; panelOpen?: boolean; panelWidth?: number; allFiles?: boolean }
 function loadPrefs(): Prefs {
   const base: Prefs = { mode: "build", surface: "code", collapsed: false, chatSearch: true }
   try {
