@@ -8,12 +8,14 @@ import { Icon } from "./icons"
 import { Diff } from "./tools"
 import { FilePreview } from "./files"
 import { PreviewTab } from "./preview"
+import { ContextTab } from "./context"
 
-export type PanelTab = "browser" | "files" | "terminal"
+export type PanelTab = "browser" | "files" | "terminal" | "context"
 const TABS: { id: PanelTab; label: string; icon: string }[] = [
   { id: "browser", label: "Preview", icon: "globe" },
   { id: "files", label: "Files", icon: "file" },
   { id: "terminal", label: "Terminal", icon: "terminal" },
+  { id: "context", label: "Context", icon: "chart" },
 ]
 
 const KIND: [RegExp, "pdf" | "image" | "video" | "audio" | "html" | "text"][] = [
@@ -114,10 +116,14 @@ function TerminalTab(props: { items: Activity[] }) {
   )
 }
 
+/** Opens the side panel's Context tab from elsewhere (the ring in the top bar). Counts up, so asking again works. */
+export const [contextAsked, askContext] = createSignal(0)
+let seen = 0 // the last ask the panel acted on: it may open because of one
+
 export function ActivityPanel(props: { sessionID: string; onClose: () => void }) {
   const items = useActivity(() => props.sessionID)
   const [tab, setTab] = createSignal<PanelTab>((app.prefs.panelTab as PanelTab) ?? "terminal")
-  const [follow, setFollow] = createSignal(true)
+  const [follow, setFollow] = createSignal(app.prefs.panelTab !== "context")
   const dir = () => {
     const s = app.data.session.get(props.sessionID)
     const d = s?.location.directory
@@ -149,15 +155,16 @@ export function ActivityPanel(props: { sessionID: string; onClose: () => void })
     setFollow(false)
     app.setPrefs({ panelTab: t })
   }
+  createEffect(on(contextAsked, (n) => n > seen && ((seen = n), choose("context"))))
   return (
-    <aside class="activity-panel" aria-label="Preview, files and terminal" ref={panel} style={app.prefs.panelWidth ? { "--panel-w": `${app.prefs.panelWidth}px` } : {}}>
+    <aside class="activity-panel" aria-label="Preview, files, terminal and context" ref={panel} style={app.prefs.panelWidth ? { "--panel-w": `${app.prefs.panelWidth}px` } : {}}>
       <div class="ap-resize" title="Drag to resize; double-click to reset" onPointerDown={resize} onDblClick={() => app.setPrefs({ panelWidth: undefined })} />
       <div class="ap-head">
         <div class="seg" role="tablist">
           <For each={TABS}>
             {(t) => (
-              <button role="tab" class={tab() === t.id ? "on" : ""} aria-selected={tab() === t.id} onClick={() => choose(t.id)}>
-                <Icon name={t.icon} size={14} /> {t.label}
+              <button role="tab" class={tab() === t.id ? "on" : ""} aria-selected={tab() === t.id} aria-label={t.label} title={t.label} onClick={() => choose(t.id)}>
+                <Icon name={t.icon} size={14} /> <span class="ap-label">{t.label}</span>
               </button>
             )}
           </For>
@@ -173,6 +180,7 @@ export function ActivityPanel(props: { sessionID: string; onClose: () => void })
           <Match when={tab() === "browser"}><PreviewTab dir={dir()} active={tab() === "browser"} agentUsed={items().some((a) => a.kind === "browser")} onUse={() => setFollow(false)} /></Match>
           <Match when={tab() === "files"}><FilesTab items={items()} follow={follow()} onPick={() => setFollow(false)} /></Match>
           <Match when={tab() === "terminal"}><TerminalTab items={items()} /></Match>
+          <Match when={tab() === "context"}><ContextTab sessionID={props.sessionID} /></Match>
         </Switch>
       </div>
     </aside>
