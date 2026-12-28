@@ -1,5 +1,5 @@
 diff --git a/packages/core/src/plugin/context-trim.ts b/packages/core/src/plugin/context-trim.ts
-index 5c1a2185a0db84732c78caed860b9832181305e3..2f19809b69bb6273cca3699e20e311d77b36e76c 100644
+index 50ed2b44fd09e6b6082a111522d24f2e2be86017..32860efaeb4e3b434bf81b0a6e8e424c2b3c0c07 100644
 --- a/packages/core/src/plugin/context-trim.ts
 +++ b/packages/core/src/plugin/context-trim.ts
 @@ -18,6 +18,7 @@ import { define, type Context } from "@opencode/plugin/effect/plugin"
@@ -10,7 +10,7 @@ index 5c1a2185a0db84732c78caed860b9832181305e3..2f19809b69bb6273cca3699e20e311d7
  import { ContextTrim } from "../session/context-trim.js"
  import { Efficiency } from "../session/efficiency.js"
  import { SessionSearch } from "../session/search.js"
-@@ -136,6 +137,8 @@ export const Plugin = define({
+@@ -138,6 +139,8 @@ export const Plugin = define({
          if (!trims(providerID, s)) {
            const replayed = replay(event.messages)
            if (replayed) event.messages.splice(0, event.messages.length, ...replayed)
@@ -19,7 +19,7 @@ index 5c1a2185a0db84732c78caed860b9832181305e3..2f19809b69bb6273cca3699e20e311d7
            return
          }
          const overhead =
-@@ -160,9 +163,9 @@ export const Plugin = define({
+@@ -162,9 +165,9 @@ export const Plugin = define({
          if (ContextTrim.isOverfull(out.size * ratio, size)) ContextTrim.overfull.add(event.sessionID)
          else ContextTrim.overfull.delete(event.sessionID)
          const replayed = replay(out.trimmed ? out.messages : event.messages)
@@ -124,7 +124,7 @@ index 0000000000000000000000000000000000000000..299db6c6ebdd37bb51dc767a4d80c6d3
 +  return part.chars > 0 && carried < part.chars ? Math.round((part.tokens * carried) / part.chars) : part.tokens
 +}
 diff --git a/packages/core/src/session/context-usage.ts b/packages/core/src/session/context-usage.ts
-index 25f1a204f823d7f2ec5ba078bd95da8735c0ff65..24de86529a57a1aa7672092e00ce0d3933689b4e 100644
+index 25f1a204f823d7f2ec5ba078bd95da8735c0ff65..eae7bcfc56b4179f90c043197809d780901af680 100644
 --- a/packages/core/src/session/context-usage.ts
 +++ b/packages/core/src/session/context-usage.ts
 @@ -32,9 +32,12 @@ import {
@@ -208,7 +208,7 @@ index 25f1a204f823d7f2ec5ba078bd95da8735c0ff65..24de86529a57a1aa7672092e00ce0d39
 +    prompt.system.push({
 +      wire: `system[${prompt.system.length}]`,
 +      source: "clank/request",
-+      label: "Clank's notes on saving steps",
++      label: "Clank's notes to the agent",
 +      category: "baseline",
 +      chars: extra,
 +      tokens: estimateTokens(extra),

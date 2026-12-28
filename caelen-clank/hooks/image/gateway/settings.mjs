@@ -121,6 +121,9 @@ export function parseUrl(text) {
 /** The same URL, ignoring a trailing slash. */
 export const sameUrl = (a, b) => Boolean(a && b && a.href.replace(/\/+$/, "") === b.href.replace(/\/+$/, ""))
 
+/** How clank names itself to model endpoints, in every request. */
+export const USER_AGENT = "clank"
+
 /**
  * Headers for a call to the model endpoint. The saved key and headers go only to the saved
  * endpoint: testing another URL (Settings, before saving) uses only what was typed with it, so
@@ -129,9 +132,11 @@ export const sameUrl = (a, b) => Boolean(a && b && a.href.replace(/\/+$/, "") ==
 export function endpointHeaders(input = {}, saved = { headers: {}, apiKey: "" }, sameEndpoint = true) {
   const typed = typeof input.apiKey === "string" && input.apiKey ? input.apiKey : ""
   const key = typed || (sameEndpoint ? saved.apiKey : "")
+  const extra = input.headers ?? (sameEndpoint ? saved.headers : undefined) ?? {}
   return {
     "content-type": "application/json",
-    ...(input.headers ?? (sameEndpoint ? saved.headers : undefined) ?? {}),
+    ...(Object.keys(extra).some((k) => k.toLowerCase() === "user-agent") ? {} : { "user-agent": USER_AGENT }),
+    ...extra,
     ...(key ? { authorization: `Bearer ${key}` } : {}),
   }
 }
