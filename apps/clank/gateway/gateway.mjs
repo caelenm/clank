@@ -24,6 +24,7 @@ import { createChangedFiles, createPageViewer, listShared, serveFile, writeZip, 
 import { createSpeechClient, createSpeechModels, speechInstalled } from "./speech.mjs"
 import { createPacks } from "./packs.mjs"
 import { createPreview } from "./preview.mjs"
+import { createSessions } from "./sessions.mjs"
 import { createStorage } from "./storage.mjs"
 import { runDoctor } from "./doctor.mjs"
 import { createMcp, MCP_CATALOG } from "./mcp.mjs"
@@ -222,6 +223,8 @@ const storage = createStorage({
   },
   log,
 })
+// Settings → Internet & sandbox → Chats: every chat, every Code session, or both.
+const sessions = createSessions({ request: serverApi.request, worktreeRemove: (dir) => git.worktreeRemove(dir), workspace: WORKSPACE, log })
 // Incognito sessions: in the server's RAM, deleted when left, only their cost kept for Usage.
 const incognito = createIncognito({ stateDir: env.CLANK_STATE_DIR ?? "/state", request: serverApi.request, shell: serverApi.shell, log })
 const sweepIncognito = (all = false) => void incognito.sweep({ all }).catch((e) => log.warn(`incognito sweep: ${e?.message ?? e}`))
@@ -1005,6 +1008,14 @@ route("GET", /^\/clank\/api\/storage$/, () => storage.list())
 route("POST", /^\/clank\/api\/storage\/delete$/, async (req) => {
   const body = await readJson(req)
   return storage.remove({ ids: Array.isArray(body.ids) ? body.ids.map(String) : [], all: body.all === true })
+})
+
+// Every chat, every Code session, or both; what kind has to be said.
+route("GET", /^\/clank\/api\/chats$/, () => sessions.count())
+route("POST", /^\/clank\/api\/chats\/delete$/, async (req) => {
+  const result = await sessions.removeAll((await readJson(req)).kind)
+  trust.render()
+  return result
 })
 
 route("GET", /^\/clank\/api\/remotes$/, () => publicSettings().remotes)

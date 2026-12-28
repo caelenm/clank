@@ -295,6 +295,16 @@ export type StorageObject = {
   warn?: boolean
 }
 export type StorageList = { objects: StorageObject[]; total: number }
+/** Settings → Chats: how many there are, and what deleting them did (gateway/sessions.mjs). */
+export type ChatKind = "chat" | "code" | "all"
+export type ChatCount = { chat: number; code: number }
+export type ChatRemoval = {
+  deleted: string[]
+  failed: { id: string; error: string }[]
+  /** Worktrees left where they are, because of what is in them. */
+  kept: { name: string; reason: string }[]
+  left: ChatCount
+}
 export type StorageRemoval = StorageList & {
   removed: { id: string; size: number }[]
   queued: { id: string; size: number }[]
@@ -522,6 +532,8 @@ export const gateway = {
   speechModels: () => call<SpeechModels>("GET", "/speech/models"),
   downloadSpeechModel: (id: string) => call<{ models: SpeechModel[] }>("POST", `/speech/models/${id}/download`),
   removeSpeechModel: (id: string) => call<{ models: SpeechModel[] }>("DELETE", `/speech/models/${id}`),
+  chatCount: () => call<ChatCount>("GET", "/chats"),
+  deleteChats: (kind: ChatKind) => call<ChatRemoval>("POST", "/chats/delete", { kind }),
   storage: () => call<StorageList>("GET", "/storage"),
   deleteStorage: (o: { ids?: string[]; all?: boolean }) => call<StorageRemoval>("POST", "/storage/delete", o),
   /** The text, and the model that heard it (undefined when the audio was too short). */

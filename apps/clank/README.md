@@ -614,7 +614,15 @@ In every mode, hosts that you didn't type into Settings (ones the agent asked fo
 allowed, or a pack keeps) reach public addresses only: a name that resolves to a LAN or Docker
 address is refused, so allowing `docs.example.dev` can't open your router.
 
-**Storage**, at the bottom of Settings → Internet & sandbox, is what is on clank's disk and can
+**Chats**, near the bottom of Settings → Internet & sandbox, deletes every chat, every Code session,
+or both (`gateway/sessions.mjs`; one at a time is in the sidebar, in a chat's own menu). A reply
+being written is stopped, and archived ones and subagents go too. A session's worktree goes when nothing in it
+would be lost, otherwise it stays and Storage lists it. The chats' cost leaves Usage with them.
+Automations' runs stay (they go with their automation), and so do repos, files, attachments and
+memories. `before-upgrade.db`, the copy kept from before the last opencode upgrade (docs/recovery.md),
+is not touched, so it still holds the chats from before that.
+
+**Storage**, below it, is what is on clank's disk and can
 go, biggest first: the git repos cloned into `/workspace` (flagged when they hold work that isn't
 committed or pushed), the files in `shared/`, chat uploads and chat files (the folders stay,
 emptied), the tools' caches in `~/.cache` and the home folder (`~/.npm`, `~/.m2`, `~/.gradle`…),
@@ -861,6 +869,7 @@ CI (`.github/workflows/clank.yml`) does all of this on every change.
 | Tools and trust | `test-mcp.sh`: a custom MCP server with a secret, per-agent scoping, a repo's MCP server blocked until trusted and again when its config changes, an import, and the provider policy | The Playwright and mobile catalog entries in a session (Playwright's MCP server was checked against the Chromium pack by hand) |
 | Agent requests | `test-assist.sh`: env_status, pack and egress requests answered from cards, bad request files dropped, detection, mise, Prepare for offline | mise installing a real language version (needs GitHub and nodejs.org) |
 | Memories | gateway tests (validation, secrets, cap, request files); `test-sandbox.sh` (read-only for the agent); `e2e-ui.cjs` (Memory saved row, Undo, the system prompt with and without memories) | |
+| Deleting all chats | gateway tests (`tests/sessions.test.mjs`: chats, Code sessions or both, what stays, worktrees kept with their work, a request that doesn't say what); `e2e-ui.cjs` section 15 | A chat history of thousands |
 | Storage | gateway tests (`tests/storage.test.mjs`: what is listed and what never is, crafted ids, a symlink out of the cache, packs through `clank-pack`, delete all leaving user data alone); `e2e-ui.cjs`: the section, its objects and the red bin | Deleting inside CI's stack, where the packs the next steps use would go too |
 | Display | `test-display.sh` with an image built with `GUI_TEST=true` (skips otherwise) | |
 

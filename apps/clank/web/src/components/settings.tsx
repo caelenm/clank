@@ -10,6 +10,7 @@ import { confirm, Modal, Switch } from "./ui"
 import { VoicePage } from "./voice"
 import { ImagesPage } from "./images"
 import { DoctorPage, PacksPage } from "./packs"
+import { ChatsSection } from "./chats"
 import { StorageSection } from "./storage"
 import { ToolsPage } from "./mcp"
 import { PersonalizationPage } from "./personalization"
@@ -1054,6 +1055,7 @@ function InternetPage() {
           </For>
         </ul>
       </div>
+      <ChatsSection />
       <StorageSection />
       <ContainerCard />
     </>

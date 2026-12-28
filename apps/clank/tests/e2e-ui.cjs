@@ -640,6 +640,40 @@ const shell = (command) => tool(`return await tools.shell({command: ${JSON.strin
     sh("rm -rf /workspace/images")
   }
 
+  // Last: nothing of the sections above is left after it.
+  console.log("15. Delete all chats")
+  {
+    const left = async () => (await api("GET", "/api/session?limit=200&parentID=null")).data.map((s) => s.id).filter((id) => !id.startsWith("ses_aut_"))
+    const make = async (surface, directory) => (await api("POST", "/api/session", { location: { directory }, metadata: { clankSurface: surface } })).data.id
+    await make("chat", "/workspace/.chats")
+    const work = await api("POST", "/clank/api/git/worktree", { dir: "/workspace/local/fixme", name: "has-work" })
+    const clean = await api("POST", "/clank/api/git/worktree", { dir: "/workspace/local/fixme", name: "no-work" })
+    sh(`echo mine > ${work.dir}/mine.txt`)
+    const open = await make("code", work.dir)
+    await make("code", clean.dir)
+    const n = (await left()).length
+    await page.goto(`${PAGE}/s/${open}`)
+    await page.locator(".sb-footer .icon-btn[title=Settings]").click()
+    await page.locator(".modal-nav button", { hasText: "Internet & sandbox" }).click()
+    const chats = page.locator(".card", { hasText: "To delete just one" })
+    await chats.locator("button", { hasText: "Delete all chats" }).click({ timeout: 15000 })
+    const ask = page.locator(".modal.small")
+    check(/can't be brought back/.test(await ask.innerText()), "it says what goes before it does anything")
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-23-delete-chats.png` })
+    await ask.locator(".btn", { hasText: "Cancel" }).click()
+    check((await left()).length === n && n >= 3, `Cancel deletes nothing (${n} there)`)
+    await chats.locator("button", { hasText: "Delete chats" }).click()
+    await ask.locator(".btn.danger").click()
+    await page.getByText(/^Deleted \d+/).first().waitFor({ timeout: 60000 }).catch(() => {})
+    check((await api("GET", "/clank/api/chats")).chat === 0 && (await left()).includes(open), "Delete chats leaves the Code sessions")
+    await chats.locator("button", { hasText: "Delete all chats" }).click()
+    await ask.locator(".btn.danger").click()
+    await chats.getByText("You have no chats.").waitFor({ timeout: 60000 }).catch(() => {})
+    check((await left()).length === 0 && (await page.locator(".session-row").count()) === 0, "Delete all chats empties the sidebar")
+    check(!page.url().includes(open), "and leaves the chat that was open")
+    check(sh(`cat ${work.dir}/mine.txt; [ -e ${clean.dir} ] || echo gone`).trim() === "mine\ngone", "a worktree with unsaved work stays; a clean one goes")
+  }
+
   check(errors.length === 0, `no page errors${errors.length ? ": " + errors.join("; ") : ""}`)
   await browser.close()
   console.log(failures ? `\n${failures} check(s) failed.` : "\nAll UI checks passed.")
