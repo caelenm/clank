@@ -171,7 +171,7 @@ function Invoke-Request($req) {
     $view = @{
       mem = $(if ($current["CLANK_MEM_LIMIT"]) { $current["CLANK_MEM_LIMIT"] } else { "4g" })
       cpus = $(if ($current["CLANK_CPUS"]) { $current["CLANK_CPUS"] } else { "2" })
-      pids = $(if ($current["CLANK_PIDS_LIMIT"]) { $current["CLANK_PIDS_LIMIT"] } else { "512" })
+      pids = $(if ($current["CLANK_PIDS_LIMIT"]) { $current["CLANK_PIDS_LIMIT"] } else { "2048" })
       max = @{ memGB = $memGB; cpus = $cpuCount }
     }
     if ($req.Method -eq "GET") { return 200, $view }

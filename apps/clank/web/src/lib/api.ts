@@ -295,6 +295,15 @@ export type StorageObject = {
   warn?: boolean
 }
 export type StorageList = { objects: StorageObject[]; total: number }
+/** The agent's container: processes and threads in use, and what chats left running (gateway/procs.mjs). */
+export type Processes = {
+  /** Whether the server says: an older one doesn't. */
+  known: boolean
+  used?: number
+  max?: number
+  nearly?: boolean
+  leftovers: { session: string; processes: number; threads: number; names: string[] }[]
+}
 /** Settings → Chats: how many there are, and what deleting them did (gateway/sessions.mjs). */
 export type ChatKind = "chat" | "code" | "all"
 export type ChatCount = { chat: number; code: number }
@@ -479,7 +488,8 @@ export const gateway = {
   clearMemories: () => call<Memories>("DELETE", "/memories"),
   setPersonalization: (p: Partial<NonNullable<Settings["personalization"]>>) => call<Memories & { settings: Settings }>("PUT", "/personalization", p),
   display: () => call<{ running: boolean }>("GET", "/display"),
-  preview: (dir: string) => call<Preview>("GET", `/preview?dir=${encodeURIComponent(dir)}`),
+  /** With a limit: it is asked every second or so, and one that hangs would hold up the rest. */
+  preview: (dir: string) => call<Preview>("GET", `/preview?dir=${encodeURIComponent(dir)}`, undefined, AbortSignal.timeout(20_000)),
   previewLogs: (id: string) => call<{ server: PreviewServer; log: string }>("GET", `/preview/logs?id=${encodeURIComponent(id)}`),
   previewSetup: (needs: string[]) => call<{ installing: string[] }>("POST", "/preview/setup", { needs }),
   previewInstall: (dir: string, name: string) => call<{ installing: boolean }>("POST", "/preview/install", { dir, name }),
@@ -532,6 +542,8 @@ export const gateway = {
   speechModels: () => call<SpeechModels>("GET", "/speech/models"),
   downloadSpeechModel: (id: string) => call<{ models: SpeechModel[] }>("POST", `/speech/models/${id}/download`),
   removeSpeechModel: (id: string) => call<{ models: SpeechModel[] }>("DELETE", `/speech/models/${id}`),
+  processes: () => call<Processes>("GET", "/processes"),
+  clearLeftovers: () => call<{ cleared: number }>("POST", "/processes/clear", {}),
   chatCount: () => call<ChatCount>("GET", "/chats"),
   deleteChats: (kind: ChatKind) => call<ChatRemoval>("POST", "/chats/delete", { kind }),
   storage: () => call<StorageList>("GET", "/storage"),

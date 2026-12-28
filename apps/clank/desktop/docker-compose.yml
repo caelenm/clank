@@ -134,7 +134,7 @@ services:
       CLANK_SPEECH_URL: http://clank-speech:8000
       CLANK_MEM_LIMIT: ${CLANK_MEM_LIMIT:-4g}
       CLANK_CPUS: "${CLANK_CPUS:-2}"
-      CLANK_PIDS_LIMIT: "${CLANK_PIDS_LIMIT:-512}"
+      CLANK_PIDS_LIMIT: "${CLANK_PIDS_LIMIT:-2048}"
     volumes:
       - config:/config
       - gateway:/state
@@ -188,7 +188,7 @@ services:
       - packages:/opt/packages
       - memory:/etc/clank-memory:ro
       - policy:/etc/clank-policy:ro
-    pids_limit: ${CLANK_PIDS_LIMIT:-512}
+    pids_limit: ${CLANK_PIDS_LIMIT:-2048}
     # /tmp allows running programs: build tools and test runners compile and run there.
     tmpfs: ["/tmp:exec"]
     mem_limit: ${CLANK_MEM_LIMIT:-4g}

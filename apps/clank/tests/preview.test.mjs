@@ -124,6 +124,20 @@ test("the gateway: quotes what it passes on, and installs only what is missing",
   await assert.rejects(failing.start({ dir: "/workspace/a/b", name: "dev" }), /Port 1 is in use/)
 })
 
+test("stopping a server that is gone is done, not an error; one that never got to run has ended", { skip: process.platform === "win32" }, () => {
+  const run = fs.mkdtempSync(path.join(os.tmpdir(), "clank-preview-run-"))
+  const dir = project({ "index.html": "x" })
+  const cli = (command, arg) => JSON.parse(spawnSync(process.execPath, [fileURLToPath(new URL("../server/clank-preview.mjs", import.meta.url)), command, JSON.stringify(arg)], { encoding: "utf8", env: { ...process.env, CLANK_PREVIEW_DIR: run } }).stdout)
+  const state = (id, ago) => fs.writeFileSync(path.join(run, `${id}.json`), JSON.stringify({ id, dir, name: "static", base: "x", command: "x", status: "starting", started: Date.now() - ago }))
+  // The container restarted: the page still shows a server the list no longer has.
+  assert.deepEqual(cli("stop", { id: "0123abcd" }), { stopped: "0123abcd" })
+  state("aaaaaaaa", 60_000)
+  state("bbbbbbbb", 1_000)
+  assert.deepEqual(cli("status", { dir }).servers.map((s) => [s.id, s.status]).sort(), [["aaaaaaaa", "exited"], ["bbbbbbbb", "starting"]])
+  assert.deepEqual(cli("stop", { id: "aaaaaaaa" }), { stopped: "aaaaaaaa" })
+  assert.deepEqual(cli("status", { dir }).servers.map((s) => s.id), ["bbbbbbbb"])
+})
+
 test("addresses: ports and paths are the project's, and only web pages open", () => {
   assert.equal(addressUrl("5173"), "http://localhost:5173/")
   assert.equal(addressUrl(":3000/a?b"), "http://localhost:3000/a?b")

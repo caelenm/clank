@@ -130,13 +130,14 @@ export function createIncognito({ stateDir, request, shell, log = console, now =
       await end(s.id, sessions).catch((e) => log.warn?.(`incognito: ${s.id}: ${e.message}`))
       ended++
     }
+    // Not on the timer: a command in the server opens the workspace's tools, which then would never close as idle.
+    if (!all) return { ended }
     // Folders whose session is gone (the gateway restarted between start and the first message).
-    const keep = new Set(live.filter((s) => all || now() - (s.time?.updated ?? 0) < IDLE_MS).map((s) => incognitoDir(s.location?.directory)).filter(Boolean))
+    const keep = new Set(live.map((s) => incognitoDir(s.location?.directory)).filter(Boolean))
     const r = await shell("/workspace", `ls -1 ${INCOGNITO_ROOT} 2>/dev/null || true`).catch(() => ({ output: "" }))
     for (const name of r.output.split("\n").map((x) => x.trim())) {
       const dir = incognitoDir(path.posix.join(INCOGNITO_ROOT, name))
-      // A folder younger than IDLE_MS may belong to a session that is being created right now.
-      if (dir && !keep.has(dir) && all) await shell("/workspace", `rm -rf '${dir}'`).catch(() => {})
+      if (dir && !keep.has(dir)) await shell("/workspace", `rm -rf '${dir}'`).catch(() => {})
     }
     return { ended }
   }
