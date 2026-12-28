@@ -65,7 +65,20 @@ test("no cost data shows token counts", () => {
 
 test("tool labels", () => {
   expect(toolLabel("shell", { command: "npm test\nmore" })).toEqual({ verb: "Bash", target: "npm test", kind: "shell" })
-  expect(toolLabel("read", { path: "src/app.ts" }).verb).toBe("Read")
+  expect(toolLabel("read", { path: "src/app.ts" })).toEqual({ verb: "Read", target: "src/app.ts", kind: "read" })
+  const read = (o: object) => toolLabel("read", { path: "a.ts", ...o }).target
+  expect([read({ offset: 1360, limit: 160 }), read({ limit: 50 }), read({ offset: 90 }), read({ offset: -20 }), read({ offset: 1 })]).toEqual([
+    "a.ts, lines 1360–1519",
+    "a.ts, first 50 lines",
+    "a.ts, from line 90",
+    "a.ts, last 20 lines",
+    "a.ts",
+  ])
+  const bash = (command: string) => toolLabel("shell", { command }).target
+  expect(bash("cd /tmp && cat > t1.mjs <<'EOF'\nimport x\nx()\nEOF\n\nnode t1.mjs\n")).toBe("cat > t1.mjs (2 lines), then node t1.mjs")
+  expect(bash("cat <<EOF >> notes.txt\none\nEOF")).toBe("cat > notes.txt (1 line)")
+  expect(bash("cat > cut.txt <<'EOF'\na\nb")).toBe("cat > cut.txt (2 lines)")
+  expect(bash("cat a.txt | grep b")).toBe("cat a.txt | grep b")
   expect(toolLabel("opencode.worktree_create", { name: "x" }).verb).toBe("Worktree create")
 })
 

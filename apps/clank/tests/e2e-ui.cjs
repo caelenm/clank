@@ -216,6 +216,22 @@ const shell = (command) => tool(`return await tools.shell({command: ${JSON.strin
   check(phoneMode && phoneMode.x >= 0 && phoneMode.x + phoneMode.width <= 390, `phone: Build/Plan/Auto stays on screen (${phoneMode ? Math.round(phoneMode.x) : "?"}px)`)
   if (SHOTS) await p3.screenshot({ path: `${SHOTS}/e2e-7-phone.png` })
 
+  // Someone new to this browser: the repos on the start page are offered, none is picked.
+  {
+    const fresh = await browser.newContext({ viewport: { width: 1200, height: 800 } })
+    const first = await fresh.newPage()
+    await first.goto(PAGE)
+    await first.locator(".env-row", { hasText: "fixme" }).waitFor({ timeout: 15000 })
+    if (!(await first.locator(".composer textarea").isVisible().catch(() => false))) await first.locator("[role=tab][title=Code]").click()
+    await first.locator(".composer textarea").fill("where am I")
+    await first.keyboard.press("Enter")
+    const where = first.locator(".modal.small", { hasText: "Where should this session work?" })
+    check(await where.waitFor({ timeout: 10000 }).then(() => true, () => false) && /fixme/.test(await where.innerText()), "without a repo picked, it asks where to work")
+    await where.locator(".btn", { hasText: "Cancel" }).click()
+    check((await first.locator(".composer textarea").inputValue()) === "where am I" && !/\/s\//.test(first.url()), "and closing that sends nothing")
+    await fresh.close()
+  }
+
   console.log("7. Chat")
   // Chat has its own default model; Code keeps opencode's (mock-priced, from the setup).
   await api("PUT", "/clank/api/endpoint", { chatModel: "mock-free" })

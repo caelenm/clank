@@ -5,6 +5,7 @@ import { createMemo, createSignal, For, Match, onMount, Show, Switch } from "sol
 import { clip, parsePatch, toolLabel } from "../lib/format"
 import { hitLimit } from "../lib/process-limit"
 import { redact } from "../lib/redact"
+import { pairDiffs } from "../lib/tool-diffs"
 import { Icon } from "./icons"
 import { SharedFileCard } from "./files"
 import { app, errorText } from "../lib/state"
@@ -279,13 +280,9 @@ function ExecuteBlock(props: { part: ToolPart }) {
   const code = () =>
     state().status === "streaming" ? (state() as { input: string }).input : String((state() as { input: { code?: string } }).input?.code ?? "")
   const output = () => pretty(outputText(state()))
-  const fileFor = (call: Call) => {
-    const p = String(call.input?.path ?? call.input?.filePath ?? "")
-    return files().find((f) => p && (f.file === p || p.endsWith("/" + f.file) || f.file.endsWith("/" + p) || p.endsWith(f.file)))
-  }
+  const changes = createMemo(() => pairDiffs(calls(), files()))
   // Which of the script's commands it was isn't known, only that what came back isn't to be trusted.
   const failed = () => state().status === "error" || hitLimit(output())
-  const unmatched = () => files().filter((f) => !calls().some((c) => fileFor(c) === f))
   const finished = () => state().status === "completed" || state().status === "error"
 
   return (
@@ -306,7 +303,7 @@ function ExecuteBlock(props: { part: ToolPart }) {
       <For each={calls()}>
         {(call, i) => {
           const label = () => toolLabel(call.tool, call.input)
-          const diff = () => fileFor(call)
+          const diffs = () => changes().of[i()] ?? []
           const last = () => i() === calls().length - 1
           const status = () => (call.status === "completed" ? (last() && failed() ? "error" : "completed") : call.status)
           return (
@@ -314,11 +311,11 @@ function ExecuteBlock(props: { part: ToolPart }) {
               verb={label().verb}
               target={label().target}
               status={status()}
-              stat={diff() ? { add: diff()!.additions, del: diff()!.deletions } : undefined}
+              stat={diffs().length ? { add: diffs().reduce((n, d) => n + d.additions, 0), del: diffs().reduce((n, d) => n + d.deletions, 0) } : undefined}
             >
-              <Show when={diff()} fallback={<><div class="tool-label">Input</div><Clipped text={inputText(call.tool, call.input)} /></>}>
-                {(d) => <Diff diff={d()} />}
-              </Show>
+              <For each={diffs()} fallback={<><div class="tool-label">Input</div><Clipped text={inputText(call.tool, call.input)} /></>}>
+                {(d) => <Diff diff={d} />}
+              </For>
               <Show when={last() && finished() && output()}>
                 <div class="tool-label">{state().status === "error" ? "Error" : calls().length > 1 ? "Script output" : "Output"}</div>
                 <Clipped text={output()} />
@@ -333,7 +330,7 @@ function ExecuteBlock(props: { part: ToolPart }) {
           )
         }}
       </For>
-      <For each={unmatched()}>
+      <For each={changes().rest}>
         {(d) => (
           <Row verb="Edit" target={d.file} status="completed" stat={{ add: d.additions, del: d.deletions }}>
             <Diff diff={d} />

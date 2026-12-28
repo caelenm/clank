@@ -12,6 +12,7 @@ import fs from "node:fs"
 import net from "node:net"
 import path from "node:path"
 import { randomBytes } from "node:crypto"
+import { isNanoGPT } from "./modelinfo.mjs"
 import { inCidr } from "./netguard.mjs"
 import { redact } from "./redact.mjs"
 import { sq } from "./server-api.mjs"
@@ -68,12 +69,19 @@ export function requestFor({ baseURL, model, prompt, n, shape, references = [], 
   return { path: "/images/edits", form }
 }
 
-/** Dollars, when the endpoint says: OpenRouter's usage.cost, xAI's ticks, LiteLLM's header. */
+/** An address one folder off is a page of the service's website, which says nothing about models: say that instead. */
+function aWebPage(baseURL, res, text) {
+  if (!/^\s*<(!doctype|html)/i.test(text)) return
+  const { host, hostname } = new URL(baseURL)
+  throw new UserError(`${host} answered with a web page, not an image API (${res.status}). Check the address in Settings → Images: it usually ends in /v1${isNanoGPT(hostname) ? ", for NanoGPT https://nano-gpt.com/api/v1" : ""}.`, 502)
+}
+
+/** Dollars, when the endpoint says: OpenRouter's usage.cost, xAI's ticks, LiteLLM's header, NanoGPT's cost. */
 export function reportedCost(json, headers) {
   const u = json?.usage ?? {}
   const ticks = Number(u.cost_in_usd_ticks)
   const header = headers?.get?.("x-litellm-response-cost")
-  for (const v of [u.cost, u.cost_in_usd_ticks !== undefined ? ticks / 1e10 : undefined, header ? Number(header) : undefined]) if (Number.isFinite(v) && v >= 0) return v
+  for (const v of [u.cost, u.cost_in_usd_ticks !== undefined ? ticks / 1e10 : undefined, header ? Number(header) : undefined, json?.cost]) if (Number.isFinite(v) && v >= 0) return v
   return undefined
 }
 
@@ -166,6 +174,7 @@ export function createImages({ stateDir, workspace, settings, upload, shell, log
     // A host that doesn't know the field refuses the request before making anything.
     if (out.res.status === 400 && /response_format/.test(out.text)) out = await send(false)
     const { res, json, text } = out
+    if (!json) aWebPage(c.baseURL, res, text)
     if (!res.ok) {
       const said = json?.error?.message ?? (typeof json?.error === "string" ? json.error : json?.message) ?? text.slice(0, 200)
       if (res.status === 404) throw new UserError(`${host} has no image API at this address, or no model called ${c.model} (404: ${redact(String(said)).slice(0, 200)})`, 502)
@@ -317,10 +326,18 @@ export function createImages({ stateDir, workspace, settings, upload, shell, log
     // The saved key only for the saved address.
     const key = typeof apiKey === "string" && apiKey ? apiKey : c.sameHost ? settings.imageKey() : ""
     const host = new URL(c.baseURL).host
-    const res = await fetchImpl(`${c.baseURL}/models${hostIs(c.baseURL, "openrouter.ai") ? "?output_modalities=image" : ""}`, { headers: key ? { authorization: `Bearer ${key}` } : {}, redirect: "error", signal: AbortSignal.timeout(20_000) }).catch((e) => {
+    // NanoGPT lists its image models apart from the others.
+    const list = isNanoGPT(new URL(c.baseURL).hostname) ? "/image-models" : hostIs(c.baseURL, "openrouter.ai") ? "/models?output_modalities=image" : "/models"
+    const res = await fetchImpl(`${c.baseURL}${list}`, { headers: key ? { authorization: `Bearer ${key}` } : {}, redirect: "error", signal: AbortSignal.timeout(20_000) }).catch((e) => {
       throw reach(host, e)
     })
-    const json = await res.json().catch(() => undefined)
+    const text = await res.text()
+    let json
+    try {
+      json = JSON.parse(text)
+    } catch {
+      aWebPage(c.baseURL, res, text)
+    }
     if (!res.ok) throw new UserError(`${host} answered ${res.status}: ${redact(String(json?.error?.message ?? "")).slice(0, 300)}`, 502)
     const rows = (Array.isArray(json?.data) ? json.data : []).filter((m) => typeof m?.id === "string")
     const says = (m) => m.architecture?.output_modalities ?? m.output_modalities

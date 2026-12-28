@@ -29,6 +29,8 @@ services:
     container_name: caelen-clank_gateway_1
     environment:
       CLANK_PACKS_EXTRA: /test-packs
+      # As if it had no package volume, as in the desktop apps and on a Docker host: Storage asks the server.
+      CLANK_PACKAGES: /not-mounted
     volumes:
       - ../apps/clank/tests/fixtures/packs:/test-packs:ro
       # Read-only, as in the desktop apps and on a Docker host: the gateway never writes there itself.
