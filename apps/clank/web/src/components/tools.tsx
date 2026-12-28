@@ -3,6 +3,7 @@
 // the script made (`toolCalls`) and the files it changed (`files`); those become one row each.
 import { createMemo, createSignal, For, Match, onMount, Show, Switch } from "solid-js"
 import { clip, parsePatch, toolLabel } from "../lib/format"
+import { hitLimit } from "../lib/process-limit"
 import { redact } from "../lib/redact"
 import { Icon } from "./icons"
 import { SharedFileCard } from "./files"
@@ -240,7 +241,7 @@ export function ToolBlock(props: { part: ToolPart; renderChild?: (sessionID: str
   return (
     <Switch
       fallback={
-        <Row {...toolLabel(props.part.name, input())} status={state().status}>
+        <Row {...toolLabel(props.part.name, input())} status={hitLimit(outputText(state())) ? "error" : state().status}>
           <Show when={input() && Object.keys(input()!).length}>
             <div class="tool-label">Input</div>
             <Clipped text={inputText(props.part.name, input())} />
@@ -281,6 +282,8 @@ function ExecuteBlock(props: { part: ToolPart }) {
     const p = String(call.input?.path ?? call.input?.filePath ?? "")
     return files().find((f) => p && (f.file === p || p.endsWith("/" + f.file) || f.file.endsWith("/" + p) || p.endsWith(f.file)))
   }
+  // Which of the script's commands it was isn't known, only that what came back isn't to be trusted.
+  const failed = () => state().status === "error" || hitLimit(output())
   const unmatched = () => files().filter((f) => !calls().some((c) => fileFor(c) === f))
   const finished = () => state().status === "completed" || state().status === "error"
 
@@ -288,7 +291,7 @@ function ExecuteBlock(props: { part: ToolPart }) {
     <Show
       when={calls().length > 0}
       fallback={
-        <Row verb="Run script" target={code().split("\n").find((l) => l.trim()) ?? ""} status={state().status}>
+        <Row verb="Run script" target={code().split("\n").find((l) => l.trim()) ?? ""} status={failed() ? "error" : state().status}>
           <div class="tool-label">Script</div>
           <Clipped text={code()} />
           <Show when={output()}>
@@ -304,7 +307,7 @@ function ExecuteBlock(props: { part: ToolPart }) {
           const label = () => toolLabel(call.tool, call.input)
           const diff = () => fileFor(call)
           const last = () => i() === calls().length - 1
-          const status = () => (call.status === "completed" ? (last() && state().status === "error" ? "error" : "completed") : call.status)
+          const status = () => (call.status === "completed" ? (last() && failed() ? "error" : "completed") : call.status)
           return (
             <Row
               verb={label().verb}

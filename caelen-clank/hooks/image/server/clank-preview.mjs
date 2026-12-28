@@ -26,6 +26,8 @@ const RUN = process.env.CLANK_PREVIEW_DIR ?? "/tmp/clank-preview"
 const BROWSER_PORT = Number(process.env.CLANK_BROWSER_PORT ?? 9222)
 const SELF = fileURLToPath(import.meta.url)
 const MAX_SERVERS = 6
+/** A server whose supervisor hasn't reported by then never will. */
+const NEVER_STARTED = 15_000
 const LOG_MAX = 1024 * 1024
 const ID_RE = /^[0-9a-f]{8}$/
 const SKIP = new Set(["node_modules", "dist", "build", "target", "vendor", "venv", "coverage", "out"])
@@ -270,6 +272,8 @@ function servers() {
     if (!s) continue
     // The supervisor writes the end itself; one that was killed couldn't.
     if (s.status !== "exited" && s.supervisor && !alive(s.supervisor)) Object.assign(s, { status: "exited", exit: null })
+    // Nor can one that never got to run: it says who it is as the first thing it does.
+    if (s.status === "starting" && !s.supervisor && !(Date.now() - s.started < NEVER_STARTED)) Object.assign(s, { status: "exited", exit: null })
     out.push(s)
   }
   return out.sort((a, b) => a.started - b.started)
@@ -338,7 +342,15 @@ export async function start({ dir: input, name, command, port, force }) {
   fs.mkdirSync(RUN, { recursive: true, mode: 0o700 })
   const state = { id, dir, name: config.name, base: config.command, command: run, cwd: config.cwd, env, expected, status: "starting", started: Date.now() }
   writeState(state)
-  const sup = spawn(process.execPath, [SELF, "supervise", id], { detached: true, stdio: "ignore", cwd: "/" })
+  // Without the chat's id: the server is the Preview tab's, and stays when the chat is done (clank-procs.mjs).
+  const { OPENCODE_SESSION_ID: _chat, ...rest } = process.env
+  const sup = spawn(process.execPath, [SELF, "supervise", id], { detached: true, stdio: "ignore", cwd: "/", env: rest })
+  // At the process limit this fails later, not here. Unheard, it would end this command with the state left on "starting".
+  const failed = await new Promise((resolve) => sup.once("spawn", () => resolve(undefined)).once("error", resolve))
+  if (failed) {
+    forget(id)
+    throw new Error(failed.code === "EAGAIN" ? "The server is out of processes, so nothing can start. Settings → Internet & sandbox → Container shows what is running" : failed.message)
+  }
   sup.unref()
   return { server: view(state) }
 }
@@ -422,7 +434,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 export async function stop({ id }) {
   if (!ID_RE.test(String(id))) throw new Error("id must be a server's id")
   const s = servers().find((x) => x.id === id)
-  if (!s) throw new Error("No such server (stopped already?)")
+  // Gone is what was asked for: another window stopped it, or the container restarted.
+  if (!s) return { stopped: id }
   if (s.status !== "exited" && s.supervisor) {
     try {
       process.kill(s.supervisor, "SIGTERM")

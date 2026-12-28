@@ -5,6 +5,8 @@
 # (the sandbox network only), which the gateway shows as the Display panel. DISPLAY=:1 for apps.
 set -eu
 RUN=/tmp/clank-display
+# The display outlives the chat that starts it (clank-procs.mjs ends what still has a chat's id).
+unset OPENCODE_SESSION_ID
 case "${1:-status}" in
   start)
     command -v Xvfb >/dev/null || { echo "clank-display: this image was built without GUI_TEST=true" >&2; exit 1; }

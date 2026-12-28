@@ -41,7 +41,7 @@ n=$(in_server 'find / -xdev -perm /6000 -type f 2>/dev/null | wc -l')
 [ "$n" = 0 ] && pass "no setuid/setgid files in the server image" || fail "$n setuid/setgid files in the server image"
 check "no su or sudo" in_server '! command -v sudo && ! command -v su'
 check "can't write outside the volumes" in_server '! touch /usr/local/clank-test 2>/dev/null'
-check "pids limit is 512" test "$(docker inspect -f '{{.HostConfig.PidsLimit}}' "$SERVER")" = 512
+check "pids limit is 2048" test "$(docker inspect -f '{{.HostConfig.PidsLimit}}' "$SERVER")" = 2048
 check "memory limit is 4 GB" test "$(docker inspect -f '{{.HostConfig.Memory}}' "$SERVER")" = 4294967296
 
 echo "2. Network, internet off"

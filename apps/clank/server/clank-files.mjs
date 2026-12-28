@@ -8,6 +8,7 @@
 //   clank-files mkdir  '{"dir":"…","path":"src/new"}'
 //   clank-files move   '{"dir":"…","from":"src/a.ts","to":"src/b.ts"}'
 //   clank-files remove '{"dir":"…","path":"src/a.ts"}'
+//   clank-files empty  '{"dir":"…","path":"src"}'            what is in it, not the folder
 //
 // Each prints one line of JSON last. `version` is the hash of the file as it was opened: if it is
 // another one by now, nothing is written.
@@ -111,6 +112,14 @@ const OPS = {
     if (inside(a.target, b.target) && !same) throw new Refused("A folder can't be moved into itself")
     fs.mkdirSync(path.dirname(b.target), { recursive: true })
     fs.renameSync(a.target, b.target)
+    return {}
+  },
+  /** What is in a folder; the folder itself stays. */
+  empty({ dir, path: rel }, workspace) {
+    const at = locate(dir, rel, workspace)
+    if (!at.exists) throw new Refused("This folder was already deleted", "gone")
+    if (!lstat(at.target).isDirectory()) throw new Refused("Not a folder")
+    for (const name of fs.readdirSync(at.target)) fs.rmSync(path.join(at.target, name), { recursive: true, force: true })
     return {}
   },
   remove({ dir, path: rel }, workspace) {

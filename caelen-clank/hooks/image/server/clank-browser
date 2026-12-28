@@ -9,7 +9,9 @@
 # DevTools listens on loopback; clank-browser-relay.mjs lets the gateway (and nothing else) reach it,
 # to show the page in the side panel.
 set -eu
-RUN=/tmp/clank-browser
+RUN=${CLANK_BROWSER_DIR:-/tmp/clank-browser}
+# The browser is shared, so it isn't the chat's that starts it (clank-procs.mjs ends what still has a chat's id).
+unset OPENCODE_SESSION_ID
 PORT=${CLANK_BROWSER_PORT:-9222}
 CHROME=${CLANK_CHROME:-/opt/packages/bin/chromium}
 PLAYWRIGHT_MCP=${CLANK_PLAYWRIGHT_MCP:-@playwright/mcp@0.0.86}
@@ -18,17 +20,31 @@ up() { curl -fsS --noproxy '*' -m 2 "http://127.0.0.1:$PORT/json/version" >/dev/
 
 relay() { setsid nohup /usr/local/bin/node "${CLANK_BROWSER_RELAY:-/opt/clank/clank-browser-relay.mjs}" >/dev/null 2>&1 & }
 
+# Every main process of this profile (not the helpers, which have a --type and end with it).
+running() { pgrep -f -- "--user-data-dir=$RUN/profile" | while read -r pid; do tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -q '^--type=' || echo "$pid"; done; }
+
 start() {
   up && { relay; return 0; }
   [ -x "$CHROME" ] || command -v "$CHROME" >/dev/null 2>&1 || { echo "clank-browser: Chromium isn't installed. Install the chromium pack (Settings → Packs)." >&2; exit 1; }
   mkdir -p "$RUN"
-  # In a session of its own, so it outlives the command (the agent's, or the gateway's) that started it.
-  setsid nohup "$CHROME" --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --no-default-browser-check \
-    --user-data-dir="$RUN/profile" --window-size=1280,800 \
-    --remote-debugging-port="$PORT" --remote-allow-origins='*' \
-    about:blank >"$RUN/chrome.log" 2>&1 &
-  echo $! >"$RUN/pid"
-  for _ in $(seq 1 40); do up && { relay; return 0; }; sleep 0.25; done
+  # One at a time. The Preview tab, its tool and the Playwright tool of every open project may all ask at once, and a
+  # browser takes seconds to answer: each would find none and start its own.
+  exec 9>"$RUN/lock"
+  flock -w 30 9 || { echo "clank-browser: another start is still going on" >&2; exit 1; }
+  # One that is only slow gets a moment longer.
+  for _ in $(seq 1 20); do up && break; [ -n "$(running)" ] || break; sleep 0.25; done
+  if ! up; then
+    # One that doesn't answer (hung, or left by a start that gave up) would keep the profile.
+    for pid in $(running); do kill -9 "$pid" 2>/dev/null || true; done
+    # In a session of its own, so it outlives the command (the agent's, or the gateway's) that started it.
+    setsid nohup "$CHROME" --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --no-default-browser-check \
+      --user-data-dir="$RUN/profile" --window-size=1280,800 \
+      --remote-debugging-port="$PORT" --remote-allow-origins='*' \
+      about:blank >"$RUN/chrome.log" 2>&1 9>&- &
+    for _ in $(seq 1 40); do up && break; sleep 0.25; done
+  fi
+  exec 9>&-
+  up && { relay; return 0; }
   echo "clank-browser: Chromium didn't start; see $RUN/chrome.log" >&2
   tail -5 "$RUN/chrome.log" >&2 || true
   exit 1
@@ -36,7 +52,7 @@ start() {
 
 case "${1:-status}" in
   start) start; echo "Chromium is running (DevTools on port $PORT). The user sees it in clank's side panel, under Preview." ;;
-  stop) [ -f "$RUN/pid" ] && kill "$(cat "$RUN/pid")" 2>/dev/null || true; rm -f "$RUN/pid" ;;
+  stop) for pid in $(running); do kill "$pid" 2>/dev/null || true; done ;;
   status) up && echo "running" || echo "stopped" ;;
   mcp)
     start >&2

@@ -23,7 +23,7 @@
 import http from "node:http"
 import { Readable } from "node:stream"
 import { normalizeAddress } from "./netguard.mjs"
-import { endpointHosting, parseUrl } from "./settings.mjs"
+import { endpointHosting, parseUrl, USER_AGENT } from "./settings.mjs"
 import { meter } from "./usage.mjs"
 import { inputBreakdown, MAX_REQUEST, requestCopy } from "./efficiency.mjs"
 import { redactChat } from "./redact.mjs"
@@ -125,6 +125,9 @@ export function createSandboxProxy({ port = 8090, settings, mcp, oauth, usage, a
     const headers = {}
     for (const [k, v] of Object.entries(req.headers)) if (!DROP.has(k) && v !== undefined) headers[k] = Array.isArray(v) ? v.join(", ") : v
     if (r.kind === "llm") {
+      // Not opencode's name. NanoGPT, for one, answers a client called opencode without the text a model
+      // writes before a tool call, so the agent worked in silence. An endpoint's own headers still win.
+      headers["user-agent"] = USER_AGENT
       for (const [k, v] of Object.entries(r.endpoint.headers ?? {})) headers[k.toLowerCase()] = v
       const key = settings.apiKey(r.endpoint.id)
       if (key) headers.authorization = `Bearer ${key}`

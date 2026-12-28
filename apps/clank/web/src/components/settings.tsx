@@ -1,15 +1,18 @@
 import { createEffect, createMemo, createResource, createSignal, For, Match, onCleanup, onMount, Show, Switch as SwitchCase, untrack } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import { app, errorText } from "../lib/state"
-import { gateway, opencode, type CiSupport, type ContextSettings, type Endpoint, type InputBreakdown, type Remote, type Replay } from "../lib/api"
+import { gateway, opencode, type CiSupport, type ContextSettings, type Endpoint, type InputBreakdown, type Processes, type Remote, type Replay } from "../lib/api"
 import { breakdownParts } from "../lib/breakdown"
 import { formatCost, formatTokens, relativeTime, repoName } from "../lib/format"
+import { leftoverText, usedText } from "../lib/process-limit"
+import { pollVisible } from "../lib/poll"
 import { LIMIT, limitHint, limitProblem, pauseProblem, tooSmall } from "../lib/context"
 import { Icon } from "./icons"
 import { confirm, Modal, Switch } from "./ui"
 import { VoicePage } from "./voice"
 import { ImagesPage } from "./images"
 import { DoctorPage, PacksPage } from "./packs"
+import { ChatsSection } from "./chats"
 import { StorageSection } from "./storage"
 import { ToolsPage } from "./mcp"
 import { PersonalizationPage } from "./personalization"
@@ -1054,6 +1057,7 @@ function InternetPage() {
           </For>
         </ul>
       </div>
+      <ChatsSection />
       <StorageSection />
       <ContainerCard />
     </>
@@ -1068,6 +1072,31 @@ function ContainerCard() {
   const [busy, setBusy] = createSignal(false)
   const [msg, setMsg] = createSignal<{ ok: boolean; text: string }>()
   const [form, setForm] = createStore({ mem: "", cpus: "", pids: "", maxMem: 0, maxCpus: 0 })
+  // Processes in use now, and what chats left running.
+  const [procs, setProcs] = createSignal<Processes>()
+  const [clearing, setClearing] = createSignal(false)
+  const count = () => gateway.processes().then(setProcs, () => {})
+  onMount(() => {
+    void count()
+    onCleanup(pollVisible(count, 5_000))
+  })
+  async function clear() {
+    const ok = await confirm({
+      title: "Clear leftovers?",
+      body: `${leftoverText(procs()) ?? "Nothing is left over"}. They are ended now, except those of a chat that is working. Programs the agent started on purpose, like a test server, are among them; servers of the Preview tab stay.`,
+      ok: "Clear",
+    })
+    if (!ok) return
+    setClearing(true)
+    try {
+      const { cleared } = await gateway.clearLeftovers()
+      setMsg({ ok: true, text: cleared ? `Ending ${cleared} process${cleared === 1 ? "" : "es"}; it takes a few seconds.` : "Nothing to end: what is left belongs to a chat that is working." })
+    } catch (e) {
+      setMsg({ ok: false, text: errorText(e) })
+    } finally {
+      setClearing(false)
+    }
+  }
   // A Docker host sets them in .env, next to clank's compose file; elsewhere they are in that file.
   const snippet = () =>
     onDockerHost(s())
@@ -1121,7 +1150,15 @@ function ContainerCard() {
             <tbody>
               <tr><td>Memory limit</td><td class="num">{s().resources.memory}</td></tr>
               <tr><td>CPUs</td><td class="num">{s().resources.cpus}</td></tr>
-              <tr><td>Processes</td><td class="num">{s().resources.pids}</td></tr>
+              <tr>
+                <td>
+                  Processes
+                  <Show when={leftoverText(procs())}>
+                    {(text) => <div class="muted" style={{ "font-size": "12.5px" }}>{text()}. <button class="linkish" disabled={clearing()} onClick={() => void clear()}>Clear leftovers</button></div>}
+                  </Show>
+                </td>
+                <td class="num" style={procs()?.nearly ? { color: "var(--danger)" } : undefined}>{usedText(procs()) ?? s().resources.pids}</td>
+              </tr>
               <tr><td>User</td><td class="num">uid 1000, no root, no capabilities</td></tr>
               <tr><td>Sandbox network</td><td class="num mono">{s().sandbox.join(", ") || "detecting…"}</td></tr>
             </tbody>

@@ -124,7 +124,7 @@ export function StorageSection() {
       <p class="muted" style={{ "font-size": "13px", margin: "6px 0 8px" }}>
         Git repos, files, installed libraries and packs, speech models and caches
         {list() ? `, ${formatSize(list()!.total)} in all` : ""}. Caches and downloads come back when needed; repos and files don't. Chats,
-        memories, settings and credentials are not in this list and cannot be deleted from it.
+        memories, settings and credentials are not in this list: delete chats above.
       </p>
       <Show
         when={objects().length}

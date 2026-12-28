@@ -84,11 +84,12 @@ browser ─▶ login (Umbrel's, or clank's) ─▶ gateway:8080 ─▶ server:40
 | Path | What |
 |---|---|
 | `Dockerfile` | One file, four targets. Clones `UPSTREAM`, checks the commit, applies `patches/`, adds `web/` as `packages/clank-web`, installs only the CLI and web workspaces with Bun |
-| `patches/` | The changes to opencode: `0001` cost source (see Cost), `0002` repo config only when trusted (see Tools), `0003` subagent limit, `0005` image count (see Cowork), `0006` only the gateway may use the API (see The sandbox), `0007` context trimming, `0008` the context limit per endpoint: summarizing or trimming at it, the pause after many steps, fresh tool output sized to it and leaner requests to remote endpoints (see Long conversations), `0017` edits that survive a crash, `0018` skills and instruction files of other tools, `0019` a page the egress proxy refused says so and how to ask for it, `0020` opencode's unfinished features stay off (clank runs its source, where they would all turn on, one of them a way around the agent's permission prompts), `0021` the Context tab counts what a request carried, against clank's own limit, `0022` an automation runs only as you approved it, each run in a session of its own |
+| `patches/` | The changes to opencode: `0001` cost source (see Cost), `0002` repo config only when trusted (see Tools), `0003` subagent limit, `0005` image count (see Cowork), `0006` only the gateway may use the API (see The sandbox), `0007` context trimming, `0008` the context limit per endpoint: summarizing or trimming at it, the pause after many steps, fresh tool output sized to it and leaner requests to remote endpoints (see Long conversations), `0017` edits that survive a crash, `0018` skills and instruction files of other tools, `0019` a page the egress proxy refused says so and how to ask for it, `0020` opencode's unfinished features stay off (clank runs its source, where they would all turn on, one of them a way around the agent's permission prompts), `0021` the Context tab counts what a request carried, against clank's own limit, `0022` an automation runs only as you approved it, each run in a session of its own, `0023` a command that hit the process limit says so |
 | `web/` | The UI: Solid + Vite on upstream's generated client and Solid data layer (`@opencode/client`, `@opencode/client/solid`) |
 | `gateway/` | Node, no dependencies: proxy, static files, Settings routes, git through the server's shell API, Auto mode, sandbox detection |
 | `egress/` | Squid config and the entrypoint that reloads it when the rules change; `socks/` is clank-socks (Go, standard library only), Squid's way to a SOCKS5 proxy |
-| `server/clank-files.mjs` | What the side panel's editor saves, renames and deletes through, in the agent's container |
+| `server/clank-files.mjs` | What the side panel's editor saves, renames and deletes through, and Storage deletes through, in the agent's container |
+| `server/clank-procs.mjs` | Counts the container's processes and ends what chats left running |
 | `server/clank-preview*.mjs` | The Preview tab's dev servers, and the agent's tool for them |
 | `packs/` | Pack manifests (Settings → Packs) and the format |
 | `speech/` | The speech service (`server.py`, stdlib HTTP around sherpa-onnx) and its hash-pinned requirements |
@@ -108,11 +109,21 @@ are opt-in, in Settings → Internet & sandbox: Off (the default), Registries on
   `cap_drop: [ALL]`, `no-new-privileges`, a read-only root, and nothing added back. No `su`,
   `sudo` or `gosu`; the server image has no setuid or setgid file (the build fails if one is
   left). No Docker socket, no host folder outside the app's data.
-- `server`: `pids_limit: 512`, `mem_limit: 4g`, `cpus: 2`, `/tmp` on tmpfs. On Windows, Mac and
+- `server`: `pids_limit: 2048`, `mem_limit: 4g`, `cpus: 2`, `/tmp` on tmpfs. On Windows, Mac and
   Linux you change them in Settings → Internet & sandbox → Container (the app's helper checks them
   against the computer, writes `CLANK_MEM_LIMIT`, `CLANK_CPUS` and `CLANK_PIDS_LIMIT` to its `.env`
   and recreates the container). On Umbrel they're fixed by the app's `docker-compose.yml`; Settings
   shows them and a snippet for changing them by hand.
+- At `pids_limit` (processes and threads together) no command can start, in any chat. So:
+  - `server/clank-procs.mjs` runs all the time and counts. It also finds what chats left running: a process with a
+    chat's id in its environment that opencode no longer manages. `gateway/procs.mjs` has it ended when the chat is
+    deleted or has been idle for 30 minutes. Commands opencode keeps in the background, terminals, the Preview tab's
+    servers, the shared browser and the display are never ended. The Container card shows the count and has **Clear
+    leftovers**; the sidebar warns from 85%.
+  - a folder's tools (MCP servers and the like) close after 10 idle minutes, not opencode's 60
+    (`location_idle_timeout` in `/etc/opencode/opencode.json`).
+  - a command during which the limit was hit says so in its output (`patches/0023`, from the kernel's own count in
+    `pids.events`) and shows as failed. Without that `git log | grep x` prints nothing and looks like "no match".
 - Only the gateway may use opencode's API: the server answers 403 to every other address, its own
   and loopback included (`patches/0006`, `OPENCODE_API_ALLOWED_PEERS`). So a command the agent
   runs can't answer its own permission prompts, even though it can read the server password.
@@ -233,7 +244,7 @@ at run time, no `apt` at run time.
   current commit, is trusted while its config matches the repo's, and shows as "worktree <name>"
   in the session's header. Deleting the session removes the worktree and its branch only when
   nothing would be lost (no uncommitted changes, nothing unpushed); otherwise it stays and clank
-  says why. Settings → Storage lists worktrees, and start-up prunes ones whose folders are gone.
+  says why. When one can't be made, clank asks before the session works in the repo itself. Settings → Storage lists worktrees, and start-up prunes ones whose folders are gone.
 - **Files the agent makes.** The agent has a `share_file` tool (and is told to use it): it copies
   the file to `/workspace/shared` and the chat shows a card with Preview, Open and Download. The
   **Files** page in the sidebar lists everything shared, newest first, and, on its second tab,
@@ -382,6 +393,12 @@ with internet off. The first page doesn't load it.
     reused. `context_recall` searches what was cut.
   - *Pause*: after 100 steps on one message (yours to change, 0 for never) the next step goes out with
     tools off, and the model says what works, what's left and its next step. Continue goes on.
+- **The name clank goes by**: model endpoints get `User-Agent: clank`, never opencode's (`gateway/sandboxproxy.mjs`); a
+  `User-Agent` under the endpoint's Extra headers wins. In December 2026 NanoGPT answered a client with "opencode" in
+  its name without the text DeepSeek V4.1 Flash writes before a tool call: 0 of 24 replies had any, against 47 of 48
+  under other names. The agent then worked through dozens of steps without a word.
+- **Keeping you posted** (`patches/0008` `Efficiency.TALK`): Build and Plan are asked for a sentence with every step and
+  a summary at the end, on every endpoint. opencode asks only some models for that. Subagents aren't asked.
 - **Requests to remote endpoints** (`patches/0008`) leave out what a coding step rarely needs:
   - Earlier steps' reasoning goes back as one short line, or not at all, where the model takes that;
     the newest step keeps its own. What each model takes isn't documented, so the gateway asks it
@@ -614,7 +631,15 @@ In every mode, hosts that you didn't type into Settings (ones the agent asked fo
 allowed, or a pack keeps) reach public addresses only: a name that resolves to a LAN or Docker
 address is refused, so allowing `docs.example.dev` can't open your router.
 
-**Storage**, at the bottom of Settings → Internet & sandbox, is what is on clank's disk and can
+**Chats**, near the bottom of Settings → Internet & sandbox, deletes every chat, every Code session,
+or both (`gateway/sessions.mjs`; one at a time is in the sidebar, in a chat's own menu). A reply
+being written is stopped, and archived ones and subagents go too. A session's worktree goes when nothing in it
+would be lost, otherwise it stays and Storage lists it. The chats' cost leaves Usage with them.
+Automations' runs stay (they go with their automation), and so do repos, files, attachments and
+memories. `before-upgrade.db`, the copy kept from before the last opencode upgrade (docs/recovery.md),
+is not touched, so it still holds the chats from before that.
+
+**Storage**, below it, is what is on clank's disk and can
 go, biggest first: the git repos cloned into `/workspace` (flagged when they hold work that isn't
 committed or pushed), the files in `shared/`, chat uploads and chat files (the folders stay,
 emptied), the tools' caches in `~/.cache` and the home folder (`~/.npm`, `~/.m2`, `~/.gradle`…),
@@ -800,7 +825,7 @@ upstream.
 | Gateway: nginx-unprivileged, uid 101 | Node, uid 1000, no dependencies | It needs logic (Settings, git, Auto mode, sandbox checks) and writes files the server reads as uid 1000 |
 | Debian slim | Ubuntu 24.04 LTS for server and egress (Node, Bun, micromamba from their own pinned images) | Equivalent userland; it is what the build could be tested with here |
 | Compose references `clank:local` tags | `build:` with `target:`, like the store's other apps; `dev/build-local.sh` makes the `:local` tags | Umbrel builds on install and on update |
-| Memory and CPUs set from Settings | Set from Settings on Windows, Mac and Linux (through the app's host helper); shown read-only on Umbrel, set in `docker-compose.yml` (4g, 2 CPUs, 512 processes) | Changing them needs the Docker socket, which clank never gets; the desktop apps' helper runs on the host and does it |
+| Memory and CPUs set from Settings | Set from Settings on Windows, Mac and Linux (through the app's host helper); shown read-only on Umbrel, set in `docker-compose.yml` (4g, 2 CPUs, 2048 processes) | Changing them needs the Docker socket, which clank never gets; the desktop apps' helper runs on the host and does it |
 | `$0.0142 · last response` (example) | `$0.01 · last response` | The display-rules table says two decimals from a cent up |
 | Development under `clank/` | `apps/clank/` and `caelen-clank/` | This repo's layout |
 | Light theme | Not built | The spec has no sampled light palette yet |
@@ -861,6 +886,8 @@ CI (`.github/workflows/clank.yml`) does all of this on every change.
 | Tools and trust | `test-mcp.sh`: a custom MCP server with a secret, per-agent scoping, a repo's MCP server blocked until trusted and again when its config changes, an import, and the provider policy | The Playwright and mobile catalog entries in a session (Playwright's MCP server was checked against the Chromium pack by hand) |
 | Agent requests | `test-assist.sh`: env_status, pack and egress requests answered from cards, bad request files dropped, detection, mise, Prepare for offline | mise installing a real language version (needs GitHub and nodejs.org) |
 | Memories | gateway tests (validation, secrets, cap, request files); `test-sandbox.sh` (read-only for the agent); `e2e-ui.cjs` (Memory saved row, Undo, the system prompt with and without memories) | |
+| Processes | gateway tests (`tests/procs.test.mjs`: what is a leftover and what never is, which chats, an odd or old status file); `tests/test-processes.sh`: one browser from five starts, a leftover ending with its chat, the note at the limit, Storage in a workspace the gateway can't write | A real Chromium's size; days of use |
+| Deleting all chats | gateway tests (`tests/sessions.test.mjs`: chats, Code sessions or both, what stays, worktrees kept with their work, a request that doesn't say what); `e2e-ui.cjs` section 15 | A chat history of thousands |
 | Storage | gateway tests (`tests/storage.test.mjs`: what is listed and what never is, crafted ids, a symlink out of the cache, packs through `clank-pack`, delete all leaving user data alone); `e2e-ui.cjs`: the section, its objects and the red bin | Deleting inside CI's stack, where the packs the next steps use would go too |
 | Display | `test-display.sh` with an image built with `GUI_TEST=true` (skips otherwise) | |
 

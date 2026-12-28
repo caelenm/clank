@@ -432,8 +432,13 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
     // carries over from the repo (gateway/trust.mjs).
     let location = directory
     if (settings?.worktreePerSession !== false && directory !== WORKSPACE) {
-      const wt = await gateway.worktree(directory, slug(firstText, 32)).catch((e) => {
-        app.toast(`Working in the repo itself: no worktree (${errorText(e)})`, true)
+      const wt = await gateway.worktree(directory, slug(firstText, 32)).catch(async (e) => {
+        const anyway = await confirm({
+          title: "Work in the repo itself?",
+          body: `This session couldn't get its own copy of the repo: ${errorText(e)}\n\nWithout one, the agent changes the files in your repo folder directly, next to any changes that are there now.`,
+          ok: "Work in the repo",
+        })
+        if (!anyway) throw new Error("Not sent: the session has no copy of the repo to work in.")
         return undefined
       })
       if (wt) location = wt.dir

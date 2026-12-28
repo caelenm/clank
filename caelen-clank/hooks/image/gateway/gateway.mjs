@@ -24,7 +24,9 @@ import { createChangedFiles, createPageViewer, listShared, serveFile, writeZip, 
 import { createSpeechClient, createSpeechModels, speechInstalled } from "./speech.mjs"
 import { createPacks } from "./packs.mjs"
 import { createPreview } from "./preview.mjs"
-import { createStorage } from "./storage.mjs"
+import { createProcs } from "./procs.mjs"
+import { createSessions } from "./sessions.mjs"
+import { createEraser, createStorage } from "./storage.mjs"
 import { runDoctor } from "./doctor.mjs"
 import { createMcp, MCP_CATALOG } from "./mcp.mjs"
 import { createImport } from "./import.mjs"
@@ -60,7 +62,7 @@ const CONFIG_DIR = env.CLANK_CONFIG_DIR ?? "/config"
 const SPEECH_DIR = env.CLANK_SPEECH_DIR ?? "/speech"
 const PACKAGES_DIR = env.CLANK_PACKAGES ?? "/opt/packages"
 const CACHE_DIR = env.XDG_CACHE_HOME ?? "/home/oc/.cache"
-const RESOURCES = { memory: env.CLANK_MEM_LIMIT ?? "4g", cpus: env.CLANK_CPUS ?? "2", pids: env.CLANK_PIDS_LIMIT ?? "512" }
+const RESOURCES = { memory: env.CLANK_MEM_LIMIT ?? "4g", cpus: env.CLANK_CPUS ?? "2", pids: env.CLANK_PIDS_LIMIT ?? "2048" }
 // Local mode (the Windows and Mac apps): no Umbrel login in front, so the gateway signs browsers in itself
 // (localauth.mjs) and serves only the Host names it was published under.
 const LOCAL = env.CLANK_AUTH === "local"
@@ -209,6 +211,7 @@ const storage = createStorage({
   // Repos and the workspace's file folders, and the caches tools keep in the home folder.
   workspaceDir: WORKSPACE,
   homeDir: env.CLANK_HOME_DIR ?? "/home/oc",
+  erase: createEraser({ shell: serverApi.shell, workspace: WORKSPACE }),
   // Which repos hold work that isn't committed or pushed, from git in the server (one shell call).
   repoState: async (dirs) => {
     const script = `for d in ${dirs.map(sq).join(" ")}; do s=$(git -C "$d" status --porcelain 2>/dev/null | head -c1); u=$(git -C "$d" log --branches --not --remotes --oneline 2>/dev/null | head -c1); printf '%s\\t%s\\t%s\\n' "$d" "$s" "$u"; done`
@@ -222,6 +225,12 @@ const storage = createStorage({
   },
   log,
 })
+// How many of the container's processes are in use, and what chats left running (server/clank-procs.mjs).
+const procs = createProcs({ dir: path.join(CONFIG_DIR, "state", "procs"), request: serverApi.request, log })
+const sweepProcs = () => void procs.sweep().catch((e) => log.warn(`procs: ${e?.message ?? e}`))
+setInterval(sweepProcs, 60_000).unref()
+// Settings → Internet & sandbox → Chats: every chat, every Code session, or both.
+const sessions = createSessions({ request: serverApi.request, worktreeRemove: (dir) => git.worktreeRemove(dir), workspace: WORKSPACE, log })
 // Incognito sessions: in the server's RAM, deleted when left, only their cost kept for Usage.
 const incognito = createIncognito({ stateDir: env.CLANK_STATE_DIR ?? "/state", request: serverApi.request, shell: serverApi.shell, log })
 const sweepIncognito = (all = false) => void incognito.sweep({ all }).catch((e) => log.warn(`incognito sweep: ${e?.message ?? e}`))
@@ -1007,6 +1016,15 @@ route("POST", /^\/clank\/api\/storage\/delete$/, async (req) => {
   return storage.remove({ ids: Array.isArray(body.ids) ? body.ids.map(String) : [], all: body.all === true })
 })
 
+// Every chat, every Code session, or both; what kind has to be said.
+route("GET", /^\/clank\/api\/chats$/, () => sessions.count())
+route("POST", /^\/clank\/api\/chats\/delete$/, async (req) => {
+  const result = await sessions.removeAll((await readJson(req)).kind)
+  trust.render()
+  sweepProcs()
+  return result
+})
+
 route("GET", /^\/clank\/api\/remotes$/, () => publicSettings().remotes)
 
 route("POST", /^\/clank\/api\/remotes$/, async (req) => {
@@ -1203,6 +1221,8 @@ route("PUT", /^\/clank\/api\/folders\/([\w.-]{1,64})$/, async (req, m) => folder
 route("DELETE", /^\/clank\/api\/folders\/([\w.-]{1,64})$/, (req, m) => folders.remove(m[1]))
 // Settings → Internet & sandbox → Resources (the Windows, Mac and Linux apps; Umbrel shows them read-only).
 route("GET", /^\/clank\/api\/resources$/, () => folders.resources())
+route("GET", /^\/clank\/api\/processes$/, () => procs.status())
+route("POST", /^\/clank\/api\/processes\/clear$/, () => procs.sweep({ all: true }))
 route("PUT", /^\/clank\/api\/resources$/, async (req) => folders.setResources(await readJson(req)))
 
 route("GET", /^\/clank\/api\/health$/, () => ({ ok: true, sandbox: guard.cidrs() }))

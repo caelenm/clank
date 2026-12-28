@@ -34,6 +34,10 @@ fi
 OPENCODE_FLAGS="full_codemode${OPENCODE_FLAGS:+,$OPENCODE_FLAGS}"
 export OPENCODE_FLAGS
 
+# Counts processes and ends what chats left running. Before opencode, as a child of this shell, which becomes opencode:
+# that is how it knows which process opencode is.
+/usr/local/bin/node /opt/clank/clank-procs.mjs watch &
+
 # Go on with turns a crash or a restart cut off, and journal file edits (patches/0017). Safe because this
 # container is the only server on this database, and compose stops the old one before it starts a new one.
 # Set here and not in the image's environment, so an opencode the agent starts doesn't do it too.
