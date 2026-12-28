@@ -152,8 +152,9 @@ function LineNote(props: { line: number; onDone: (note?: string) => void }) {
   )
 }
 
-export function Diff(props: { diff: FileDiff; collapsed?: boolean; onComment?: (c: { path: string; line: number; code: string; note: string }) => void }) {
-  const [noting, setNoting] = createSignal<object>()
+export function Diff(props: { diff: FileDiff; collapsed?: boolean; onComment?: (c: { path: string; line: number; code: string; note: string }) => void; onNoting?: (writing: boolean) => void }) {
+  const [noting, setNoteLine] = createSignal<object>()
+  const setNoting = (line?: object) => (setNoteLine(line), props.onNoting?.(Boolean(line)))
   const lines = createMemo(() => parsePatch(props.diff.patch))
   return (
     <div class="diff">

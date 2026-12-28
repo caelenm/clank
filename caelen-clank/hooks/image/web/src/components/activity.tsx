@@ -45,14 +45,21 @@ export function useActivity(sessionID: () => string) {
   })
 }
 
+type FileActivity = Extract<Activity, { kind: "file" }>
+
 function ChangedFiles(props: { items: Activity[]; follow: boolean; onPick: () => void; dir?: string; onEdit: (path: string) => void }) {
   const files = createMemo(() => {
-    const byPath = new Map<string, Extract<Activity, { kind: "file" }>>()
+    const byPath = new Map<string, FileActivity>()
     for (const a of props.items) if (a.kind === "file" && a.path) byPath.set(a.path, a)
     return [...byPath.values()].sort((a, b) => b.time - a.time)
   })
   const [picked, setPicked] = createSignal<string>()
-  const current = () => (props.follow ? files()[0] : files().find((f) => f.path === picked()) ?? files()[0])
+  // The file a comment is being written on: it stays as it is until that is done, whatever the agent does meanwhile.
+  const [held, setHeld] = createSignal<FileActivity>()
+  // Every message makes the list anew; the view is only made again when what it shows is something else.
+  const current = createMemo(() => held() ?? (props.follow ? files()[0] : files().find((f) => f.path === picked()) ?? files()[0]), undefined, {
+    equals: (a, b) => a?.id === b?.id && a?.path === b?.path && a?.status === b?.status && a?.diff?.patch === b?.diff?.patch,
+  })
   const [view, setView] = createSignal<"diff" | "file">("diff")
   const comment = (c: { path: string; line: number; code: string; note: string }) => {
     insertIntoComposer(commentText({ ...c, from: c.line, to: c.line }), { append: true })
@@ -64,7 +71,7 @@ function ChangedFiles(props: { items: Activity[]; follow: boolean; onPick: () =>
         <div class="ap-file-list">
           <For each={files()}>
             {(f) => (
-              <button class={`ap-file ${current()?.path === f.path ? "sel" : ""}`} title={f.path} onClick={() => (setPicked(f.path), props.onPick())}>
+              <button class={`ap-file ${current()?.path === f.path ? "sel" : ""}`} title={f.path} onClick={() => (setHeld(undefined), setPicked(f.path), props.onPick())}>
                 <span class={`ap-act ${f.action}`}>{f.action === "read" ? "R" : f.action === "write" ? "W" : "E"}</span>
                 <span class="grow">{base(f.path)}</span>
                 <Show when={f.diff}>
@@ -90,7 +97,7 @@ function ChangedFiles(props: { items: Activity[]; follow: boolean; onPick: () =>
                 </Show>
               </div>
               <Show when={f.diff && view() === "diff"} fallback={<FilePreview file={{ path: f.path, name: base(f.path), kind: kindOf(f.path) }} height="100%" />}>
-                <Diff diff={f.diff!} onComment={comment} />
+                <Diff diff={f.diff!} onComment={comment} onNoting={(on) => setHeld(on ? f : undefined)} />
               </Show>
             </div>
           )}
