@@ -219,6 +219,8 @@ COPY server/clank-mcp.mjs server/proxied.mjs server/kiwix.mjs server/outline.mjs
 COPY server/clank-pack.mjs /opt/clank/clank-pack.mjs
 # The side panel's editor saves through this, in the agent's container.
 COPY server/clank-files.mjs /opt/clank/clank-files.mjs
+# Counts the container's processes and ends what chats left running (started by the entrypoint).
+COPY server/clank-procs.mjs /opt/clank/clank-procs.mjs
 # The Preview tab: dev servers for the project, and the agent's optional tool for them.
 COPY server/clank-preview.mjs server/clank-preview-mcp.mjs server/clank-browser-relay.mjs /opt/clank/
 COPY packs/ /opt/clank/packs/
@@ -228,7 +230,7 @@ RUN chmod 0755 /usr/local/bin/opencode /usr/local/bin/clank-server /usr/local/bi
     && printf '#!/bin/sh\nexec /usr/local/bin/node /opt/clank/clank-pack.mjs "$@"\n' > /usr/local/bin/clank-pack && chmod 0755 /usr/local/bin/clank-pack \
     && printf '#!/bin/sh\nexec /usr/local/bin/node /opt/clank/clank-preview.mjs "$@"\n' > /usr/local/bin/clank-preview && chmod 0755 /usr/local/bin/clank-preview \
     && printf '#!/bin/sh\nexec /usr/local/bin/node /opt/clank/clank-files.mjs "$@"\n' > /usr/local/bin/clank-files && chmod 0755 /usr/local/bin/clank-files \
-    && chmod -R a+rX /etc/opencode /opt/gateway /opt/clank/clank-mcp.mjs /opt/clank/proxied.mjs /opt/clank/kiwix.mjs /opt/clank/outline.mjs /opt/clank/clank-mcp-host.mjs /opt/clank/clank-pack.mjs /opt/clank/clank-files.mjs /opt/clank/clank-preview.mjs /opt/clank/clank-preview-mcp.mjs /opt/clank/clank-browser-relay.mjs /opt/clank/packs \
+    && chmod -R a+rX /etc/opencode /opt/gateway /opt/clank/clank-mcp.mjs /opt/clank/proxied.mjs /opt/clank/kiwix.mjs /opt/clank/outline.mjs /opt/clank/clank-mcp-host.mjs /opt/clank/clank-pack.mjs /opt/clank/clank-files.mjs /opt/clank/clank-procs.mjs /opt/clank/clank-preview.mjs /opt/clank/clank-preview-mcp.mjs /opt/clank/clank-browser-relay.mjs /opt/clank/packs \
     && (userdel -r ubuntu 2>/dev/null || true) \
     && groupadd -g 1000 oc && useradd -u 1000 -g 1000 -d /home/oc -s /bin/bash -M oc \
     && mkdir -p /workspace /config /home/oc /opt/packages \

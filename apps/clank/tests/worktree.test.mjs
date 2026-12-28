@@ -99,6 +99,8 @@ test("Storage lists worktrees, flags unpushed work, and deletes only real worktr
     packsDir: path.join(root, "lib", "packs"),
     protectedDirs: [],
     workspaceDir: ws,
+    // The server's part (tests/storage.test.mjs has it whole).
+    erase: async (op, dir) => (assert.equal(op, "remove"), fs.rmSync(dir, { recursive: true })),
     repoState: async (dirs) => Object.fromEntries(dirs.map((d) => [d, { dirty: d === wt.dir, unpushed: false }])),
     log: {},
   })

@@ -31,6 +31,8 @@ services:
       CLANK_PACKS_EXTRA: /test-packs
     volumes:
       - ../apps/clank/tests/fixtures/packs:/test-packs:ro
+      # Read-only, as in the desktop apps and on a Docker host: the gateway never writes there itself.
+      - ${APP_DATA_DIR}/data/workspace:/workspace:ro
   server:
     image: ${CLANK_TEST_SERVER:-clank:local}
     container_name: caelen-clank_server_1

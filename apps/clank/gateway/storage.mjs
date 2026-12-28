@@ -11,6 +11,8 @@
 import fs from "node:fs"
 import path from "node:path"
 import crypto from "node:crypto"
+import { CLANK_FILES } from "./editor.mjs"
+import { sq } from "./server-api.mjs"
 import { UserError } from "./settings.mjs"
 
 /** kind:name - a slash, a dot-dot or an absolute path is never part of one. */
@@ -112,6 +114,21 @@ export function sizeOf(p) {
 }
 
 /**
+ * Deletes in the workspace, in the server's container (clank-files), like every write there: the gateway mounts the
+ * workspace read-only. A folder that is gone already is as good as deleted.
+ */
+export const createEraser = ({ shell, workspace }) => async (op, target) => {
+  const arg = { dir: workspace, path: path.relative(real(workspace), target).split(path.sep).join("/") }
+  // A big repo takes a while.
+  const r = await shell(workspace, `${CLANK_FILES} ${op} ${sq(JSON.stringify(arg))}`, { wait: 600_000 })
+  let out
+  try {
+    out = JSON.parse(r.output.trim().split("\n").at(-1))
+  } catch {}
+  if (!out?.ok && out?.code !== "gone") throw new UserError(out?.error ?? "The server's file tool didn't answer", 502)
+}
+
+/**
  * @param cacheDir      where the tools keep their caches (XDG_CACHE_HOME), e.g. /home/oc/.cache
  * @param packagesDir   the package volume the agent installs into, e.g. /opt/packages
  * @param packsDir      clank-pack's packs, e.g. /opt/packages/packs
@@ -122,6 +139,8 @@ export function sizeOf(p) {
  * @param size          how to measure a folder, injectable for tests
  * @param workspaceDir  the workspace, e.g. /workspace: its git repos and file folders are listed too
  * @param homeDir       the agent's home folder, for the caches tools keep there (~/.npm, ~/.m2…)
+ * @param erase         async (op, path) => deletes in the workspace: "remove" a folder, or "empty" one that stays.
+ *                      The gateway can only read the workspace, so this runs in the server (clank-files)
  * @param repoState     async (dirs) => { [dir]: { dirty, unpushed } }, from git in the server
  */
 export function createStorage({
@@ -136,6 +155,7 @@ export function createStorage({
   log = console,
   workspaceDir,
   homeDir,
+  erase,
   repoState = async () => ({}),
 } = {}) {
   const roots = { cache: real(cacheDir), library: real(packagesDir), pack: real(packsDir) }
@@ -375,9 +395,10 @@ export function createStorage({
         } else if (o.kind === "model") {
           await removeModel(o.id.slice("model:".length))
           removed.push({ id: o.id, size: o.size })
-        } else if (o.kind === "files") {
-          // The folder stays (the server and the Files page expect it); what is in it goes.
-          for (const name of fs.readdirSync(o.path)) fs.rmSync(path.join(o.path, name), { recursive: true, force: true })
+        } else if (["files", "repo", "worktree"].includes(o.kind)) {
+          if (!erase) throw new UserError("clank can't delete in the workspace here")
+          // The file folders stay (the server and the Files page expect them); what is in them goes.
+          await erase(o.kind === "files" ? "empty" : "remove", o.path)
           removed.push({ id: o.id, size: o.size })
         } else {
           fs.rmSync(o.path, { recursive: true, force: true })

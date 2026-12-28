@@ -1,0 +1,126 @@
+diff --git a/packages/core/src/shell/process-limit.ts b/packages/core/src/shell/process-limit.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..aec12f35ef2b186dfe0780d5a837b2c0ba9231aa
+--- /dev/null
++++ b/packages/core/src/shell/process-limit.ts
+@@ -0,0 +1,32 @@
++export * as ProcessLimit from "./process-limit.js"
++
++import fs from "node:fs"
++
++/**
++ * clank (patches/0023): the container allows so many processes and threads (`pids_limit`). At the limit a command can't
++ * start its parts, and often says nothing: `git log | grep x` prints an empty line and looks like "no match", so the
++ * model tries the same thing again and again. Linux counts each time the limit was hit; a command during which the
++ * count went up says so in its result.
++ */
++
++const EVENTS = "/sys/fs/cgroup/pids.events"
++
++/** What the result starts with. clank's page shows such a command as failed (web/src/lib/process-limit.ts). */
++export const MARK = "[clank: the server is out of processes"
++export const NOTE = `${MARK}. Parts of this command could not start, so the output below may be missing or incomplete: don't conclude anything from it. Trying again won't help until some end. Stop servers, browsers and other background programs you started, or tell the user to open Settings → Internet & sandbox and press Clear leftovers.]`
++
++/** How often the limit was hit so far; undefined where Linux doesn't say (another system, an old kernel, no limit). */
++export function hits(file = process.env.CLANK_PIDS_EVENTS ?? EVENTS): number | undefined {
++  try {
++    const count = /^max (\d+)$/m.exec(fs.readFileSync(file, "utf8"))?.[1]
++    return count === undefined ? undefined : Number(count)
++  } catch {
++    return undefined
++  }
++}
++
++/** `output` with the note before it when the limit was hit since `before`. */
++export function noted<T extends { readonly output: string }>(output: T, before: number | undefined, now = hits()): T {
++  if (before === undefined || now === undefined || now <= before) return output
++  return { ...output, output: output.output ? `${NOTE}\n${output.output}` : NOTE }
++}
+diff --git a/packages/core/src/tool/plugin/shell.ts b/packages/core/src/tool/plugin/shell.ts
+index ffe6c0068c856574e1efcc8401f37920a12e5bd5..c9e004530aee26479d3a6da98331d34fe011d6c5 100644
+--- a/packages/core/src/tool/plugin/shell.ts
++++ b/packages/core/src/tool/plugin/shell.ts
+@@ -27,6 +27,7 @@ import { SessionSchema } from "../../session/schema.js"
+ import { Shell } from "../../shell.js"
+ import { ShellPermissions } from "../../shell/permissions.js"
+ import { ShellSelect } from "../../shell/select.js"
++import { ProcessLimit } from "../../shell/process-limit.js"
+ import { ShellResult } from "../../shell/result.js"
+ import { Workspace } from "../../workspace.js"
+ import { toolFailure } from "../runtime.js"
+@@ -156,6 +157,8 @@ const DurableData = Schema.Struct({
+   background: Schema.Boolean,
+   automation: Schema.Boolean,
+   timeoutBackgrounds: Schema.Boolean,
++  /** clank (patches/0023): how often the process limit was hit before the command started. */
++  limitHits: Schema.optionalKey(Schema.Number),
+   ...ShellPersistent.fields,
+ })
+ type Data = typeof DurableData.Type
+@@ -628,6 +631,7 @@ export const Plugin = {
+             // The rg the grep and glob tools use, if already there; the shell never downloads it.
+             const rg = target.environment.local ? yield* ripgrep.installed : undefined
+             const preparedTarget: { value: FileAccess.Target | undefined } = { value: undefined }
++            const limitHits = ProcessLimit.hits()
+             const info = yield* shell.create(
+               {
+                 command: input.command,
+@@ -720,6 +724,7 @@ export const Plugin = {
+               ...(persistent ? ShellPersistent.marked : {}),
+               automation: context.automation !== undefined,
+               timeoutBackgrounds,
++              ...(limitHits === undefined ? {} : { limitHits }),
+             }
+             return data
+           }).pipe(Effect.onError(() => (listener ? Fiber.interrupt(listener) : Effect.void)))
+@@ -768,7 +773,13 @@ export const Plugin = {
+               context.codemode === true && flags.current().codemode_shell_timeout.enabled,
+             ),
+           })
+-        return toolResult(settled.model, timeout.value, settled.structured)
++        // clank (patches/0023): in the output itself, so a Code Mode script that returns only that shows it too.
++        const now = ProcessLimit.hits()
++        return toolResult(
++          ProcessLimit.noted(settled.model, data.limitHits, now),
++          timeout.value,
++          ProcessLimit.noted(settled.structured, data.limitHits, now),
++        )
+       }).pipe(
+         // Shell spans, including the job that waits for a backgrounded command, name the call that started them.
+         Effect.annotateSpans({
+diff --git a/packages/core/test/clank-process-limit.test.ts b/packages/core/test/clank-process-limit.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..29622d9db9a7377541e8df661a110e645ee68814
+--- /dev/null
++++ b/packages/core/test/clank-process-limit.test.ts
+@@ -0,0 +1,30 @@
++// clank (patches/0023): a command that hit the container's process limit says so.
++import { afterAll, expect, test } from "bun:test"
++import fs from "node:fs"
++import os from "node:os"
++import path from "node:path"
++import { ProcessLimit } from "../src/shell/process-limit"
++
++const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clank-pids-"))
++const file = path.join(dir, "pids.events")
++afterAll(() => fs.rmSync(dir, { recursive: true, force: true }))
++
++test("reads Linux's count, and nothing where there is none", () => {
++  fs.writeFileSync(file, "max 12\n")
++  expect(ProcessLimit.hits(file)).toBe(12)
++  fs.writeFileSync(file, "")
++  expect(ProcessLimit.hits(file)).toBeUndefined()
++  expect(ProcessLimit.hits(path.join(dir, "missing"))).toBeUndefined()
++})
++
++test("notes only a command during which the limit was hit", () => {
++  const output = { output: "a\n", exit: 0 }
++  expect(ProcessLimit.noted(output, 3, 3)).toBe(output)
++  expect(ProcessLimit.noted(output, undefined, 5)).toBe(output)
++  expect(ProcessLimit.noted(output, 3, undefined)).toBe(output)
++  const noted = ProcessLimit.noted(output, 3, 4)
++  expect(noted).toEqual({ output: `${ProcessLimit.NOTE}\na\n`, exit: 0 })
++  // The case that misled the model: no output at all.
++  expect(ProcessLimit.noted({ output: "" }, 3, 4).output).toBe(ProcessLimit.NOTE)
++  expect(ProcessLimit.NOTE.startsWith(ProcessLimit.MARK)).toBe(true)
++})

@@ -37,7 +37,8 @@ export function createServerApi({ serverUrl, password, timeout = 120_000 }) {
               json = undefined
             }
             if (res.statusCode >= 400)
-              reject(new UserError(json?.message ?? `opencode ${method} ${pathname}: ${res.statusCode}`, 502))
+              // `upstream`: what opencode itself answered (404 for a chat that is gone).
+              reject(Object.assign(new UserError(json?.message ?? `opencode ${method} ${pathname}: ${res.statusCode}`, 502), { upstream: res.statusCode }))
             else resolve(json)
           })
         },

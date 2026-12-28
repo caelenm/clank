@@ -1,8 +1,9 @@
 import { createEffect, createMemo, createSelector, createSignal, For, on, onCleanup, Show } from "solid-js"
 import type { SessionInfo } from "@opencode/client"
 import { app, errorText, sessionTitle, type Surface } from "../lib/state"
-import { gateway, opencode, type SearchHit } from "../lib/api"
+import { gateway, opencode, type Processes, type SearchHit } from "../lib/api"
 import { pollVisible } from "../lib/poll"
+import { usedText } from "../lib/process-limit"
 import { relativeTime, repoDir, repoName, worktreeName } from "../lib/format"
 import { Glyph, Icon } from "./icons"
 import { ask, confirm, Menu, Modal } from "./ui"
@@ -55,6 +56,13 @@ export function Sidebar(props: { onNavigate?: () => void }) {
   const stopCounting = pollVisible(countNeeds, 30_000)
   onCleanup(() => stopCounting())
   createEffect(on(() => [app.route().name, app.busy().size], () => void countNeeds(), { defer: true }))
+
+  // At the limit no command can start, in any chat; the agent then seems to do nothing right.
+  const [procs, setProcs] = createSignal<Processes>()
+  const countProcs = () => gateway.processes().then(setProcs, () => {})
+  void countProcs()
+  const stopProcs = pollVisible(countProcs, 30_000)
+  onCleanup(() => stopProcs())
 
   function togglePlugins(anchor: HTMLElement) {
     if (pluginsAnchor()) return setPluginsAnchor(undefined)
@@ -209,6 +217,12 @@ export function Sidebar(props: { onNavigate?: () => void }) {
         )}
       </Show>
 
+      <Show when={procs()?.nearly}>
+        <button class="sb-warn" onClick={() => openSettings("internet")}>
+          <Icon name="alert" size={15} />
+          <span>The server is almost out of processes ({usedText(procs())}), so commands may fail. See Settings → Container.</span>
+        </button>
+      </Show>
       <div class="sb-footer">
         <button class="icon-btn" style={{ padding: 0 }} title="Personalization" onClick={() => openSettings("personalization")}>
           <Avatar />

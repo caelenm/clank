@@ -59,7 +59,7 @@ services:
       # Shown in Settings; keep in step with the server's limits below.
       CLANK_MEM_LIMIT: 4g
       CLANK_CPUS: "2"
-      CLANK_PIDS_LIMIT: "512"
+      CLANK_PIDS_LIMIT: "2048"
     volumes:
       # opencode.json, git credentials and config, the endpoint key (shared with the server)
       - ${APP_DATA_DIR}/data/config:/config
@@ -143,7 +143,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    pids_limit: 512
+    pids_limit: 2048
     read_only: true
     # /tmp allows running programs: build tools and test runners compile and run there.
     tmpfs:

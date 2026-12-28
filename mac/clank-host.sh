@@ -213,7 +213,7 @@ handle() {
     memgb=$(host_mem_gb); cpus_max=$(host_cpus)
     mem=$(clank_env_get CLANK_MEM_LIMIT); mem=${mem:-4g}
     cpus=$(clank_env_get CLANK_CPUS); cpus=${cpus:-2}
-    pids=$(clank_env_get CLANK_PIDS_LIMIT); pids=${pids:-512}
+    pids=$(clank_env_get CLANK_PIDS_LIMIT); pids=${pids:-2048}
     case $method in
       GET) reply 200 "{\"mem\":\"$mem\",\"cpus\":\"$cpus\",\"pids\":\"$pids\",\"max\":{\"memGB\":$memgb,\"cpus\":$cpus_max}}"; return ;;
       PUT) ;;

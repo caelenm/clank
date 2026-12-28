@@ -353,7 +353,7 @@ export function PreviewTab(props: { dir?: string; active: boolean; agentUsed: bo
       setError(undefined)
       await step(next)
     } catch (e) {
-      setError(errorText(e))
+      setError((e as Error)?.name === "TimeoutError" ? "The server didn't answer in 20 seconds" : errorText(e))
     } finally {
       loading = false
     }
@@ -415,10 +415,14 @@ export function PreviewTab(props: { dir?: string; active: boolean; agentUsed: bo
   async function stopServer(id: string) {
     try {
       await gateway.previewStop(id)
-      await load()
+      // Waiting for this one to start is over too.
+      if (goal()?.asked.includes(`server:${id}`)) setGoal(undefined)
+      setInfo((i) => i && { ...i, servers: i.servers.filter((s) => s.id !== id) })
     } catch (e) {
       app.toast(errorText(e), true)
     }
+    // Also after a failure: the list may be what was wrong.
+    await load()
   }
 
   // ---- which page shows, and at what size
@@ -565,6 +569,7 @@ function Start(props: {
             <>
               <h4>Preview your app</h4>
               <p class="muted">Runs the project's dev server in the sandbox and shows it here, live. Click and type in it like in any browser.</p>
+              <Show when={props.error}><div class="notice warn">This may be out of date: {props.error}</div></Show>
               <Show when={info().warning}>{(w) => <div class="notice warn">{w()}</div>}</Show>
               <Show when={doing()}>
                 {(d) => (

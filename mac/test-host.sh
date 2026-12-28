@@ -93,7 +93,7 @@ for name in My-Proj-2 a-b-c photos hidden; do request DELETE "/folders/$name" >/
 
 echo "Resources"
 export CLANK_TEST_MEM_GB=16 CLANK_TEST_CPUS=8
-request GET /resources; expect 200 '"mem":"4g","cpus":"2","pids":"512","max":{"memGB":16,"cpus":8}' "defaults, and this computer's size"
+request GET /resources; expect 200 '"mem":"4g","cpus":"2","pids":"2048","max":{"memGB":16,"cpus":8}' "defaults, and this computer's size"
 request PUT /resources '{"mem":"6g","cpus":"1.5","pids":"1024"}'; expect 200 '"restarting":true' "PUT resources"
 grep -q '^CLANK_MEM_LIMIT=6g$' "$CLANK_DATA/.env" && grep -q '^CLANK_CPUS=1.5$' "$CLANK_DATA/.env" && grep -q '^CLANK_PIDS_LIMIT=1024$' "$CLANK_DATA/.env" && pass "written to the .env" || fail ".env: $(cat "$CLANK_DATA/.env")"
 request GET /resources; expect 200 '"mem":"6g","cpus":"1.5","pids":"1024"' "read back"

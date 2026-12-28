@@ -10,7 +10,8 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { createStorage, sizeOf } from "../gateway/storage.mjs"
+import { createEraser, createStorage, sizeOf } from "../gateway/storage.mjs"
+import { run } from "../server/clank-files.mjs"
 
 const MB = 1024 * 1024
 
@@ -243,6 +244,13 @@ test("sizeOf counts nested files and skips symlinks", async () => {
   assert.equal(sizeOf(path.join(c.cacheDir, "missing")), 0)
 })
 
+/** The server's shell, for the one command deleting uses: the real clank-files, on this workspace. */
+const serverShell = (workspace, asked = []) => async (cwd, command) => {
+  const [, op, json] = /^\/usr\/local\/bin\/clank-files (\w+) '([^]*)'$/.exec(command)
+  asked.push([op, JSON.parse(json).path])
+  return { exit: 0, output: `${JSON.stringify(run(op, JSON.parse(json), workspace))}\n` }
+}
+
 /** The same container, with the workspace and home folder listed too (Settings → Storage since 0.4.21). */
 function fullContainer() {
   const c = fakeContainer()
@@ -256,7 +264,9 @@ function fullContainer() {
   })
   makeTree(home, { ".npm/_cacache/x": 20 * MB, ".m2/repository/y.jar": 5 * MB, ".ssh/id_ed25519": 400, ".bashrc": 100 })
   const asked = []
+  const erased = []
   const storage = createStorage({
+    erase: createEraser({ shell: serverShell(c.workspace, erased), workspace: c.workspace }),
     cacheDir: c.cacheDir,
     packagesDir: c.packagesDir,
     packsDir: c.packsDir,
@@ -270,7 +280,7 @@ function fullContainer() {
     removePack: async () => {},
     removeModel: async () => {},
   })
-  return { ...c, home, storage, asked }
+  return { ...c, home, storage, asked, erased }
 }
 
 test("repos, file folders and home caches are listed, each with what deleting it means", async () => {
@@ -314,4 +324,35 @@ test("crafted repo, files and home ids delete nothing", async () => {
     await assert.rejects(() => c.storage.remove({ ids: [id] }), /not something clank may delete/i, id)
   assert.ok(fs.existsSync(path.join(c.home, ".ssh/id_ed25519")))
   assert.ok(fs.existsSync(path.join(c.workspace, "repo/src/main.rs")))
+})
+
+test("the workspace is only deleted in by the server: the gateway's is read-only", async () => {
+  const c = fullContainer()
+  const list = (await c.storage.list()).objects
+  const id = (name) => list.find((o) => o.name === name).id
+  await c.storage.remove({ ids: [id("shared"), id("owner/tool")] })
+  assert.deepEqual(c.erased.sort(), [["empty", "shared"], ["remove", "owner/tool"]])
+  assert.deepEqual(fs.readdirSync(path.join(c.workspace, "shared")), [])
+  assert.ok(!fs.existsSync(path.join(c.workspace, "owner/tool")))
+})
+
+test("what the server can't delete is said, and what is gone already counts as deleted", async () => {
+  const c = fullContainer()
+  const answer = (output) => createEraser({ shell: async () => ({ exit: 0, output }), workspace: c.workspace })("empty", path.join(c.workspace, "shared"))
+  await assert.rejects(answer('{"error":"The disk is full","code":"ENOSPC"}\n'), /disk is full/)
+  await assert.rejects(answer("bash: fork: retry: Resource temporarily unavailable\n"), /didn't answer/)
+  await answer('{"error":"This folder was already deleted","code":"gone"}\n')
+})
+
+test("emptying a folder keeps it, and what a link in it leads to", () => {
+  const { workspace } = fakeContainer()
+  fs.mkdirSync(path.join(workspace, "shared/sub"), { recursive: true })
+  fs.writeFileSync(path.join(workspace, "shared/sub/x"), "x")
+  fs.symlinkSync(path.join(workspace, "repo"), path.join(workspace, "shared/link"))
+  assert.equal(run("empty", { dir: workspace, path: "shared" }, workspace).ok, true)
+  assert.deepEqual(fs.readdirSync(path.join(workspace, "shared")), [])
+  assert.ok(fs.existsSync(path.join(workspace, "repo/src/main.rs")))
+  for (const p of ["../config", "/etc", "", ".", "repo/.git"]) assert.ok(run("empty", { dir: workspace, path: p }, workspace).error, p)
+  assert.equal(run("empty", { dir: workspace, path: "nothing" }, workspace).code, "gone")
+  assert.match(run("empty", { dir: workspace, path: "repo/src/main.rs" }, workspace).error, /Not a folder/)
 })

@@ -1,5 +1,5 @@
 diff --git a/packages/core/src/plugin/context-trim.ts b/packages/core/src/plugin/context-trim.ts
-index a191920426c1828abd335f69e225a29467470dee..5c1a2185a0db84732c78caed860b9832181305e3 100644
+index a191920426c1828abd335f69e225a29467470dee..50ed2b44fd09e6b6082a111522d24f2e2be86017 100644
 --- a/packages/core/src/plugin/context-trim.ts
 +++ b/packages/core/src/plugin/context-trim.ts
 @@ -1,27 +1,28 @@
@@ -50,7 +50,7 @@ index a191920426c1828abd335f69e225a29467470dee..5c1a2185a0db84732c78caed860b9832
  const MAX_MATCHES = 20
  const SNIPPET = 240
  const PAGE = 50
-@@ -100,34 +104,83 @@ export const Plugin = define({
+@@ -100,34 +104,85 @@ export const Plugin = define({
      const window = (event: SessionHooks["context"]) =>
        OptimizePlugin.resolveModel(ctx, event).pipe(Effect.map((model) => inputWindow(model.limit)))
  
@@ -66,6 +66,8 @@ index a191920426c1828abd335f69e225a29467470dee..5c1a2185a0db84732c78caed860b9832
 +        if (Efficiency.CODE_AGENTS.has(event.agent)) for (const name of Efficiency.DROPPED) delete event.tools[name]
 +        event.system.push(SystemPart.make(Efficiency.INSTRUCTIONS))
 +      }
++      // Not a subagent: its report goes to the agent that asked, and nobody reads along.
++      if (Efficiency.CODE_AGENTS.has(event.agent)) event.system.push(SystemPart.make(Efficiency.TALK))
 +      const mode = s.replay?.[`${providerID}/${event.model.id}`] ?? "full"
 +      const original = [...event.messages]
 +      const replay = (messages: ReadonlyArray<(typeof event.messages)[number]>) =>
@@ -141,7 +143,7 @@ index a191920426c1828abd335f69e225a29467470dee..5c1a2185a0db84732c78caed860b9832
          const size = yield* window(event)
          event.result = { summary: ContextTrim.digest(event.messages, size) }
          // The boundary's turn is about to be folded into the checkpoint.
-@@ -136,6 +189,15 @@ export const Plugin = define({
+@@ -136,6 +191,15 @@ export const Plugin = define({
        }).pipe(Effect.catch(() => Effect.void)),
      )
  
@@ -851,10 +853,10 @@ index d7a2b41b59e56d801eed98b670e15cb2ce733afc..53bd204ee00f66e1df7cac2d24f2ba8e
      const book = hidden.length ? ledger(input.messages, hidden, Math.floor(window * LEDGER_SHARE)) : ""
 diff --git a/packages/core/src/session/efficiency.ts b/packages/core/src/session/efficiency.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..bdb62fa96d8f37366b9e642a8dc80d0f2e192595
+index 0000000000000000000000000000000000000000..ccee192df576d01f6154cffb7217027be5dce5d4
 --- /dev/null
 +++ b/packages/core/src/session/efficiency.ts
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,105 @@
 +export * as Efficiency from "./efficiency.js"
 +
 +import { AssistantMessage, type Message } from "@opencode/ai/effect"
@@ -949,6 +951,17 @@ index 0000000000000000000000000000000000000000..bdb62fa96d8f37366b9e642a8dc80d0f
 +- Run the build and the tests in one command that prints only failures and errors.
 +- After meaningful results, briefly note findings, changed paths and lines, decisions, tests, exact unresolved errors and the next step. Older tool output may be removed.
 +- When the same problem survives three attempts, stop repeating variations: say what you know, then try a simpler approach or ask the user.`
++
++/**
++ * Added to the system prompt of Code agents, on every endpoint. opencode asks some models to keep the user posted and
++ * says nothing about it to the rest (DeepSeek, for one, then works through dozens of steps without a word).
++ */
++export const TALK = `# Talking to the user
++
++The user reads the chat while you work and can't see your reasoning. Every message that calls a tool must start with a sentence of text for them:
++- First message: what you understood and what you will do.
++- Later messages: what you just found or changed, and what is next. One sentence is enough.
++- When the task is done, finish with a message that has no tool call: what changed, what you checked, and what is left.`
 diff --git a/packages/core/src/session/history.ts b/packages/core/src/session/history.ts
 index d466fefad81aa5168daa259318fc38c04eba498e..406ba19f1387fd1cc348db5ae4983640794f0319 100644
 --- a/packages/core/src/session/history.ts
@@ -1778,10 +1791,10 @@ index 0000000000000000000000000000000000000000..cf39db97202a5e20e147ec2b120e7f8b
 +})
 diff --git a/packages/core/test/clank-efficiency.test.ts b/packages/core/test/clank-efficiency.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..deedc40d158c48139096ac03f211c4ff2a3f72ea
+index 0000000000000000000000000000000000000000..52e3622de8363ec27bf129bb146e54d46a4de7ba
 --- /dev/null
 +++ b/packages/core/test/clank-efficiency.test.ts
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,76 @@
 +// clank (patches/0008): earlier steps' reasoning and the instructions for remote endpoints.
 +import { beforeAll, describe, expect, test } from "bun:test"
 +import { type Message, ToolMessage, ToolResultPart, UserMessage } from "@opencode/ai/effect"
@@ -1851,6 +1864,12 @@ index 0000000000000000000000000000000000000000..deedc40d158c48139096ac03f211c4ff
 +test("instructions ask for fewer steps and for a change of approach when stuck", () => {
 +  expect(Efficiency.INSTRUCTIONS).toContain("execute")
 +  expect(Efficiency.INSTRUCTIONS).toContain("three attempts")
++})
++
++test("Code agents are asked to keep the user posted, and to finish with a summary", () => {
++  expect(Efficiency.TALK).toContain("must start with a sentence of text")
++  expect(Efficiency.TALK).toContain("finish with a message that has no tool call")
++  expect([...Efficiency.CODE_AGENTS]).toEqual(["build", "plan"])
 +})
 diff --git a/packages/core/test/clank-output-budget.test.ts b/packages/core/test/clank-output-budget.test.ts
 new file mode 100644

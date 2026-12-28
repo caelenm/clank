@@ -7,7 +7,7 @@ import http from "node:http"
 import os from "node:os"
 import path from "node:path"
 import { createSandboxProxy, gitPathAllowed, route } from "../gateway/sandboxproxy.mjs"
-import { createSettings, gitconfig, mergeProviders, moveSecrets, providerBlock } from "../gateway/settings.mjs"
+import { createSettings, endpointHeaders, gitconfig, mergeProviders, moveSecrets, providerBlock } from "../gateway/settings.mjs"
 
 const endpoints = [{ id: "clank", providerID: "clank", baseURL: "https://api.example/v1", headers: { "X-Org": "o" } }]
 const remotes = { gh: { id: "gh", baseURL: "https://github.com", username: "me" }, sub: { id: "sub", baseURL: "https://git.example/gitea" } }
@@ -183,4 +183,27 @@ test("a summary for another service is masked on the way out; one that can't be 
     proxy.close()
     upstream.close()
   }
+})
+
+test("model endpoints see clank's name, never opencode's, unless the endpoint has one of its own", async () => {
+  const names = []
+  const upstream = await listen((req, res) => (names.push(req.headers["user-agent"]), req.resume(), res.end("{}")))
+  let headers = {}
+  const baseURL = `http://127.0.0.1:${upstream.address().port}/v1`
+  const settings = { endpoints: () => [{ id: "clank", providerID: "clank", baseURL, headers }], remote: () => undefined, apiKey: () => "k", token: () => "" }
+  const proxy = createSandboxProxy({ port: 0, settings, fromServer: async () => true, log: {} })
+  const at = `http://127.0.0.1:${await proxy.start()}/llm/clank/chat/completions`
+  const send = () => fetch(at, { method: "POST", headers: { "content-type": "application/json", "user-agent": "opencode/2.6.7" }, body: "{}" }).then((r) => r.text())
+  try {
+    await send()
+    headers = { "User-Agent": "mine/1" }
+    await send()
+    assert.deepEqual(names, ["clank", "mine/1"])
+  } finally {
+    proxy.close()
+    upstream.close()
+  }
+  // The gateway's own calls (Test, model lists, probes) go by the same name.
+  assert.equal(endpointHeaders({}, { headers: {}, apiKey: "" })["user-agent"], "clank")
+  assert.deepEqual(Object.entries(endpointHeaders({}, { headers: { "User-Agent": "mine/1" }, apiKey: "" })).filter(([k]) => /agent/i.test(k)), [["User-Agent", "mine/1"]])
 })
