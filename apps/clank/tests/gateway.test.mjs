@@ -1666,6 +1666,16 @@ test("security: a model kept out of Auto is never auto-approved", async () => {
     server.close()
   }
 })
+test("modelinfo: NanoGPT's detailed list, asked for only there: sizes, images, tools, and prices per million", async () => {
+  const { modelInfo, modelsPath } = await import("../gateway/modelinfo.mjs")
+  assert.deepEqual(["nano-gpt.com", "api.nano-gpt.com", "notnano-gpt.com", "openrouter.ai"].map(modelsPath), ["/models?detailed=true", "/models?detailed=true", "/models", "/models"])
+  // As it answered in December 2026.
+  const info = await modelInfo(
+    [{ id: "deepseek/deepseek-v4.1-flash-1214", context_length: 1048576, max_output_tokens: 393216, architecture: { input_modalities: ["text", "image"] }, capabilities: { vision: true, tool_calling: true, parallel_tool_calls: true, structured_output: true }, supported_parameters: ["tools", "parallel_tool_calls"], pricing: { prompt: 0.285, completion: 1.14, cacheReadInputPer1kTokens: 0.000006, currency: "USD", unit: "per_million_tokens" } }],
+    { get: async () => assert.fail("everything was in the list"), base: "https://nano-gpt.com/api/v1" },
+  )
+  assert.deepEqual(info["deepseek/deepseek-v4.1-flash-1214"], { tools: true, parallel: true, structured: true, vision: true, visionSource: "endpoint", context: 1048576, output: 393216, rates: { input: 0.285, output: 1.14, cacheRead: 0.006, cacheWrite: 0 }, ratesSource: "endpoint" })
+})
 test("modelinfo: vision and prices from endpoint metadata, never a model call", async () => {
   const { modelInfo, guessVision } = await import("../gateway/modelinfo.mjs")
   const calls = []

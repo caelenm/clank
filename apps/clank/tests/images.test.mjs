@@ -64,6 +64,7 @@ test("what it cost, however the endpoint says so", () => {
   assert.equal(reportedCost({ usage: { cost: 0.04 } }), 0.04)
   assert.equal(reportedCost({ usage: { cost_in_usd_ticks: 200_000_000 } }), 0.02)
   assert.equal(reportedCost({}, new Headers({ "x-litellm-response-cost": "0.03" })), 0.03)
+  assert.equal(reportedCost({ cost: 0.005, paymentSource: "USD" }), 0.005)
   for (const j of [{}, { usage: { cost: "x" } }, { usage: { cost: -1 } }, undefined]) assert.equal(reportedCost(j, new Headers()), undefined)
 })
 
@@ -100,6 +101,20 @@ test("a host that refuses response_format is asked again without it, and only th
   assert.match(job.error, /answered 400: Your prompt was rejected sk-\[redacted\]/)
   t.images.cancel(job.id)
   assert.equal(t.images.list().jobs.length, 0)
+})
+
+test("a wrong address says so, not that the model is missing", async () => {
+  const page = () => new Response('<!DOCTYPE html><html lang="en"><head>', { status: 404, headers: { "content-type": "text/html" } })
+  const s = setup({ answer: page })
+  s.images.start({ prompt: "x" })
+  assert.match((await s.settled()).jobs[0].error, /answered with a web page, not an image API \(404\).*usually ends in \/v1\.$/)
+  await assert.rejects(s.images.models({ baseURL: "https://nano-gpt.com/api" }), /for NanoGPT https:\/\/nano-gpt\.com\/api\/v1/)
+})
+
+test("NanoGPT's image models come from their own list", async () => {
+  const s = setup({ answer: () => reply({ data: [{ id: "z-image-turbo", architecture: { output_modalities: ["image"] } }] }) })
+  assert.deepEqual((await s.images.models({ baseURL: "https://nano-gpt.com/api/v1" })).models, ["z-image-turbo"])
+  assert.equal(s.sent[0].url, "https://nano-gpt.com/api/v1/image-models")
 })
 
 test("security: the key goes only to the address it was saved with", async () => {

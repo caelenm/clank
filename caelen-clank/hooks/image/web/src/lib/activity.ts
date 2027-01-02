@@ -7,6 +7,7 @@ export type Activity =
   | { kind: "browser"; id: string; time: number; status: string; action: string; url?: string }
 
 import { redact } from "./redact"
+import { pairDiffs } from "./tool-diffs"
 
 const str = (v: unknown) => (typeof v === "string" ? v : "")
 
@@ -60,14 +61,10 @@ export function activities(messages: any[], dir?: string): Activity[] {
       const diffs: Diff[] = Array.isArray(meta.files) ? meta.files.filter((f: any) => f && typeof f.file === "string") : []
       if (part.name === "execute") {
         const calls = Array.isArray(meta.toolCalls) ? meta.toolCalls : []
-        const seen = new Set<Diff>()
-        calls.forEach((c: any, i: number) => {
-          const acts = fromCall(String(c.tool ?? ""), c.input, undefined, { ...base, id: `${part.id}#${i}`, status: c.status ?? base.status }, dir, diffs)
-          for (const a of acts) if (a.kind === "file" && a.diff) seen.add(a.diff)
-          out.push(...acts)
-        })
+        const changes = pairDiffs(calls, diffs)
+        calls.forEach((c: any, i: number) => out.push(...fromCall(String(c.tool ?? ""), c.input, undefined, { ...base, id: `${part.id}#${i}`, status: c.status ?? base.status }, dir, changes.of[i])))
         // Changes the script made without a matching call.
-        diffs.filter((d) => !seen.has(d)).forEach((d, i) => out.push({ kind: "file", ...base, id: `${part.id}~${i}`, action: "edit", path: absolute(d.file, dir), diff: d }))
+        changes.rest.forEach((d, i) => out.push({ kind: "file", ...base, id: `${part.id}~${i}`, action: "edit", path: absolute(d.file, dir), diff: d }))
         continue
       }
       out.push(...fromCall(part.name, part.state?.input, part.state, base, dir, diffs))

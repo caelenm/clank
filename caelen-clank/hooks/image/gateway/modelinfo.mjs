@@ -1,7 +1,8 @@
 // What each model of an endpoint can do and costs, from the endpoint's own metadata: never a model
 // call, so finding out costs nothing. Sources, in order (each fills what the earlier ones left):
 //
-//   /models list    OpenRouter: architecture.input_modalities, pricing (USD per token), context_length
+//   /models list    OpenRouter: architecture.input_modalities, pricing (USD per token), context_length;
+//                   NanoGPT (?detailed=true): the same, prices per million tokens, max_output_tokens
 //   /model/info     LiteLLM: model_info.supports_vision, input/output_cost_per_token, max_*_tokens
 //   /api/show       Ollama (POST, per model): capabilities ["vision", ...], <arch>.context_length
 //   /api/v0/models  LM Studio: type "vlm" | "llm", max_context_length
@@ -13,6 +14,10 @@
 // Rates are USD per million tokens, as opencode's config wants them.
 
 const VISION_NAME = /(^|[^a-z])(llava|bakllava|vl|vlm|vision|pixtral|moondream|minicpm-?v|internvl|cogvlm|idefics|smolvlm|paligemma|molmo|gemma-?3n?(?![-:_]?(270m|1b))|gemma-?4|llama-?4|llama3\.2-vision|mistral-small-3\.[12]|gpt-4o|gpt-4\.1|gpt-5|claude|gemini|omni|kimi-vl|glm-4\.?\dv)([^a-z]|$)/i
+/** NanoGPT's plain list has only ids; sizes, images and prices are in the detailed one (1.8 MB, so only there). */
+export const isNanoGPT = (hostname) => hostname === "nano-gpt.com" || hostname.endsWith(".nano-gpt.com")
+export const modelsPath = (hostname) => (isNanoGPT(hostname) ? "/models?detailed=true" : "/models")
+
 const perMillion = (v) => {
   const n = Number(v)
   return Number.isFinite(n) && n > 0 ? Math.round(n * 1e6 * 1e6) / 1e6 : 0
@@ -45,12 +50,23 @@ export async function modelInfo(list, { get, base, maxProbes = 40 }) {
     const mods = m.architecture?.input_modalities ?? m.input_modalities ?? m.modalities?.input
     if (Array.isArray(mods)) (x.vision = mods.includes("image")), (x.visionSource = "endpoint")
     else if (typeof m.architecture?.modality === "string") (x.vision = /image/.test(m.architecture.modality.split("->")[0])), (x.visionSource = "endpoint")
+    // NanoGPT: { vision: true, tool_calling: true, … }
+    if (m.capabilities && !Array.isArray(m.capabilities) && typeof m.capabilities === "object") {
+      const c = m.capabilities
+      if (typeof c.vision === "boolean") (x.vision = c.vision), (x.visionSource = "endpoint")
+      if (typeof c.tool_calling === "boolean") x.tools = c.tool_calling
+      if (typeof c.parallel_tool_calls === "boolean") x.parallel = c.parallel_tool_calls
+      if (typeof c.structured_output === "boolean") x.structured = c.structured_output
+    }
     if (Array.isArray(m.capabilities)) (x.vision = m.capabilities.includes("vision")), (x.visionSource = "endpoint")
     if (Number(m.context_length) > 0) x.context = Number(m.context_length)
     if (Number(m.top_provider?.max_completion_tokens) > 0) x.output = Number(m.top_provider.max_completion_tokens)
+    else if (Number(m.max_output_tokens) > 0) x.output = Number(m.max_output_tokens)
     const p = m.pricing
     if (p && (p.prompt !== undefined || p.completion !== undefined)) {
-      x.rates = { input: perMillion(p.prompt), output: perMillion(p.completion), cacheRead: perMillion(p.input_cache_read), cacheWrite: perMillion(p.input_cache_write) }
+      // Per token (OpenRouter), or per million tokens where the entry says so (NanoGPT).
+      if (p.unit === "per_million_tokens") x.rates = { input: Number(p.prompt) || 0, output: Number(p.completion) || 0, cacheRead: Math.round((Number(p.cacheReadInputPer1kTokens) || 0) * 1e9) / 1e6, cacheWrite: Math.round((Number(p.cacheWriteInputPer1kTokens) || 0) * 1e9) / 1e6 }
+      else x.rates = { input: perMillion(p.prompt), output: perMillion(p.completion), cacheRead: perMillion(p.input_cache_read), cacheWrite: perMillion(p.input_cache_write) }
       x.ratesSource = "endpoint"
     }
   }

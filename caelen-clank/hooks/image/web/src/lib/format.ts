@@ -138,15 +138,40 @@ export function toolLabel(tool: string, input: Record<string, unknown> | undefin
   return { ...label, target: redact(label.target) }
 }
 
+/** "lines 1360–1519" of a read that asked for a part. */
+function readRange(i: Record<string, unknown>) {
+  const offset = Number(i.offset) || 0
+  const limit = Number(i.limit) || 0
+  if (offset < 0) return `last ${-offset} lines`
+  if (limit) return offset > 1 ? `lines ${offset}–${offset + limit - 1}` : `first ${limit} lines`
+  return offset > 1 ? `from line ${offset}` : ""
+}
+
+/**
+ * A command's line on its row. One that writes a file from its own text (cat > x <<'EOF') says which, how long, and what
+ * it runs then: ten of those in a row otherwise look the same.
+ */
+function commandLine(command: string) {
+  const lines = command.split("\n")
+  const at = lines.findIndex((l) => l.trim())
+  const doc = /(?:^|[\s;&|(])cat\s*(?:>>?\s*(\S+)\s*<<-?\s*(["']?)(\w+)\2|<<-?\s*(["']?)(\w+)\4\s*>>?\s*(\S+))/.exec(lines[at] ?? "")
+  if (!doc) return firstLine(command)
+  const file = doc[1] ?? doc[6]
+  const end = lines.findIndex((l, i) => i > at && l.trim() === (doc[3] ?? doc[5]))
+  const size = (end < 0 ? lines.length : end) - at - 1
+  const next = end < 0 ? "" : firstLine(lines.slice(end + 1).join("\n")).trim()
+  return `cat > ${file} (${size} line${size === 1 ? "" : "s"})${next ? `, then ${next}` : ""}`
+}
+
 function rawToolLabel(tool: string, input: Record<string, unknown> | undefined): ToolLabel {
   const i = input ?? {}
   const name = tool.split(".").at(-1) ?? tool
   switch (name) {
     case "shell":
     case "bash":
-      return { verb: "Bash", target: firstLine(str(i.command)), kind: "shell" }
+      return { verb: "Bash", target: commandLine(str(i.command)), kind: "shell" }
     case "read":
-      return { verb: "Read", target: str(i.path ?? i.filePath), kind: "read" }
+      return { verb: "Read", target: [str(i.path ?? i.filePath), readRange(i)].filter(Boolean).join(", "), kind: "read" }
     case "edit":
     case "patch":
     case "apply_patch":

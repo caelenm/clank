@@ -216,6 +216,22 @@ const shell = (command) => tool(`return await tools.shell({command: ${JSON.strin
   check(phoneMode && phoneMode.x >= 0 && phoneMode.x + phoneMode.width <= 390, `phone: Build/Plan/Auto stays on screen (${phoneMode ? Math.round(phoneMode.x) : "?"}px)`)
   if (SHOTS) await p3.screenshot({ path: `${SHOTS}/e2e-7-phone.png` })
 
+  // Someone new to this browser: the repos on the start page are offered, none is picked.
+  {
+    const fresh = await browser.newContext({ viewport: { width: 1200, height: 800 } })
+    const first = await fresh.newPage()
+    await first.goto(PAGE)
+    await first.locator(".env-row", { hasText: "fixme" }).waitFor({ timeout: 15000 })
+    if (!(await first.locator(".composer textarea").isVisible().catch(() => false))) await first.locator("[role=tab][title=Code]").click()
+    await first.locator(".composer textarea").fill("where am I")
+    await first.keyboard.press("Enter")
+    const where = first.locator(".modal.small", { hasText: "Where should this session work?" })
+    check(await where.waitFor({ timeout: 10000 }).then(() => true, () => false) && /fixme/.test(await where.innerText()), "without a repo picked, it asks where to work")
+    await where.locator(".btn", { hasText: "Cancel" }).click()
+    check((await first.locator(".composer textarea").inputValue()) === "where am I" && !/\/s\//.test(first.url()), "and closing that sends nothing")
+    await fresh.close()
+  }
+
   console.log("7. Chat")
   // Chat has its own default model; Code keeps opencode's (mock-priced, from the setup).
   await api("PUT", "/clank/api/endpoint", { chatModel: "mock-free" })
@@ -437,8 +453,13 @@ const shell = (command) => tool(`return await tools.shell({command: ${JSON.strin
   await added.hover()
   await added.locator(".dl-add").click()
   await page.locator(".cm-comment-box textarea").fill("Should be a plus")
+  // The agent goes on to another file meanwhile: the note stays, and so does what is in it.
+  await api("POST", `/api/session/${(made.data ?? made).id}/prompt`, { text: `#tool write ${JSON.stringify({ path: "later.js", content: "exports.later = 1\n" })}` })
+  await page.locator(".ap-file", { hasText: "later.js" }).waitFor({ timeout: 30000 }).catch(() => {})
+  check((await page.locator(".cm-comment-box textarea").inputValue({ timeout: 5000 }).catch(() => "gone")) === "Should be a plus", "a comment being written stays while the agent works on")
   await page.locator(".cm-comment-box .btn.primary").click()
   const box = page.locator(".composer textarea")
+  await page.locator(".ap-file", { hasText: "add.js" }).click()
   check(/^`add\.js` line 1:[^]*a \* b[^]*Should be a plus$/.test(await box.inputValue()), "a comment on a line of a diff goes into the message box")
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-13-diff.png` })
   await box.fill("")

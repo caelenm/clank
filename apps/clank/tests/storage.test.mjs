@@ -10,7 +10,8 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { createEraser, createStorage, sizeOf } from "../gateway/storage.mjs"
+import { createEraser, createStorage, createStore, sizeOf } from "../gateway/storage.mjs"
+import * as clankStore from "../server/clank-store.mjs"
 import { run } from "../server/clank-files.mjs"
 
 const MB = 1024 * 1024
@@ -355,4 +356,61 @@ test("emptying a folder keeps it, and what a link in it leads to", () => {
   for (const p of ["../config", "/etc", "", ".", "repo/.git"]) assert.ok(run("empty", { dir: workspace, path: p }, workspace).error, p)
   assert.equal(run("empty", { dir: workspace, path: "nothing" }, workspace).code, "gone")
   assert.match(run("empty", { dir: workspace, path: "repo/src/main.rs" }, workspace).error, /Not a folder/)
+})
+
+/** As on Linux, Windows and Mac: the gateway has the workspace only, and the server the home and package volumes. */
+function splitContainer() {
+  const c = fullContainer()
+  const roots = { cache: c.cacheDir, home: c.home, library: c.packagesDir, pack: c.packsDir }
+  const packs = []
+  const shell = async (cwd, command) => {
+    const [, op, json] = /^\/usr\/local\/bin\/clank-store (\w+)(?: '([^]*)')?$/.exec(command)
+    let out
+    try {
+      out = op === "list" ? clankStore.list(roots) : clankStore.remove(JSON.parse(json), roots)
+    } catch (e) {
+      out = { error: e.message }
+    }
+    return { exit: 0, output: `${JSON.stringify(out)}\n` }
+  }
+  const none = path.join(c.dir, "not-mounted")
+  const storage = createStorage({
+    cacheDir: path.join(none, "cache"),
+    packagesDir: path.join(none, "packages"),
+    packsDir: path.join(none, "packages", "packs"),
+    protectedDirs: [c.workspace, c.config],
+    workspaceDir: c.workspace,
+    homeDir: path.join(none, "home"),
+    store: createStore({ shell, workspace: c.workspace }),
+    erase: createEraser({ shell: serverShell(c.workspace), workspace: c.workspace }),
+    repoState: async () => ({ [path.join(c.workspace, "repo")]: { dirty: true, unpushed: false } }),
+    removePack: async (id) => void packs.push(id),
+    log: {},
+  })
+  return { ...c, storage, packs, roots, shell }
+}
+
+test("without the volumes, the server's list gives the same objects as measuring them here", async () => {
+  const c = splitContainer()
+  const here = fullContainer()
+  const brief = (l) => l.objects.map((o) => [o.id, o.name, o.detail, o.size]).sort()
+  assert.deepEqual(brief(await c.storage.list()), brief(await here.storage.list()))
+})
+
+test("and deletes through it: caches and libraries there, packs with clank-pack, nothing else", async () => {
+  const c = splitContainer()
+  const r = await c.storage.remove({ ids: ["cache:uv", "library:python", "home:npm", "pack:chromium"] })
+  assert.deepEqual([r.removed.map((o) => o.id).sort(), r.queued.map((o) => o.id), r.failed], [["cache:uv", "home:npm", "library:python"], ["pack:chromium"], []])
+  assert.deepEqual([fs.existsSync(path.join(c.cacheDir, "uv")), fs.existsSync(path.join(c.cacheDir, "pip")), fs.existsSync(path.join(c.home, ".npm")), fs.existsSync(path.join(c.packsDir, "chromium"))], [false, true, false, true])
+  assert.deepEqual(c.packs, ["chromium"])
+  await assert.rejects(c.storage.remove({ ids: ["home:ssh"] }), /Not something clank may delete/)
+  for (const bad of [{ kind: "home", name: ".ssh" }, { kind: "home", name: ".cache" }, { kind: "cache", name: ".." }, { kind: "cache", name: "a/b" }, { kind: "library", name: "bin" }, { kind: "pack", name: "chromium" }, { kind: "etc", name: "x" }, {}])
+    assert.throws(() => clankStore.remove(bad, c.roots), undefined, JSON.stringify(bad))
+  assert.ok(fs.existsSync(path.join(c.home, ".ssh/id_ed25519")))
+})
+
+test("the server's list is cleaned, and without an answer the rest still shows", async () => {
+  const answer = (output) => createStore({ shell: async () => ({ exit: 0, output }), workspace: "/workspace" })
+  assert.deepEqual(await answer(JSON.stringify({ objects: [{ kind: "cache", name: "uv", size: 1 }, { kind: "etc", name: "x", size: 1 }, { kind: "cache", name: "../x", size: 1 }, { kind: "cache", name: "y", size: "2" }, null] })).list(), [{ kind: "cache", name: "uv", size: 1 }])
+  await assert.rejects(answer("bash: clank-store: command not found\n").list(), /didn't answer/)
 })

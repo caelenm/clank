@@ -86,13 +86,33 @@ docker update --pids-limit "$limit" "$SERVER" >/dev/null
 results "$b" | grep -q 'clank: the server is out of processes' && pass "one that does says so, though it printed nothing" || fail "no note: $(results "$b" | tail -c 400)"
 api DELETE "/api/session/$b" >/dev/null
 
-echo "4. Storage, in a workspace the gateway can't write"
+echo "4. A model that repeats itself"
+c=$(chat); allow "$c"
+again='#tool shell {"command":"cat /nowhere"}'
+say "$c" "Look.
+$again
+$again
+$again
+$again
+$again
+$again
+$again"
+n=$(results "$c" | grep -c 'No such file')
+last=$(api GET "/api/session/$c/message?limit=3&order=desc" | json 'j.data.find(m=>m.type==="assistant").content.map(p=>p.type).join()')
+ok "$n $last" "5 text" "is stopped after five times the same, and answers instead"
+docker exec caelen-clank-llm-1 grep -c 'was made 5 times with the same result' /tmp/requests.jsonl >/dev/null && pass "and is told why" || fail "the note didn't reach the model"
+api DELETE "/api/session/$c" >/dev/null
+
+echo "5. Storage, in a workspace the gateway can't write"
 docker exec "$GATEWAY" node -e 'try{require("fs").writeFileSync("/workspace/x","");process.exit(1)}catch(e){process.exit(e.code==="EROFS"?0:1)}' && pass "the gateway can't write there" || fail "the gateway can write in the workspace"
 in_server 'mkdir -p /workspace/shared && echo x > /workspace/shared/.index.jsonl && mkdir -p /workspace/shared/sub && echo y > /workspace/shared/sub/y'
 api POST /clank/api/git/worktree '{"dir":"/workspace/local/procs","name":"gone"}' >/dev/null
 ids=$(api GET /clank/api/storage | json 'JSON.stringify(j.objects.filter(o=>["shared","local/procs","local/procs · gone"].includes(o.name)).map(o=>o.id))')
 r=$(api POST /clank/api/storage/delete "{\"ids\":$ids}")
 ok "$(echo "$r" | json 'j.removed?.length+" "+j.failed?.length')" "3 0" "shared files, a repo and a worktree are deleted"
+in_server 'mkdir -p ~/.cache/uv/x ~/.npm/y && head -c 5000 /dev/zero > ~/.cache/uv/x/f && echo z > ~/.npm/y/f'
+ok "$(api GET /clank/api/storage | json 'j.objects.filter(o=>o.id==="cache:uv"&&o.size>=5000||o.id==="home:npm").length')" 2 "the tools' caches are listed, though only the server has them"
+ok "$(api POST /clank/api/storage/delete '{"ids":["cache:uv","home:npm"]}' | json 'j.removed.length+" "+j.failed.length') $(in_server 'ls -d ~/.cache/uv ~/.npm 2>/dev/null | wc -l')" "2 0 0" "and deleted there"
 ok "$(in_server 'ls -A /workspace/shared | wc -l; ls -d /workspace/local/procs /workspace/.worktrees/local/procs/gone 2>/dev/null | wc -l' | tr '\n' ' ')" "0 0 " "and are gone, but for the shared folder itself"
 
 [ "$failures" = 0 ] && echo "All process checks passed." || echo "$failures check(s) failed."

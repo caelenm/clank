@@ -1049,7 +1049,7 @@ index 0000000000000000000000000000000000000000..fee3d47e22dc6effb0199afead31d41c
 +  }
 +}
 diff --git a/packages/core/src/session/runner/llm.ts b/packages/core/src/session/runner/llm.ts
-index 35bd1cf3b266aa5380a371fe92bcb6321f161ebd..acf47439324eb784dfbd7be8bec1794f2bf0eb32 100644
+index 35bd1cf3b266aa5380a371fe92bcb6321f161ebd..aaad4ae7e6dd8dc0570284430fc5b68d3ed8c5c3 100644
 --- a/packages/core/src/session/runner/llm.ts
 +++ b/packages/core/src/session/runner/llm.ts
 @@ -42,6 +42,8 @@ import { PersistentPty } from "../../persistent-pty/index.js"
@@ -1086,7 +1086,7 @@ index 35bd1cf3b266aa5380a371fe92bcb6321f161ebd..acf47439324eb784dfbd7be8bec1794f
          const checkedEstimate = SessionCompaction.estimatePrompt(checked)
          const compacted = yield* compaction.compact({ reason: "auto", context: checked, estimate: checkedEstimate })
          if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
-@@ -344,7 +357,11 @@ const layer = Layer.effect(
+@@ -344,7 +357,13 @@ const layer = Layer.effect(
          compactedSinceStep = false
          const estimate = loaded === checked ? checkedEstimate : SessionCompaction.estimatePrompt(loaded)
          yield* compaction.precompute(Effect.succeed(loaded), estimate)
@@ -1094,12 +1094,14 @@ index 35bd1cf3b266aa5380a371fe92bcb6321f161ebd..acf47439324eb784dfbd7be8bec1794f
 +        const maxStepsReached = loaded.agent.info.steps !== undefined && step >= loaded.agent.info.steps
 +        // clank (patches/0008): after `pauseAfter` steps on one user message the model stops and reports.
 +        const pauseAfter = ContextTrim.settings().pauseAfter
-+        const paused = !maxStepsReached && pauseAfter > 0 && step >= pauseAfter
++        // ...and when it makes the same call again and again with the same result. 0 turns both off.
++        const repeats = !maxStepsReached && pauseAfter > 0 ? StepPause.repeats(loaded.messages) : 0
++        const paused = !maxStepsReached && pauseAfter > 0 && (step >= pauseAfter || repeats > 0)
 +        const stepLimitReached = maxStepsReached || paused
          const endsTurnTool =
            (yield* flags.enabled("codemode_agents")) &&
            CodeModeAgents.sessionMarker(loaded.session.id, loaded.session.metadata)?.structured === true
-@@ -369,9 +386,11 @@ const layer = Layer.effect(
+@@ -369,9 +388,13 @@ const layer = Layer.effect(
                ? [
                    ...transcript.messages,
                    Message.assistant(
@@ -1107,14 +1109,16 @@ index 35bd1cf3b266aa5380a371fe92bcb6321f161ebd..acf47439324eb784dfbd7be8bec1794f
 -                      ? MAX_STEPS_PROMPT
 -                      : `This is your last step: only ${endsTurnTool} will run. Call ${endsTurnTool} now with your result.`,
 +                    paused
-+                      ? StepPause.prompt(step)
++                      ? repeats > 0
++                        ? StepPause.stuck(step, repeats)
++                        : StepPause.prompt(step)
 +                      : endsTurnTool === undefined
 +                        ? MAX_STEPS_PROMPT
 +                        : `This is your last step: only ${endsTurnTool} will run. Call ${endsTurnTool} now with your result.`,
                    ),
                  ]
                : transcript.messages,
-@@ -383,7 +402,8 @@ const layer = Layer.effect(
+@@ -383,7 +406,8 @@ const layer = Layer.effect(
              // copy once a plugin hook has rewritten it. The step and its tool callbacks live as long as the slowest tool,
              // so they keep only what they use.
              Effect.map((prepared) => ({
@@ -1124,7 +1128,7 @@ index 35bd1cf3b266aa5380a371fe92bcb6321f161ebd..acf47439324eb784dfbd7be8bec1794f
                options: prepared.options,
                context: prepared.context,
                retry: prepared.retry,
-@@ -636,3 +656,7 @@ export const node = makeLocationNode({
+@@ -636,3 +660,7 @@ export const node = makeLocationNode({
      Database.node,
    ],
  })
@@ -1134,11 +1138,13 @@ index 35bd1cf3b266aa5380a371fe92bcb6321f161ebd..acf47439324eb784dfbd7be8bec1794f
 +  tokens.input + tokens.cache.read + tokens.cache.write
 diff --git a/packages/core/src/session/runner/step-pause.ts b/packages/core/src/session/runner/step-pause.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..42183c746fb92203daa9f0d0dbb73acc6030b657
+index 0000000000000000000000000000000000000000..1c243bbe357239c9bdd36bb0882625fc9fce6aff
 --- /dev/null
 +++ b/packages/core/src/session/runner/step-pause.ts
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,62 @@
 +export * as StepPause from "./step-pause.js"
++
++import type { SessionMessage } from "../message.js"
 +
 +/**
 + * clank (patches/0008): one user message can set off hundreds of steps when a model gets stuck, each one resending the
@@ -1155,6 +1161,47 @@ index 0000000000000000000000000000000000000000..42183c746fb92203daa9f0d0dbb73acc
 +1. Do NOT make any tool calls.
 +2. Start with one line: "Paused after ${steps} steps. Reply *continue* to go on."
 +3. Then, briefly: what works, what does not yet, and the exact next step you would take. If you have been repeating attempts at the same problem, say so and name a simpler approach.
++
++Respond with text ONLY.`
++
++/** The same call with the same result this often... */
++export const REPEATS = 5
++/** ...among the last so many: a call now and then in between doesn't make it something else. */
++export const WINDOW = 10
++
++/** What a call was and gave, without what differs every time (how long it took). */
++const signature = (tool: SessionMessage.AssistantTool) => {
++  const state = tool.state
++  if (state.status !== "completed" && state.status !== "error") return undefined
++  const result = state.status === "error" ? [state.error.message] : state.content.map((part) => (part.type === "text" ? part.text : part.type))
++  return JSON.stringify([tool.name, state.input, state.status, result]).replace(/(wallTimeSeconds[\\"]*:\s*)[\d.e-]+/g, "$1")
++}
++
++/**
++ * How often the newest call was made with the same result lately, when that is `REPEATS` or more; else 0. Such a model
++ * is stuck: what it learns is what it knew. Only since the last user message, so an answer starts the count again.
++ */
++export function repeats(messages: ReadonlyArray<SessionMessage.Info>): number {
++  const from = messages.findLastIndex((message) => message.type === "user" || message.type === "synthetic")
++  const calls = messages
++    .slice(from + 1)
++    .flatMap((message) => (message.type === "assistant" ? message.content.filter((part) => part.type === "tool") : []))
++    .slice(-WINDOW)
++    .map(signature)
++  const last = calls.at(-1)
++  const same = last === undefined ? 0 : calls.filter((call) => call === last).length
++  return same >= REPEATS ? same : 0
++}
++
++/** The note for that case. It starts like the other one: clank's page shows Continue under a reply that does. */
++export const stuck = (steps: number, times: number) => `CRITICAL - PAUSED AFTER ${steps} STEPS
++
++The last tool call was made ${times} times with the same result, so doing it again won't help. Tools are disabled until the user's next message. Respond with text only.
++
++STRICT REQUIREMENTS:
++1. Do NOT make any tool calls.
++2. Start with one line: "Paused after ${steps} steps: I was repeating myself. Reply *continue* to go on."
++3. Then, briefly: what you were trying to do, what it keeps answering, what you think is wrong, and a different approach or what you need from the user.
 +
 +Respond with text ONLY.`
 diff --git a/packages/core/src/session/runner/step.ts b/packages/core/src/session/runner/step.ts
@@ -1642,10 +1689,10 @@ index 0000000000000000000000000000000000000000..70143c75ec1ee2990ca5dc69bf6f9c2a
 +  })
 diff --git a/packages/core/test/clank-context-policy.test.ts b/packages/core/test/clank-context-policy.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..cf39db97202a5e20e147ec2b120e7f8b13f14d8a
+index 0000000000000000000000000000000000000000..ace89330f95d62eb307edcdaae6345aa1c903872
 --- /dev/null
 +++ b/packages/core/test/clank-context-policy.test.ts
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,182 @@
 +// clank (patches/0008): one context limit per endpoint, trimmed or summarized, and the step pause.
 +import { afterEach, describe, expect, test } from "bun:test"
 +import fs from "node:fs"
@@ -1788,6 +1835,45 @@ index 0000000000000000000000000000000000000000..cf39db97202a5e20e147ec2b120e7f8b
 +  const text = StepPause.prompt(100)
 +  expect(text).toContain("Do NOT make any tool calls")
 +  expect(text).toContain('"Paused after 100 steps. Reply *continue* to go on."')
++})
++
++describe("a model that repeats itself", () => {
++  type Messages = Parameters<typeof StepPause.repeats>[0]
++  const step = (command: string, output: string, over: object = {}) => ({
++    type: "assistant",
++    content: [
++      { type: "text", text: "Trying." },
++      { type: "tool", name: "shell", state: { status: "completed", input: { command }, content: [{ type: "text", text: output }], ...over } },
++    ],
++  })
++  const user = { type: "user", text: "Fix it." }
++  const repeats = (...messages: object[]) => StepPause.repeats(messages as unknown as Messages)
++  const same = (n: number) => Array.from({ length: n }, (_, i) => step("npm test", `{"exitCode":1,"wallTimeSeconds":0.${i}12,"output":"1 failed"}`))
++
++  test("five times the same call with the same result, however long each took", () => {
++    expect(repeats(user, ...same(4))).toBe(0)
++    expect(repeats(user, ...same(5))).toBe(5)
++    // Something else in between changes nothing, as long as it keeps coming back.
++    expect(repeats(user, ...same(3), step("ls", "a"), ...same(2))).toBe(5)
++  })
++
++  test("not when the result changes, the newest call is another one, or you wrote meanwhile", () => {
++    expect(repeats(user, ...[5, 4, 3, 2, 1].map((n) => step("npm test", `${n} failed`)))).toBe(0)
++    expect(repeats(user, ...same(5), step("ls", "a"))).toBe(0)
++    expect(repeats(user, ...same(4), user, ...same(1))).toBe(0)
++    expect(repeats(user, ...same(4), ...Array.from({ length: 9 }, (_, i) => step(`ls ${i}`, "a")), ...same(1))).toBe(0)
++    expect(repeats(user)).toBe(0)
++  })
++
++  test("a call that fails the same way counts; one still running doesn't", () => {
++    const failed = { status: "error", error: { message: "No such file" } }
++    expect(repeats(user, ...Array.from({ length: 5 }, () => step("cat x", "", failed)))).toBe(5)
++    expect(repeats(user, ...same(4), step("npm test", "", { status: "running" }))).toBe(0)
++  })
++
++  test("the note starts like the other pause, so the page offers Continue", () => {
++    expect(StepPause.stuck(12, 5)).toContain('"Paused after 12 steps: I was repeating myself. Reply *continue* to go on."')
++  })
 +})
 diff --git a/packages/core/test/clank-efficiency.test.ts b/packages/core/test/clank-efficiency.test.ts
 new file mode 100644

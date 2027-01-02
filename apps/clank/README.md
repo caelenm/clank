@@ -89,6 +89,7 @@ browser ─▶ login (Umbrel's, or clank's) ─▶ gateway:8080 ─▶ server:40
 | `gateway/` | Node, no dependencies: proxy, static files, Settings routes, git through the server's shell API, Auto mode, sandbox detection |
 | `egress/` | Squid config and the entrypoint that reloads it when the rules change; `socks/` is clank-socks (Go, standard library only), Squid's way to a SOCKS5 proxy |
 | `server/clank-files.mjs` | What the side panel's editor saves, renames and deletes through, and Storage deletes through, in the agent's container |
+| `server/clank-store.mjs` | Measures and clears the tools' caches and installed libraries for Storage |
 | `server/clank-procs.mjs` | Counts the container's processes and ends what chats left running |
 | `server/clank-preview*.mjs` | The Preview tab's dev servers, and the agent's tool for them |
 | `packs/` | Pack manifests (Settings → Packs) and the format |
@@ -392,7 +393,9 @@ with internet off. The first page doesn't load it.
     of the prompt doesn't change, so Ollama, llama.cpp, LM Studio and remote prompt caches are
     reused. `context_recall` searches what was cut.
   - *Pause*: after 100 steps on one message (yours to change, 0 for never) the next step goes out with
-    tools off, and the model says what works, what's left and its next step. Continue goes on.
+    tools off, and the model says what works, what's left and its next step. Continue goes on. The same
+    happens when one call was made five times with the same result among the last ten
+    (`StepPause.repeats`): the model then says what it is stuck on. 0 turns that off too.
 - **The name clank goes by**: model endpoints get `User-Agent: clank`, never opencode's (`gateway/sandboxproxy.mjs`); a
   `User-Agent` under the endpoint's Extra headers wins. In December 2026 NanoGPT answered a client with "opencode" in
   its name without the text DeepSeek V4.1 Flash writes before a tool call: 0 of 24 replies had any, against 47 of 48
@@ -649,8 +652,9 @@ says how many repos and how much unpushed work go with it. `/config` (settings, 
 memories, credentials) is never an object, nor anything else in the workspace or home folder,
 and an id is looked up in a fresh listing and checked against its folder before anything is
 removed (`tests/storage.test.mjs`: crafted ids, symlinks out of the cache, delete-all leaving
-config, `~/.ssh` and non-repo folders alone). The gateway mounts the workspace, the home folder
-and the package volume for this. Packs are removed through `clank-pack uninstall`, so their shims
+config, `~/.ssh` and non-repo folders alone). The workspace is deleted in by the server
+(`clank-files`), and so are the caches and libraries where the gateway doesn't have their volumes, as on Linux,
+Windows and Mac (`server/clank-store.mjs`); on Umbrel it mounts the home folder and the package volume. Packs are removed through `clank-pack uninstall`, so their shims
 and lock entry go with them.
 
 **Settings → Doctor** checks the model endpoint, the internet setting and what the proxy

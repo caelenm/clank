@@ -39,6 +39,7 @@ export function EmptyState() {
         <Show when={!chat()}>
         <div class="env-card" style={{ "margin-top": "34px" }}>
           <Mascot class="mascot" />
+          <Show when={!app.prefs.dir && workspaces().length}><div class="env-ask">Pick where to work</div></Show>
           <For each={workspaces()}>
             {(r) => (
               <button class={`env-row ${app.prefs.dir === r.dir ? "selected" : ""}`} onClick={() => app.setPrefs({ dir: r.dir })}>
@@ -48,8 +49,8 @@ export function EmptyState() {
               </button>
             )}
           </For>
-          <button class={`env-row ${workspaces().length ? "sep" : ""} ${!app.prefs.dir || app.prefs.dir === WORKSPACE ? "selected" : ""}`} onClick={() => app.setPrefs({ dir: undefined })}>
-            <Icon name="box" />
+          <button class={`env-row ${workspaces().length ? "sep" : ""} ${app.prefs.dir === WORKSPACE || (!app.prefs.dir && !workspaces().length) ? "selected" : ""}`} onClick={() => app.setPrefs({ dir: WORKSPACE })}>
+            <Icon name={app.prefs.dir === WORKSPACE ? "check" : "box"} />
             <span>Container</span>
             <span class="sub">{app.settings()?.offline ? "· fully offline" : app.settings()?.egress === "registries" ? "· registries only" : app.settings()?.internet ? "· internet on" : "· internet off"}</span>
           </button>
