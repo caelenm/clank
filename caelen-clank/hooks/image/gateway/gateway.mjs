@@ -17,7 +17,7 @@ import { createCiWatch } from "./ciwatch.mjs"
 import { addressUrl, createBrowserView } from "./browser.mjs"
 import { createSkills } from "./skills.mjs"
 import { probeReasoning } from "./efficiency.mjs"
-import { modelInfo } from "./modelinfo.mjs"
+import { modelInfo, modelsPath } from "./modelinfo.mjs"
 import { testRemote, listRepos, ownerRepo } from "./remotes.mjs"
 import { autoAllowedFor, createAutoApprover, createAutoModes } from "./autoapprove.mjs"
 import { createChangedFiles, createPageViewer, listShared, serveFile, writeZip, zipEntries } from "./files.mjs"
@@ -26,7 +26,7 @@ import { createPacks } from "./packs.mjs"
 import { createPreview } from "./preview.mjs"
 import { createProcs } from "./procs.mjs"
 import { createSessions } from "./sessions.mjs"
-import { createEraser, createStorage } from "./storage.mjs"
+import { createEraser, createStorage, createStore } from "./storage.mjs"
 import { runDoctor } from "./doctor.mjs"
 import { createMcp, MCP_CATALOG } from "./mcp.mjs"
 import { createImport } from "./import.mjs"
@@ -211,6 +211,8 @@ const storage = createStorage({
   // Repos and the workspace's file folders, and the caches tools keep in the home folder.
   workspaceDir: WORKSPACE,
   homeDir: env.CLANK_HOME_DIR ?? "/home/oc",
+  // The desktop apps and Docker hosts don't give the gateway the home and package volumes: the server measures them.
+  store: fs.existsSync(PACKAGES_DIR) ? undefined : createStore({ shell: serverApi.shell, workspace: WORKSPACE }),
   erase: createEraser({ shell: serverApi.shell, workspace: WORKSPACE }),
   // Which repos hold work that isn't committed or pushed, from git in the server (one shell call).
   repoState: async (dirs) => {
@@ -367,7 +369,7 @@ const storedEndpoint = (id) => savedEndpoint(settings.endpoints(), id)
 async function endpointFetch(pathname, input, init = {}) {
   const { base, headers } = endpointRequest(settings.endpoints(), settings.apiKey, input)
   if (!base) throw new UserError("Set the endpoint's base URL first")
-  const url = base.href.replace(/\/+$/, "") + pathname
+  const url = base.href.replace(/\/+$/, "") + (pathname === "/models" ? modelsPath(base.hostname) : pathname)
   const res = await fetch(url, { ...init, headers, signal: AbortSignal.timeout(60_000) }).catch(
     (e) => {
       throw new UserError(`Could not reach ${base.host}: ${e.cause?.code ?? e.message}`, 502)
@@ -816,9 +818,11 @@ route("POST", /^\/clank\/api\/endpoint\/models$/, async (req) => {
 // Re-read vision and prices for every saved endpoint (Cowork asks when the model's are unknown).
 // Also on a timer: Ollama reports the context window it runs only while the model is loaded, and
 // a stored window bigger than that lets the server cut the conversation (gateway/modelinfo.mjs).
-async function refreshModelInfo() {
+async function refreshModelInfo({ needed = false } = {}) {
   for (const e of settings.endpoints()) {
     if (!e.baseURL) continue
+    // The timer: what a remote service said about its models stays so, and its list can be megabytes.
+    if (needed && endpointHosting(e) === "remote" && (e.models ?? []).every((m) => m.context && m.visionSource && m.visionSource !== "guess")) continue
     try {
       const json = await endpointFetch("/models", { endpointId: e.id }, { method: "GET" })
       settings.applyModelInfo(e.id, await endpointModelInfo({ endpointId: e.id }, json?.data ?? json?.models ?? []))
@@ -832,7 +836,7 @@ route("POST", /^\/clank\/api\/endpoints\/refresh-info$/, async () => {
   await refreshModelInfo()
   return publicSettings()
 })
-const refreshQuietly = () => void refreshModelInfo().catch((e) => log.warn(`model info refresh: ${e?.message ?? e}`))
+const refreshQuietly = () => void refreshModelInfo({ needed: true }).catch((e) => log.warn(`model info refresh: ${e?.message ?? e}`))
 setTimeout(refreshQuietly, 30_000).unref()
 setInterval(refreshQuietly, 10 * 60_000).unref()
 

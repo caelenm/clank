@@ -9,7 +9,7 @@ import { FilesView } from "./components/files"
 import { CoworkView } from "./components/cowork"
 import { AutomationsView } from "./components/automations"
 import { ImagesView } from "./components/images"
-import { AskHost, ConfirmHost } from "./components/ui"
+import { AskHost, ChoiceHost, ConfirmHost } from "./components/ui"
 import { watchRequests } from "./components/assist"
 
 export function App() {
@@ -66,6 +66,7 @@ export function App() {
       </main>
       <SettingsHost />
       <ConfirmHost />
+      <ChoiceHost />
       <AskHost />
       <div class="toast-wrap" aria-live="polite">
         <For each={app.toasts()}>{(t) => <div class={`toast ${t.error ? "err" : ""}`}>{t.text}</div>}</For>

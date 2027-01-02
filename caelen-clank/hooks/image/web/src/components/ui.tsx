@@ -1,5 +1,5 @@
 // Small shared pieces: anchored menus, modal dialogs, switches, confirm.
-import { createSignal, onCleanup, onMount, Show, type JSX, type ParentProps } from "solid-js"
+import { createSignal, For, onCleanup, onMount, Show, type JSX, type ParentProps } from "solid-js"
 import { Portal } from "solid-js/web"
 
 // Portals are siblings in the document. Only the uppermost layer should
@@ -168,6 +168,45 @@ export function ConfirmHost() {
               <button class={`btn ${c().danger ? "danger" : "primary"}`} autofocus={!c().danger} onClick={() => close(true)}>
                 {c().ok}
               </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </Show>
+  )
+}
+
+type Choice = { value: string; label: string; hint?: string }
+const [choiceState, setChoiceState] = createSignal<{ title: string; body: string; options: Choice[]; resolve: (value?: string) => void }>()
+
+/** One of a few, or undefined when it is closed without picking. */
+export function choose(opts: { title: string; body: string; options: Choice[] }) {
+  return new Promise<string | undefined>((resolve) => setChoiceState({ ...opts, resolve }))
+}
+
+export function ChoiceHost() {
+  const close = (value?: string) => {
+    choiceState()?.resolve(value)
+    setChoiceState(undefined)
+  }
+  return (
+    <Show when={choiceState()}>
+      {(c) => (
+        <Modal small label={c().title} onClose={() => close()}>
+          <div class="modal-body">
+            <h3>{c().title}</h3>
+            <p class="lede">{c().body}</p>
+            <div class="choices">
+              <For each={c().options}>
+                {(o, i) => (
+                  <button class="menu-item" autofocus={i() === 0} onClick={() => close(o.value)}>
+                    <span class="grow">{o.label}</span> <Show when={o.hint}><span class="r">{o.hint}</span></Show>
+                  </button>
+                )}
+              </For>
+            </div>
+            <div class="row" style={{ "justify-content": "flex-end" }}>
+              <button class="btn" onClick={() => close()}>Cancel</button>
             </div>
           </div>
         </Modal>

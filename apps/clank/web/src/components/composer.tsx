@@ -8,7 +8,7 @@ import { exportMarkdown } from "../lib/export"
 import { Icon } from "./icons"
 import { currentSources } from "../lib/instructions"
 import { redact } from "../lib/redact"
-import { confirm, Menu, Modal } from "./ui"
+import { choose, confirm, Menu, Modal } from "./ui"
 import { openSettings } from "./settings"
 import { Chips } from "./chips"
 import { micBlocked } from "./voice"
@@ -405,6 +405,23 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
     return id
   }
 
+  /**
+   * The folder a new Code session works in. Asked when none was picked: a repo on the start page isn't one that is
+   * picked, and a session without a repo looks for the files, has no worktree and may change the repo's own folder.
+   */
+  async function workIn() {
+    const repos = app.repos()
+    if (app.prefs.dir || !repos.length || app.route().name === "cowork") return app.prefs.dir ?? WORKSPACE
+    const dir = await choose({
+      title: "Where should this session work?",
+      body: "In a repo, the session gets its own copy, so your folder stays as it is.",
+      options: [...repos.map((r) => ({ value: r.dir, label: r.name, hint: r.branch })), { value: WORKSPACE, label: "No repo", hint: WORKSPACE }],
+    })
+    if (!dir) throw new Error("Not sent: pick where the session should work first.")
+    app.setPrefs({ dir })
+    return dir
+  }
+
   async function createSession(firstText: string) {
     const model = app.newSessionModel()
     if (app.incognito()) return createIncognito(chat() ? "chat" : "code", model)
@@ -416,7 +433,7 @@ export function Composer(props: { sessionID?: string; answering?: boolean }) {
         metadata: { clankSurface: "chat" },
       })
     }
-    const directory = app.prefs.dir ?? WORKSPACE
+    const directory = await workIn()
     const settings = app.settings()
     const endpoint = settings?.endpoints?.find((e) => e.providerID === model?.providerID)
     const facts = endpoint?.models.find((m) => m.id === model?.id)

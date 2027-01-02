@@ -128,6 +128,27 @@ export const createEraser = ({ shell, workspace }) => async (op, target) => {
   if (!out?.ok && out?.code !== "gone") throw new UserError(out?.error ?? "The server's file tool didn't answer", 502)
 }
 
+const CLANK_STORE = "/usr/local/bin/clank-store"
+
+/** What is on the volumes only the server has (server/clank-store.mjs): its list, and removing one thing of it. */
+export function createStore({ shell, workspace }) {
+  async function run(command) {
+    const r = await shell(workspace, `${CLANK_STORE} ${command}`, { wait: 600_000 })
+    let out
+    try {
+      out = JSON.parse(r.output.trim().split("\n").at(-1))
+    } catch {}
+    if (!out || out.error) throw new UserError(out?.error ?? "The server's storage tool didn't answer", 502)
+    return out
+  }
+  return {
+    // The agent's container answers: only kinds and names that could be real, and sizes that are numbers.
+    list: async () =>
+      ((await run("list")).objects ?? []).filter((o) => ["cache", "home", "library", "pack"].includes(o?.kind) && typeof o.name === "string" && /^[^/\\\0]{1,100}$/.test(o.name) && Number.isFinite(o.size) && o.size >= 0).slice(0, 2000),
+    remove: (kind, name) => run(`remove ${sq(JSON.stringify({ kind, name }))}`),
+  }
+}
+
 /**
  * @param cacheDir      where the tools keep their caches (XDG_CACHE_HOME), e.g. /home/oc/.cache
  * @param packagesDir   the package volume the agent installs into, e.g. /opt/packages
@@ -139,6 +160,7 @@ export const createEraser = ({ shell, workspace }) => async (op, target) => {
  * @param size          how to measure a folder, injectable for tests
  * @param workspaceDir  the workspace, e.g. /workspace: its git repos and file folders are listed too
  * @param homeDir       the agent's home folder, for the caches tools keep there (~/.npm, ~/.m2…)
+ * @param store         { list, remove }: the caches, libraries and packs, when the gateway doesn't have their volumes
  * @param erase         async (op, path) => deletes in the workspace: "remove" a folder, or "empty" one that stays.
  *                      The gateway can only read the workspace, so this runs in the server (clank-files)
  * @param repoState     async (dirs) => { [dir]: { dirty, unpushed } }, from git in the server
@@ -155,6 +177,7 @@ export function createStorage({
   log = console,
   workspaceDir,
   homeDir,
+  store,
   erase,
   repoState = async () => ({}),
 } = {}) {
@@ -236,8 +259,17 @@ export function createStorage({
     return found
   }
 
-  function objects(states = {}) {
-    const out = []
+  /** One thing on the server's volumes, in the same words as when the gateway measures itself; undefined for the rest. */
+  function stored({ kind, name, size: bytes }) {
+    const o = (id, shown, detail) => (ID_RE.test(id) ? { id, kind, name: shown, detail, size: bytes, stored: name } : undefined)
+    if (kind === "cache") return o(`cache:${name}`, name, CACHES[name] ?? "A cache the agent's tools keep here")
+    if (kind === "home") return Object.hasOwn(HOME_CACHES, name) ? o(`home:${name.slice(1)}`, `~/${name}`, HOME_CACHES[name]) : undefined
+    if (kind === "library") return ["packs", "bin"].includes(name) ? undefined : o(`library:${name}`, name, LIBRARIES[name] ?? "Packages installed on the package volume")
+    return o(`pack:${name}`, name, "Toolchain clank installed with clank-pack; install it again from Packs")
+  }
+
+  function objects(states = {}, kept = []) {
+    const out = kept.map(stored).filter(Boolean)
     const add = (o) => o && out.push(o)
     for (const r of repos()) {
       const st = states[r.dir] ?? {}
@@ -271,7 +303,7 @@ export function createStorage({
         if (!readDir(dir).length) continue
         out.push({ id: `files:${name}`, kind: "files", name: rel, detail: `${detail}. The folder stays, emptied`, path: dir, size: size(dir) })
       }
-    if (home)
+    if (home && !store)
       for (const [name, detail] of Object.entries(HOME_CACHES)) {
         const p = path.join(home, name)
         let st
@@ -283,16 +315,16 @@ export function createStorage({
         if (st.isSymbolicLink() || !st.isDirectory()) continue
         out.push({ id: `home:${name.slice(1)}`, kind: "home", name: `~/${name}`, detail, path: p, size: size(p) })
       }
-    for (const d of readDir(roots.cache)) {
+    if (!store) for (const d of readDir(roots.cache)) {
       if (d.isSymbolicLink()) continue
       add(entry("cache", d.name, path.join(roots.cache, d.name), CACHES[d.name] ?? "A cache the agent's tools keep here"))
     }
-    for (const d of readDir(roots.library)) {
+    if (!store) for (const d of readDir(roots.library)) {
       // packs and bin belong to clank-pack: its shims are not a library and packs list on their own.
       if (d.name === "packs" || d.name === "bin" || d.isSymbolicLink()) continue
       add(entry("library", d.name, path.join(roots.library, d.name), LIBRARIES[d.name] ?? "Packages installed on the package volume"))
     }
-    for (const d of readDir(roots.pack)) {
+    if (!store) for (const d of readDir(roots.pack)) {
       if (d.isSymbolicLink() || !d.isDirectory()) continue
       add(entry("pack", d.name, path.join(roots.pack, d.name), "Toolchain clank installed with clank-pack; install it again from Packs"))
     }
@@ -307,6 +339,11 @@ export function createStorage({
   function check(o) {
     const bad = (why) => new UserError(`Not something clank may delete: ${o.id}${why ? ` (${why})` : ""}`)
     if (!ID_RE.test(o.id)) throw bad()
+    // The server checks the folder itself; here it is only ever a name from its own list.
+    if (o.stored !== undefined) {
+      if (o.kind === "pack" && !removePack) throw bad("clank does not manage packs here")
+      return
+    }
     if (o.kind === "repo") {
       // One or two folders below the workspace, never the workspace, chats or anything outside.
       const p = real(o.path)
@@ -369,13 +406,16 @@ export function createStorage({
     }
   }
 
+  /** Without it the rest is still worth showing: a server that is starting, or an older one. */
+  const kept = async () => (store ? await store.list().catch((e) => (log.warn?.(`storage: ${e.message}`), [])) : [])
+
   async function view() {
-    const found = objects(await states())
+    const found = objects(await states(), await kept())
     return { objects: found, total: found.reduce((t, o) => t + o.size, 0) }
   }
 
   async function remove({ ids = [], all = false } = {}) {
-    const found = objects()
+    const found = objects({}, await kept())
     if (!all) {
       const unknown = [...new Set(ids)].filter((id) => !found.some((o) => o.id === id))
       if (unknown.length) throw new UserError(`Not something clank may delete: ${unknown.join(", ")}`)
@@ -394,6 +434,9 @@ export function createStorage({
           queued.push({ id: o.id, size: o.size })
         } else if (o.kind === "model") {
           await removeModel(o.id.slice("model:".length))
+          removed.push({ id: o.id, size: o.size })
+        } else if (o.stored !== undefined) {
+          await store.remove(o.kind, o.stored)
           removed.push({ id: o.id, size: o.size })
         } else if (["files", "repo", "worktree"].includes(o.kind)) {
           if (!erase) throw new UserError("clank can't delete in the workspace here")

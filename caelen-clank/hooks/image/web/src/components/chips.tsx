@@ -279,7 +279,7 @@ export function Chips(props: { sessionID?: string; chat?: boolean }) {
                   </button>
                 )}
               </For>
-              <button class={`menu-item ${!isRepo() ? "sel" : ""}`} onClick={() => { close(); app.setPrefs({ dir: undefined }) }}>
+              <button class={`menu-item ${!isRepo() ? "sel" : ""}`} onClick={() => { close(); app.setPrefs({ dir: WORKSPACE }) }}>
                 <Icon name="folder" /> No repo <span class="r">/workspace</span>
               </button>
               <div class="menu-sep" />

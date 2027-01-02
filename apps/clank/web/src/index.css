@@ -138,6 +138,9 @@ svg.icon { width: 18px; height: 18px; flex: none; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--status-dot); flex: none; }
 .dot.pulse { animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.35; } }
+.env-ask { padding: 10px 16px 6px; font-size: 13px; color: var(--status-waiting); }
+.choices { max-height: 50vh; overflow-y: auto; margin: 0 -8px 14px; }
+.choices .menu-item { width: 100%; }
 .sb-warn {
   margin: 8px 10px; padding: 8px 10px; border-radius: 8px; border: 0; background: #3a2f17; color: #f2d48f;
   display: flex; gap: 8px; align-items: flex-start; text-align: left; font-size: 12.5px;

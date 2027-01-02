@@ -457,7 +457,7 @@ index 0000000000000000000000000000000000000000..66cf61734f540eb3229de80bbf3284d2
 +  return rows.map((row) => row.id)
 +})
 diff --git a/packages/core/src/session/runner/llm.ts b/packages/core/src/session/runner/llm.ts
-index acf47439324eb784dfbd7be8bec1794f2bf0eb32..5aa9bcf7e1d32836853ebf97b0ed2f77a2671a67 100644
+index aaad4ae7e6dd8dc0570284430fc5b68d3ed8c5c3..83e5d2320efd38aa1588a635e6b80e19daec2a72 100644
 --- a/packages/core/src/session/runner/llm.ts
 +++ b/packages/core/src/session/runner/llm.ts
 @@ -2,7 +2,7 @@ export * as SessionRunnerLLM from "./llm.js"
@@ -487,7 +487,7 @@ index acf47439324eb784dfbd7be8bec1794f2bf0eb32..5aa9bcf7e1d32836853ebf97b0ed2f77
      const pty = yield* PersistentPty.Service
      const handoff = yield* ServerHandoff.Service
      const repl = yield* CodeModeRepl.Service
-@@ -605,20 +609,61 @@ const layer = Layer.effect(
+@@ -609,20 +613,61 @@ const layer = Layer.effect(
            const metadata = tool.state.status === "running" ? tool.state.metadata : undefined
            const childID =
              tool.name === "subagent" && typeof metadata?.sessionID === "string" ? metadata.sessionID : undefined
@@ -551,7 +551,7 @@ index acf47439324eb784dfbd7be8bec1794f2bf0eb32..5aa9bcf7e1d32836853ebf97b0ed2f77
      })
  
      return Service.of({
-@@ -649,6 +694,7 @@ export const node = makeLocationNode({
+@@ -653,6 +698,7 @@ export const node = makeLocationNode({
      MediaLimit.node,
      ThinkingSignature.node,
      Snapshot.node,

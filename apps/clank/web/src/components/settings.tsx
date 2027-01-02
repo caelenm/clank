@@ -598,7 +598,7 @@ function EndpointPage() {
         <div class="field">
           <label for="pause-after">Pause after this many steps</label>
           <input id="pause-after" class="input" type="number" min="0" max="1000" step="10" aria-invalid={Boolean(pauseProblem(form.pauseAfter))} aria-describedby="pause-after-hint" value={form.pauseAfter} onInput={(ev) => setForm("pauseAfter", num(ev.currentTarget.value))} />
-          <span id="pause-after-hint" class={pauseProblem(form.pauseAfter) ? "hint err" : "hint"}>{pauseProblem(form.pauseAfter) ?? "When one message sets off this many steps, the agent stops, reports where it is and asks whether to go on. 0 never stops."}</span>
+          <span id="pause-after-hint" class={pauseProblem(form.pauseAfter) ? "hint err" : "hint"}>{pauseProblem(form.pauseAfter) ?? "When one message sets off this many steps, the agent stops, reports where it is and asks whether to go on. It also stops when it repeats itself. 0 never stops."}</span>
         </div>
       </div>
       <div class="save-bar">
